@@ -25,8 +25,8 @@ import {
   fetchEventPage,
   isEventName,
   isEventType,
-  isTimeRange,
   parseExplorerSearch,
+  pickBaseSearch,
   TIME_RANGES,
   type EventListItem,
   type EventListPage,
@@ -34,7 +34,15 @@ import {
 } from './event-query.js';
 import { createIllustrativePage } from './illustrative-events.js';
 import { createIllustrativeIssues } from './illustrative-issues.js';
-import { CommittedInput, readSessionToken, writeSessionToken } from './console-shared.js';
+import {
+  CommittedInput,
+  ExplorerCommandDeck,
+  IllustrativeBanner,
+  LocalConnectionPanel,
+  relativeTime,
+  TimeRangeSelect,
+  useExplorerConnection,
+} from './console-shared.js';
 import {
   fetchIssueHistory,
   fetchIssuePage,
@@ -594,23 +602,31 @@ function filteredIllustrativePage(search: ExplorerSearch, anchor: number): Event
 function EventExplorer() {
   const search = indexRoute.useSearch();
   const navigate = indexRoute.useNavigate();
-  const [token, setToken] = useState(readSessionToken);
-  const [tokenDraft, setTokenDraft] = useState('');
-  const [connectionOpen, setConnectionOpen] = useState(
-    search.source === 'live' && token.length === 0,
-  );
-  const [credentialVersion, setCredentialVersion] = useState(0);
-  const [queryAnchor, setQueryAnchor] = useState(() => Date.now());
   const [detailTab, setDetailTab] = useState<DetailTab>('event');
   const range = TIME_RANGES[search.range];
 
   const updateSearch = (patch: Partial<ExplorerSearch>): void => {
     void navigate({ search: (previous) => ({ ...previous, ...patch }) });
   };
-
   const updateFilter = (patch: Partial<ExplorerSearch>): void => {
     updateSearch({ ...patch, event: undefined });
   };
+  const {
+    token,
+    tokenDraft,
+    setTokenDraft,
+    connectionOpen,
+    setConnectionOpen,
+    credentialVersion,
+    queryAnchor,
+    refresh,
+    connect,
+    disconnect,
+  } = useExplorerConnection({
+    source: search.source,
+    onConnect: () => updateSearch({ source: 'live', event: undefined }),
+    onDisconnect: () => updateSearch({ source: 'illustrative', event: undefined }),
+  });
 
   const eventsQuery = useInfiniteQuery({
     queryKey: [
@@ -662,149 +678,39 @@ function EventExplorer() {
   );
   const selectedEvent = events.find((item) => item.event.id === search.event) ?? events[0];
 
-  const connect = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
-    const nextToken = tokenDraft.trim();
-    if (nextToken.length === 0) return;
-    setToken(nextToken);
-    writeSessionToken(nextToken);
-    setCredentialVersion((value) => value + 1);
-    setConnectionOpen(false);
-    updateSearch({ source: 'live', event: undefined });
-    setQueryAnchor(Date.now());
-  };
-
-  const disconnect = (): void => {
-    setToken('');
-    setTokenDraft('');
-    writeSessionToken('');
-    setCredentialVersion((value) => value + 1);
-    updateSearch({ source: 'illustrative', event: undefined });
-  };
-
   return (
     <ConsoleShell title="Events" search={search}>
       <main className="event-workspace">
-        <section className="command-deck" aria-labelledby="events-title">
-          <div className="workspace-title">
-            <h1 id="events-title">Events</h1>
-            <span>{search.source === 'live' ? 'ClickHouse query' : 'Illustrative data'}</span>
-          </div>
-          <label className="control-field project-field" htmlFor="project-id">
-            <span>Project</span>
-            <CommittedInput
-              ariaLabel="Project ID"
-              id="project-id"
-              key={`project-${search.project}`}
-              value={search.project}
-              validate={(value) => /^prj_[A-Za-z0-9_-]{1,120}$/.test(value)}
-              onCommit={(project) => updateFilter({ project })}
-            />
-          </label>
-
-          <label className="control-field" htmlFor="environment-id">
-            <span>Environment</span>
-            <CommittedInput
-              ariaLabel="Environment"
-              id="environment-id"
-              key={`environment-${search.environment}`}
-              value={search.environment}
-              validate={(value) => value.length > 0 && value.length <= 64}
-              onCommit={(environment) => updateFilter({ environment })}
-            />
-          </label>
-
-          <label className="control-field select-field">
-            <span>Time range</span>
-            <SpectroIcon name="calendar" size={16} />
-            <select
-              aria-label="Time range"
-              value={search.range}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                if (isTimeRange(value)) {
-                  updateFilter({ range: value });
-                  setQueryAnchor(Date.now());
-                }
-              }}
-            >
-              {Object.entries(TIME_RANGES).map(([value, option]) => (
-                <option key={value} value={value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-            <SpectroIcon name="chevron" size={16} />
-          </label>
-
-          <div className="command-actions">
-            <button
-              className="icon-button"
-              type="button"
-              onClick={() => setQueryAnchor(Date.now())}
-              aria-label="Refresh events"
-            >
-              <SpectroIcon name="refresh" />
-            </button>
-            {!hostedConsole ? (
-              <button
-                className="connection-button"
-                type="button"
-                onClick={() => setConnectionOpen((value) => !value)}
-              >
-                {token.length > 0 ? 'Connection' : 'Connect API'}
-              </button>
-            ) : null}
-          </div>
-        </section>
-
-        {!hostedConsole && connectionOpen ? (
-          <section className="connection-panel" aria-labelledby="connection-title">
-            <div>
-              <h2 id="connection-title">Local query connection</h2>
-              <p>
-                The bearer token stays in this browser tab’s session and is sent only in the
-                authorization header.
-              </p>
-            </div>
-            <form onSubmit={connect}>
-              <label>
-                <span>Local bearer token</span>
-                <input
-                  autoComplete="off"
-                  name="token"
-                  type="password"
-                  value={tokenDraft}
-                  onChange={(event) => setTokenDraft(event.currentTarget.value)}
-                />
-              </label>
-              <button
-                className="primary-button"
-                type="submit"
-                disabled={tokenDraft.trim().length === 0}
-              >
-                Query local API
-              </button>
-              {token.length > 0 ? (
-                <button className="text-button" type="button" onClick={disconnect}>
-                  Disconnect
-                </button>
-              ) : null}
-            </form>
-          </section>
-        ) : null}
-
-        {search.source === 'illustrative' ? (
-          <section className="illustrative-banner" aria-live="polite">
-            <span>Illustrative data</span>
-            <p>These events demonstrate the explorer and are not production telemetry.</p>
-            {!hostedConsole ? (
-              <button type="button" onClick={() => setConnectionOpen(true)}>
-                Connect ClickHouse query
-              </button>
-            ) : null}
-          </section>
-        ) : null}
+        <ExplorerCommandDeck
+          titleId="events-title"
+          title="Events"
+          subtitle={search.source === 'live' ? 'ClickHouse query' : 'Illustrative data'}
+          project={search.project}
+          environment={search.environment}
+          range={search.range}
+          refreshLabel="Refresh events"
+          token={token}
+          onProjectCommit={(project) => updateFilter({ project })}
+          onEnvironmentCommit={(environment) => updateFilter({ environment })}
+          onRangeChange={(nextRange) => updateFilter({ range: nextRange })}
+          onRefresh={refresh}
+          onToggleConnection={() => setConnectionOpen((value) => !value)}
+        />
+        <LocalConnectionPanel
+          titleId="connection-title"
+          open={connectionOpen}
+          token={token}
+          tokenDraft={tokenDraft}
+          onTokenDraftChange={setTokenDraft}
+          onSubmit={connect}
+          onDisconnect={disconnect}
+          description="The bearer token stays in this browser tab’s session and is sent only in the authorization header."
+        />
+        <IllustrativeBanner
+          source={search.source}
+          message="These events demonstrate the explorer and are not production telemetry."
+          onConnectClick={() => setConnectionOpen(true)}
+        />
 
         <EventRuler
           endTime={queryAnchor}
@@ -964,13 +870,6 @@ function SessionExplorer() {
   const { sessionId } = sessionRoute.useParams();
   const search = sessionRoute.useSearch();
   const navigate = sessionRoute.useNavigate();
-  const [token, setToken] = useState(readSessionToken);
-  const [tokenDraft, setTokenDraft] = useState('');
-  const [connectionOpen, setConnectionOpen] = useState(
-    search.source === 'live' && token.length === 0,
-  );
-  const [credentialVersion, setCredentialVersion] = useState(0);
-  const [queryAnchor, setQueryAnchor] = useState(() => Date.now());
   const [detailTab, setDetailTab] = useState<DetailTab>('event');
   const range = TIME_RANGES[search.range];
   const validSessionId = sessionId.length > 0 && sessionId.length <= 128;
@@ -978,6 +877,20 @@ function SessionExplorer() {
   const updateSearch = (patch: Partial<SessionSearch>): void => {
     void navigate({ search: (previous) => ({ ...previous, ...patch }) });
   };
+  const {
+    token,
+    tokenDraft,
+    setTokenDraft,
+    connectionOpen,
+    setConnectionOpen,
+    credentialVersion,
+    queryAnchor,
+    refresh,
+    connect,
+  } = useExplorerConnection({
+    source: search.source,
+    onConnect: () => updateSearch({ source: 'live', event: undefined }),
+  });
 
   const eventsQuery = useInfiniteQuery({
     queryKey: [
@@ -1027,68 +940,31 @@ function SessionExplorer() {
   const errorCount = events.filter((item) => item.event.type === 'error').length;
   const sessionDuration =
     firstEvent && lastEvent ? lastEvent.event.timestamp - firstEvent.event.timestamp : 0;
-  const connect = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
-    const nextToken = tokenDraft.trim();
-    if (nextToken.length === 0) return;
-    setToken(nextToken);
-    writeSessionToken(nextToken);
-    setCredentialVersion((value) => value + 1);
-    setConnectionOpen(false);
-    updateSearch({ source: 'live', event: undefined });
-    setQueryAnchor(Date.now());
-  };
 
   return (
     <ConsoleShell title={`Session ${sessionId}`} search={search}>
       <main className="event-workspace session-workspace">
         <section className="session-command" aria-labelledby="session-title">
           <div>
-            <Link
-              className="back-link"
-              to="/"
-              search={{
-                ...(search.organization === undefined ? {} : { organization: search.organization }),
-                project: search.project,
-                environment: search.environment,
-                range: search.range,
-                source: search.source,
-                sessionId,
-              }}
-            >
+            <Link className="back-link" to="/" search={{ ...pickBaseSearch(search), sessionId }}>
               <span aria-hidden="true">←</span> Events
             </Link>
             <h1 id="session-title">Session {sessionId}</h1>
             <p>Signals ordered as they unfolded across this browser session.</p>
           </div>
           <div className="session-actions">
-            <label className="control-field select-field">
-              <span>Time range</span>
-              <SpectroIcon name="calendar" size={16} />
-              <select
-                aria-label="Time range"
-                value={search.range}
-                onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  if (isTimeRange(value)) {
-                    updateSearch({ range: value, event: undefined });
-                    setQueryAnchor(Date.now());
-                  }
-                }}
-              >
-                {Object.entries(TIME_RANGES).map(([value, option]) => (
-                  <option key={value} value={value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <SpectroIcon name="chevron" size={16} />
-            </label>
+            <TimeRangeSelect
+              value={search.range}
+              onChange={(nextRange) => {
+                updateSearch({ range: nextRange, event: undefined });
+                refresh();
+              }}
+            />
             <button
               className="icon-button"
               type="button"
               aria-label="Refresh session"
-              onClick={() => setQueryAnchor(Date.now())}
+              onClick={refresh}
             >
               <SpectroIcon name="refresh" />
             </button>
@@ -1104,45 +980,19 @@ function SessionExplorer() {
           </div>
         </section>
 
-        {!hostedConsole && connectionOpen ? (
-          <section className="connection-panel" aria-labelledby="session-connection-title">
-            <div>
-              <h2 id="session-connection-title">Local query connection</h2>
-              <p>The bearer token stays in this browser tab and is sent only as a header.</p>
-            </div>
-            <form onSubmit={connect}>
-              <label>
-                <span>Local bearer token</span>
-                <input
-                  autoComplete="off"
-                  name="token"
-                  type="password"
-                  value={tokenDraft}
-                  onChange={(event) => setTokenDraft(event.currentTarget.value)}
-                />
-              </label>
-              <button
-                className="primary-button"
-                type="submit"
-                disabled={tokenDraft.trim().length === 0}
-              >
-                Query local API
-              </button>
-            </form>
-          </section>
-        ) : null}
-
-        {search.source === 'illustrative' ? (
-          <section className="illustrative-banner" aria-live="polite">
-            <span>Illustrative data</span>
-            <p>This session demonstrates investigation flow, not production telemetry.</p>
-            {!hostedConsole ? (
-              <button type="button" onClick={() => setConnectionOpen(true)}>
-                Connect ClickHouse query
-              </button>
-            ) : null}
-          </section>
-        ) : null}
+        <LocalConnectionPanel
+          titleId="session-connection-title"
+          open={connectionOpen}
+          token={token}
+          tokenDraft={tokenDraft}
+          onTokenDraftChange={setTokenDraft}
+          onSubmit={connect}
+        />
+        <IllustrativeBanner
+          source={search.source}
+          message="This session demonstrates investigation flow, not production telemetry."
+          onConnectClick={() => setConnectionOpen(true)}
+        />
 
         <section className="session-summary" aria-label="Loaded session summary">
           <div>
@@ -1266,24 +1116,9 @@ function SessionExplorer() {
   );
 }
 
-function relativeTime(timestamp: number, anchor: number): string {
-  const elapsed = Math.max(0, anchor - timestamp);
-  if (elapsed < 60_000) return 'just now';
-  if (elapsed < 60 * 60_000) return `${Math.floor(elapsed / 60_000)}m ago`;
-  if (elapsed < 24 * 60 * 60_000) return `${Math.floor(elapsed / (60 * 60_000))}h ago`;
-  return `${Math.floor(elapsed / (24 * 60 * 60_000))}d ago`;
-}
-
 function IssuesExplorer() {
   const search = issuesRoute.useSearch();
   const navigate = issuesRoute.useNavigate();
-  const [token, setToken] = useState(readSessionToken);
-  const [tokenDraft, setTokenDraft] = useState('');
-  const [connectionOpen, setConnectionOpen] = useState(
-    search.source === 'live' && token.length === 0,
-  );
-  const [credentialVersion, setCredentialVersion] = useState(0);
-  const [queryAnchor, setQueryAnchor] = useState(() => Date.now());
   const range = TIME_RANGES[search.range];
 
   const updateSearch = (patch: Partial<IssueSearch>): void => {
@@ -1292,6 +1127,22 @@ function IssuesExplorer() {
   const updateFilter = (patch: Partial<IssueSearch>): void => {
     updateSearch({ ...patch, issue: undefined });
   };
+  const {
+    token,
+    tokenDraft,
+    setTokenDraft,
+    connectionOpen,
+    setConnectionOpen,
+    credentialVersion,
+    queryAnchor,
+    refresh,
+    connect,
+    disconnect,
+  } = useExplorerConnection({
+    source: search.source,
+    onConnect: () => updateSearch({ source: 'live', issue: undefined }),
+    onDisconnect: () => updateSearch({ source: 'illustrative', issue: undefined }),
+  });
 
   const issuesQuery = useInfiniteQuery({
     queryKey: [
@@ -1339,143 +1190,39 @@ function IssuesExplorer() {
   const occurrenceCount = issues.reduce((total, issue) => total + issue.occurrenceCount, 0);
   const sessionCount = issues.reduce((total, issue) => total + issue.affectedSessionCount, 0);
 
-  const connect = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
-    const nextToken = tokenDraft.trim();
-    if (nextToken.length === 0) return;
-    setToken(nextToken);
-    writeSessionToken(nextToken);
-    setCredentialVersion((value) => value + 1);
-    setConnectionOpen(false);
-    updateSearch({ source: 'live', issue: undefined });
-    setQueryAnchor(Date.now());
-  };
-
-  const disconnect = (): void => {
-    setToken('');
-    setTokenDraft('');
-    writeSessionToken('');
-    setCredentialVersion((value) => value + 1);
-    updateSearch({ source: 'illustrative', issue: undefined });
-  };
-
   return (
     <ConsoleShell title="Issues" search={search}>
       <main className="event-workspace issue-workspace">
-        <section className="command-deck" aria-labelledby="issues-title">
-          <div className="workspace-title">
-            <h1 id="issues-title">Issues</h1>
-            <span>Errors grouped by server fingerprint</span>
-          </div>
-          <label className="control-field project-field" htmlFor="issue-project-id">
-            <span>Project</span>
-            <CommittedInput
-              ariaLabel="Project ID"
-              id="issue-project-id"
-              key={`issue-project-${search.project}`}
-              value={search.project}
-              validate={(value) => /^prj_[A-Za-z0-9_-]{1,120}$/.test(value)}
-              onCommit={(project) => updateFilter({ project })}
-            />
-          </label>
-          <label className="control-field" htmlFor="issue-environment-id">
-            <span>Environment</span>
-            <CommittedInput
-              ariaLabel="Environment"
-              id="issue-environment-id"
-              key={`issue-environment-${search.environment}`}
-              value={search.environment}
-              validate={(value) => value.length > 0 && value.length <= 64}
-              onCommit={(environment) => updateFilter({ environment })}
-            />
-          </label>
-          <label className="control-field select-field">
-            <span>Time range</span>
-            <SpectroIcon name="calendar" size={16} />
-            <select
-              aria-label="Time range"
-              value={search.range}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                if (isTimeRange(value)) {
-                  updateFilter({ range: value });
-                  setQueryAnchor(Date.now());
-                }
-              }}
-            >
-              {Object.entries(TIME_RANGES).map(([value, option]) => (
-                <option key={value} value={value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-            <SpectroIcon name="chevron" size={16} />
-          </label>
-          <div className="command-actions">
-            <button
-              className="icon-button"
-              type="button"
-              onClick={() => setQueryAnchor(Date.now())}
-              aria-label="Refresh issues"
-            >
-              <SpectroIcon name="refresh" />
-            </button>
-            {!hostedConsole ? (
-              <button
-                className="connection-button"
-                type="button"
-                onClick={() => setConnectionOpen((value) => !value)}
-              >
-                {token.length > 0 ? 'Connection' : 'Connect API'}
-              </button>
-            ) : null}
-          </div>
-        </section>
-
-        {!hostedConsole && connectionOpen ? (
-          <section className="connection-panel" aria-labelledby="issue-connection-title">
-            <div>
-              <h2 id="issue-connection-title">Local query connection</h2>
-              <p>The bearer token stays in this browser tab and is sent only as a header.</p>
-            </div>
-            <form onSubmit={connect}>
-              <label>
-                <span>Local bearer token</span>
-                <input
-                  autoComplete="off"
-                  name="token"
-                  type="password"
-                  value={tokenDraft}
-                  onChange={(event) => setTokenDraft(event.currentTarget.value)}
-                />
-              </label>
-              <button
-                className="primary-button"
-                type="submit"
-                disabled={tokenDraft.trim().length === 0}
-              >
-                Query local API
-              </button>
-              {token.length > 0 ? (
-                <button className="text-button" type="button" onClick={disconnect}>
-                  Disconnect
-                </button>
-              ) : null}
-            </form>
-          </section>
-        ) : null}
-
-        {search.source === 'illustrative' ? (
-          <section className="illustrative-banner" aria-live="polite">
-            <span>Illustrative data</span>
-            <p>These grouped errors demonstrate investigation flow, not production telemetry.</p>
-            {!hostedConsole ? (
-              <button type="button" onClick={() => setConnectionOpen(true)}>
-                Connect ClickHouse query
-              </button>
-            ) : null}
-          </section>
-        ) : null}
+        <ExplorerCommandDeck
+          titleId="issues-title"
+          title="Issues"
+          subtitle="Errors grouped by server fingerprint"
+          idPrefix="issue"
+          project={search.project}
+          environment={search.environment}
+          range={search.range}
+          refreshLabel="Refresh issues"
+          token={token}
+          onProjectCommit={(project) => updateFilter({ project })}
+          onEnvironmentCommit={(environment) => updateFilter({ environment })}
+          onRangeChange={(nextRange) => updateFilter({ range: nextRange })}
+          onRefresh={refresh}
+          onToggleConnection={() => setConnectionOpen((value) => !value)}
+        />
+        <LocalConnectionPanel
+          titleId="issue-connection-title"
+          open={connectionOpen}
+          token={token}
+          tokenDraft={tokenDraft}
+          onTokenDraftChange={setTokenDraft}
+          onSubmit={connect}
+          onDisconnect={disconnect}
+        />
+        <IllustrativeBanner
+          source={search.source}
+          message="These grouped errors demonstrate investigation flow, not production telemetry."
+          onConnectClick={() => setConnectionOpen(true)}
+        />
 
         <section className="issue-summary" aria-label="Loaded issue window summary">
           <div>

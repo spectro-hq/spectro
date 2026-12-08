@@ -1,10 +1,11 @@
 import { z } from 'zod';
 
-const MAX_QUERY_RANGE_MS = 31 * 24 * 60 * 60 * 1_000;
-const integerInputSchema = z
-  .union([z.number(), z.string().regex(/^\d+$/, 'must be an unsigned integer')])
-  .transform(Number)
-  .pipe(z.number().int().nonnegative().safe());
+import {
+  decodeBase64UrlCursor,
+  encodeBase64UrlCursor,
+  integerInputSchema,
+  validateQueryTimeRange,
+} from './query-shared.js';
 
 export const networkInitiatorSchema = z.enum(['fetch', 'xhr', 'resource']);
 const methodSchema = z.string().regex(/^[A-Z]{1,16}$/, 'must be an uppercase HTTP method');
@@ -34,22 +35,7 @@ export const networkListQuerySchema = z
     cursor: true,
   })
   .strict()
-  .superRefine((value, context) => {
-    if (value.from > value.to) {
-      context.addIssue({
-        code: 'custom',
-        path: ['from'],
-        message: 'must be less than or equal to to',
-      });
-    }
-    if (value.to - value.from > MAX_QUERY_RANGE_MS) {
-      context.addIssue({
-        code: 'custom',
-        path: ['to'],
-        message: 'query range must not exceed 31 days',
-      });
-    }
-  });
+  .superRefine(validateQueryTimeRange);
 
 const networkCursorSchema = z
   .object({
@@ -125,17 +111,9 @@ export class InvalidNetworkCursorError extends Error {
 }
 
 export function encodeNetworkCursor(cursor: NetworkCursor): string {
-  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+  return encodeBase64UrlCursor(cursor);
 }
 
 export function decodeNetworkCursor(value: string): NetworkCursor {
-  try {
-    const decoded: unknown = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
-    const result = networkCursorSchema.safeParse(decoded);
-    if (!result.success) throw new InvalidNetworkCursorError();
-    return result.data;
-  } catch (error) {
-    if (error instanceof InvalidNetworkCursorError) throw error;
-    throw new InvalidNetworkCursorError();
-  }
+  return decodeBase64UrlCursor(value, networkCursorSchema, () => new InvalidNetworkCursorError());
 }

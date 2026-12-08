@@ -1,11 +1,17 @@
 import { ConsoleShell } from './console-shell.js';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState } from 'react';
 
-import { CommittedInput, readSessionToken, writeSessionToken } from './console-shared.js';
-import { hostedConsole } from './auth-client.js';
-import { isTimeRange, TIME_RANGES } from './event-query.js';
+import {
+  CommittedInput,
+  ExplorerCommandDeck,
+  IllustrativeBanner,
+  LocalConnectionPanel,
+  relativeTime,
+  useExplorerConnection,
+} from './console-shared.js';
+import { pickBaseSearch, TIME_RANGES } from './event-query.js';
 import { createIllustrativePerformance } from './illustrative-performance.js';
 import {
   fetchPerformancePage,
@@ -19,14 +25,6 @@ import { SpectroIcon } from './spectro-icons.js';
 function formatMetricValue(value: number, unit: 'ms' | 'score'): string {
   if (unit === 'score') return value.toFixed(2);
   return `${Math.round(value).toLocaleString()} ms`;
-}
-
-function relativeTime(timestamp: number, anchor: number): string {
-  const elapsed = Math.max(0, anchor - timestamp);
-  if (elapsed < 60_000) return 'just now';
-  if (elapsed < 60 * 60_000) return `${Math.floor(elapsed / 60_000)}m ago`;
-  if (elapsed < 24 * 60 * 60_000) return `${Math.floor(elapsed / (60 * 60_000))}h ago`;
-  return `${Math.floor(elapsed / (24 * 60 * 60_000))}d ago`;
 }
 
 function metricEventName(metric: PerformanceGroup['metric']): string {
@@ -43,19 +41,26 @@ function performanceGroupKey(group: PerformanceGroup): string {
 export function PerformanceExplorer() {
   const search = useSearch({ from: '/performance' });
   const navigate = useNavigate({ from: '/performance' });
-  const [token, setToken] = useState(readSessionToken);
-  const [tokenDraft, setTokenDraft] = useState('');
-  const [connectionOpen, setConnectionOpen] = useState(
-    search.source === 'live' && token.length === 0,
-  );
-  const [credentialVersion, setCredentialVersion] = useState(0);
-  const [queryAnchor, setQueryAnchor] = useState(() => Date.now());
   const [selectedKey, setSelectedKey] = useState<string>();
   const range = TIME_RANGES[search.range];
 
   const updateSearch = (patch: Partial<PerformanceSearch>): void => {
     void navigate({ search: (previous) => ({ ...previous, ...patch }) });
   };
+  const {
+    token,
+    tokenDraft,
+    setTokenDraft,
+    connectionOpen,
+    setConnectionOpen,
+    credentialVersion,
+    queryAnchor,
+    refresh,
+    connect,
+  } = useExplorerConnection({
+    source: search.source,
+    onConnect: () => updateSearch({ source: 'live' }),
+  });
 
   const performanceQuery = useInfiniteQuery({
     queryKey: [
@@ -103,139 +108,40 @@ export function PerformanceExplorer() {
   const totalSamples = groups.reduce((total, group) => total + group.sampleCount, 0);
   const totalPoor = groups.reduce((total, group) => total + group.poorCount, 0);
   const groupSessions = groups.reduce((total, group) => total + group.affectedSessionCount, 0);
-
-  const connect = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
-    const nextToken = tokenDraft.trim();
-    if (nextToken.length === 0) return;
-    setToken(nextToken);
-    writeSessionToken(nextToken);
-    setCredentialVersion((value) => value + 1);
-    setConnectionOpen(false);
-    updateSearch({ source: 'live' });
-    setQueryAnchor(Date.now());
-  };
-
-  const baseSearch = {
-    ...(search.organization === undefined ? {} : { organization: search.organization }),
-    project: search.project,
-    environment: search.environment,
-    range: search.range,
-    source: search.source,
-  };
+  const baseSearch = pickBaseSearch(search);
 
   return (
     <ConsoleShell title="Performance" search={search}>
       <main className="event-workspace performance-workspace performance-metrics-workspace">
-        <section className="command-deck" aria-labelledby="performance-title">
-          <div className="workspace-title">
-            <h1 id="performance-title">Performance</h1>
-            <span>Field metrics grouped by page</span>
-          </div>
-          <label className="control-field project-field" htmlFor="performance-project-id">
-            <span>Project</span>
-            <CommittedInput
-              ariaLabel="Project ID"
-              id="performance-project-id"
-              key={`performance-project-${search.project}`}
-              value={search.project}
-              validate={(value) => /^prj_[A-Za-z0-9_-]{1,120}$/.test(value)}
-              onCommit={(project) => updateSearch({ project })}
-            />
-          </label>
-          <label className="control-field" htmlFor="performance-environment-id">
-            <span>Environment</span>
-            <CommittedInput
-              ariaLabel="Environment"
-              id="performance-environment-id"
-              key={`performance-environment-${search.environment}`}
-              value={search.environment}
-              validate={(value) => value.length > 0 && value.length <= 64}
-              onCommit={(environment) => updateSearch({ environment })}
-            />
-          </label>
-          <label className="control-field select-field">
-            <span>Time range</span>
-            <SpectroIcon name="calendar" size={16} />
-            <select
-              aria-label="Time range"
-              value={search.range}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                if (isTimeRange(value)) {
-                  updateSearch({ range: value });
-                  setQueryAnchor(Date.now());
-                }
-              }}
-            >
-              {Object.entries(TIME_RANGES).map(([value, option]) => (
-                <option key={value} value={value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-            <SpectroIcon name="chevron" size={16} />
-          </label>
-          <div className="command-actions">
-            <button
-              className="icon-button"
-              type="button"
-              aria-label="Refresh performance"
-              onClick={() => setQueryAnchor(Date.now())}
-            >
-              <SpectroIcon name="refresh" />
-            </button>
-            {!hostedConsole ? (
-              <button
-                className="connection-button"
-                type="button"
-                onClick={() => setConnectionOpen((value) => !value)}
-              >
-                {token.length > 0 ? 'Connection' : 'Connect API'}
-              </button>
-            ) : null}
-          </div>
-        </section>
-
-        {!hostedConsole && connectionOpen ? (
-          <section className="connection-panel" aria-labelledby="performance-connection-title">
-            <div>
-              <h2 id="performance-connection-title">Local query connection</h2>
-              <p>The bearer token stays in this browser tab and is sent only as a header.</p>
-            </div>
-            <form onSubmit={connect}>
-              <label>
-                <span>Local bearer token</span>
-                <input
-                  autoComplete="off"
-                  name="token"
-                  type="password"
-                  value={tokenDraft}
-                  onChange={(event) => setTokenDraft(event.currentTarget.value)}
-                />
-              </label>
-              <button
-                className="primary-button"
-                type="submit"
-                disabled={tokenDraft.trim().length === 0}
-              >
-                Query local API
-              </button>
-            </form>
-          </section>
-        ) : null}
-
-        {search.source === 'illustrative' ? (
-          <section className="illustrative-banner" aria-live="polite">
-            <span>Illustrative data</span>
-            <p>These aggregates demonstrate performance investigation, not production telemetry.</p>
-            {!hostedConsole ? (
-              <button type="button" onClick={() => setConnectionOpen(true)}>
-                Connect ClickHouse query
-              </button>
-            ) : null}
-          </section>
-        ) : null}
+        <ExplorerCommandDeck
+          titleId="performance-title"
+          title="Performance"
+          subtitle="Field metrics grouped by page"
+          idPrefix="performance"
+          project={search.project}
+          environment={search.environment}
+          range={search.range}
+          refreshLabel="Refresh performance"
+          token={token}
+          onProjectCommit={(project) => updateSearch({ project })}
+          onEnvironmentCommit={(environment) => updateSearch({ environment })}
+          onRangeChange={(nextRange) => updateSearch({ range: nextRange })}
+          onRefresh={refresh}
+          onToggleConnection={() => setConnectionOpen((value) => !value)}
+        />
+        <LocalConnectionPanel
+          titleId="performance-connection-title"
+          open={connectionOpen}
+          token={token}
+          tokenDraft={tokenDraft}
+          onTokenDraftChange={setTokenDraft}
+          onSubmit={connect}
+        />
+        <IllustrativeBanner
+          source={search.source}
+          message="These aggregates demonstrate performance investigation, not production telemetry."
+          onConnectClick={() => setConnectionOpen(true)}
+        />
 
         <section className="performance-summary" aria-label="Loaded performance summary">
           <div>

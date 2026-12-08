@@ -1,14 +1,15 @@
 import type { EventType, SpectroEvent } from '@spectro/protocol';
 import { z } from 'zod';
 
-const MAX_QUERY_RANGE_MS = 31 * 24 * 60 * 60 * 1_000;
+import {
+  decodeBase64UrlCursor,
+  encodeBase64UrlCursor,
+  integerInputSchema,
+  validateQueryTimeRange,
+} from './query-shared.js';
+
 const UUID_V7_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const PROJECT_ID_PATTERN = /^prj_[A-Za-z0-9_-]{1,120}$/;
-
-const integerInputSchema = z
-  .union([z.number(), z.string().regex(/^\d+$/, 'must be an unsigned integer')])
-  .transform(Number)
-  .pipe(z.number().int().nonnegative().safe());
 
 export const eventListPathSchema = z
   .object({
@@ -40,23 +41,7 @@ export const eventListQuerySchema = z
     cursor: true,
   })
   .strict()
-  .superRefine((value, context) => {
-    if (value.from > value.to) {
-      context.addIssue({
-        code: 'custom',
-        path: ['from'],
-        message: 'must be less than or equal to to',
-      });
-    }
-
-    if (value.to - value.from > MAX_QUERY_RANGE_MS) {
-      context.addIssue({
-        code: 'custom',
-        path: ['to'],
-        message: 'query range must not exceed 31 days',
-      });
-    }
-  });
+  .superRefine(validateQueryTimeRange);
 
 const cursorSchema = z
   .object({
@@ -121,21 +106,9 @@ export class InvalidCursorError extends Error {
 }
 
 export function encodeEventCursor(cursor: EventCursor): string {
-  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+  return encodeBase64UrlCursor(cursor);
 }
 
 export function decodeEventCursor(value: string): EventCursor {
-  try {
-    const decoded: unknown = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
-    const result = cursorSchema.safeParse(decoded);
-    if (!result.success) {
-      throw new InvalidCursorError();
-    }
-    return result.data;
-  } catch (error) {
-    if (error instanceof InvalidCursorError) {
-      throw error;
-    }
-    throw new InvalidCursorError();
-  }
+  return decodeBase64UrlCursor(value, cursorSchema, () => new InvalidCursorError());
 }

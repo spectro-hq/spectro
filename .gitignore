@@ -8,6 +8,9 @@ coverage/
 !.env.example
 .vite/
 .local/
-.impeccable/hook.cache.json
-.impeccable/questions/
-.impeccable/event-explorer-brief.md
+/.impeccable/
+/apps/web/.impeccable/surfaces/
+/apps/web/.impeccable/members-extension-evidence.md
+/tests/browser-acceptance/.impeccable/
+/.taste-skill/
+/output/

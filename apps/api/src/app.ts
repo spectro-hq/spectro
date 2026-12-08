@@ -63,31 +63,15 @@ import { registerProjectWriteKeyRoutes, type ProjectWriteKeyStore } from './proj
 import { resolveLiveQuery, type LiveEventStore } from './live-events.js';
 
 const denyAllProjects: ProjectAuthorizer = { authorize: async () => false };
-const unavailableEventStore: EventQueryStore = {
-  list: async () => {
-    throw new Error('Event query store is not configured');
-  },
-};
-const unavailableIssueStore: IssueQueryStore = {
-  list: async () => {
-    throw new Error('Issue query store is not configured');
-  },
-};
-const unavailablePerformanceStore: PerformanceQueryStore = {
-  list: async () => {
-    throw new Error('Performance query store is not configured');
-  },
-};
-const unavailableNetworkStore: NetworkQueryStore = {
-  list: async () => {
-    throw new Error('Network query store is not configured');
-  },
-};
-const unavailableReleaseStore: ReleaseQueryStore = {
-  list: async () => {
-    throw new Error('Release query store is not configured');
-  },
-};
+
+function unavailableListStore<Query, Page>(name: string): { list(query: Query): Promise<Page> } {
+  return {
+    list: async () => {
+      throw new Error(`${name} query store is not configured`);
+    },
+  };
+}
+
 const defaultLifecycleStore: IssueLifecycleStore = {
   getMany: async () => new Map(),
   set: async () => {
@@ -223,11 +207,14 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
   }
   const app = Fastify({ logger: false });
   const authorizer = options.authorizer ?? denyAllProjects;
-  const eventStore = options.eventStore ?? unavailableEventStore;
-  const issueStore = options.issueStore ?? unavailableIssueStore;
-  const performanceStore = options.performanceStore ?? unavailablePerformanceStore;
-  const networkStore = options.networkStore ?? unavailableNetworkStore;
-  const releaseStore = options.releaseStore ?? unavailableReleaseStore;
+  const eventStore = options.eventStore ?? unavailableListStore<EventListQuery, never>('Event');
+  const issueStore = options.issueStore ?? unavailableListStore<IssueListQuery, never>('Issue');
+  const performanceStore =
+    options.performanceStore ?? unavailableListStore<PerformanceListQuery, never>('Performance');
+  const networkStore =
+    options.networkStore ?? unavailableListStore<NetworkListQuery, never>('Network');
+  const releaseStore =
+    options.releaseStore ?? unavailableListStore<ReleaseListQuery, never>('Release');
   const issueLifecycleStore = options.issueLifecycleStore ?? defaultLifecycleStore;
   void app.register(cors, { origin: false });
   if (options.hostedAuth !== undefined) {
@@ -286,354 +273,174 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
     }
   });
 
-  app.get('/v1/projects/:projectId/events', async (request, reply) => {
-    const path = eventListPathSchema.safeParse(request.params);
-    if (!path.success) {
-      return reply.code(400).send({
-        error: {
-          code: 'invalid_request',
-          message: 'The request path is invalid.',
-          issues: validationIssues(path.error.issues),
-        },
-      });
-    }
-
-    if (
-      !(await authorizeProjectAccess(
-        request,
-        reply,
-        authorizer,
-        path.data.projectId,
-        options.hostedAuth,
-      ))
-    )
-      return;
-
-    const query = eventListQuerySchema.safeParse(request.query);
-    if (!query.success) {
-      return reply.code(400).send({
-        error: {
-          code: 'invalid_query',
-          message: 'The event query is invalid.',
-          issues: validationIssues(query.error.issues),
-        },
-      });
-    }
-
-    let eventQuery: EventListQuery;
-    try {
-      eventQuery = {
-        projectId: path.data.projectId,
-        environment: query.data.environment,
-        from: query.data.from,
-        to: query.data.to,
-        limit: query.data.limit,
-        ...(query.data.type === undefined ? {} : { type: query.data.type }),
-        ...(query.data.name === undefined ? {} : { name: query.data.name }),
-        ...(query.data.release === undefined ? {} : { release: query.data.release }),
-        ...(query.data.sessionId === undefined ? {} : { sessionId: query.data.sessionId }),
-        ...(query.data.pageId === undefined ? {} : { pageId: query.data.pageId }),
-        ...(query.data.fingerprint === undefined ? {} : { fingerprint: query.data.fingerprint }),
-        ...(query.data.cursor === undefined
-          ? {}
-          : { cursor: decodeEventCursor(query.data.cursor) }),
-      };
-    } catch (error) {
-      if (error instanceof InvalidCursorError) {
+  function registerProjectQueryRoute<
+    Parsed extends { readonly cursor?: string | undefined },
+    BuiltQuery,
+  >(config: {
+    readonly path: string;
+    readonly label: string;
+    readonly schema: z.ZodType<Parsed>;
+    readonly buildQuery: (projectId: string, parsed: Parsed) => BuiltQuery;
+    readonly isCursorError: (error: unknown) => boolean;
+    readonly execute: (query: BuiltQuery, parsed: Parsed) => Promise<unknown>;
+  }): void {
+    const lowerLabel = config.label.toLowerCase();
+    app.get(config.path, async (request, reply) => {
+      const path = eventListPathSchema.safeParse(request.params);
+      if (!path.success) {
         return reply.code(400).send({
           error: {
-            code: 'invalid_query',
-            message: 'The event query is invalid.',
-            issues: [{ path: 'cursor', message: 'must be a valid event cursor' }],
+            code: 'invalid_request',
+            message: 'The request path is invalid.',
+            issues: validationIssues(path.error.issues),
           },
         });
       }
-      throw error;
-    }
+      if (
+        !(await authorizeProjectAccess(
+          request,
+          reply,
+          authorizer,
+          path.data.projectId,
+          options.hostedAuth,
+        ))
+      )
+        return;
 
-    try {
-      return await eventStore.list(eventQuery);
-    } catch {
-      return reply.code(503).send({
-        error: {
-          code: 'query_unavailable',
-          message: 'Event query is temporarily unavailable.',
-        },
-      });
-    }
+      const parsed = config.schema.safeParse(request.query);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: {
+            code: 'invalid_query',
+            message: `The ${lowerLabel} query is invalid.`,
+            issues: validationIssues(parsed.error.issues),
+          },
+        });
+      }
+
+      let builtQuery: BuiltQuery;
+      try {
+        builtQuery = config.buildQuery(path.data.projectId, parsed.data);
+      } catch (error) {
+        if (config.isCursorError(error)) {
+          return reply.code(400).send({
+            error: {
+              code: 'invalid_query',
+              message: `The ${lowerLabel} query is invalid.`,
+              issues: [{ path: 'cursor', message: `must be a valid ${lowerLabel} cursor` }],
+            },
+          });
+        }
+        throw error;
+      }
+
+      try {
+        return await config.execute(builtQuery, parsed.data);
+      } catch {
+        return reply.code(503).send({
+          error: {
+            code: 'query_unavailable',
+            message: `${config.label} query is temporarily unavailable.`,
+          },
+        });
+      }
+    });
+  }
+
+  registerProjectQueryRoute({
+    path: '/v1/projects/:projectId/events',
+    label: 'Event',
+    schema: eventListQuerySchema,
+    isCursorError: (error) => error instanceof InvalidCursorError,
+    buildQuery: (projectId, data): EventListQuery => ({
+      projectId,
+      environment: data.environment,
+      from: data.from,
+      to: data.to,
+      limit: data.limit,
+      ...(data.type === undefined ? {} : { type: data.type }),
+      ...(data.name === undefined ? {} : { name: data.name }),
+      ...(data.release === undefined ? {} : { release: data.release }),
+      ...(data.sessionId === undefined ? {} : { sessionId: data.sessionId }),
+      ...(data.pageId === undefined ? {} : { pageId: data.pageId }),
+      ...(data.fingerprint === undefined ? {} : { fingerprint: data.fingerprint }),
+      ...(data.cursor === undefined ? {} : { cursor: decodeEventCursor(data.cursor) }),
+    }),
+    execute: (query) => eventStore.list(query),
   });
 
-  app.get('/v1/projects/:projectId/performance', async (request, reply) => {
-    const path = eventListPathSchema.safeParse(request.params);
-    if (!path.success) {
-      return reply.code(400).send({
-        error: {
-          code: 'invalid_request',
-          message: 'The request path is invalid.',
-          issues: validationIssues(path.error.issues),
-        },
-      });
-    }
-    if (
-      !(await authorizeProjectAccess(
-        request,
-        reply,
-        authorizer,
-        path.data.projectId,
-        options.hostedAuth,
-      ))
-    )
-      return;
-    const query = performanceListQuerySchema.safeParse(request.query);
-    if (!query.success) {
-      return reply.code(400).send({
-        error: {
-          code: 'invalid_query',
-          message: 'The performance query is invalid.',
-          issues: validationIssues(query.error.issues),
-        },
-      });
-    }
-    let performanceQuery: PerformanceListQuery;
-    try {
-      performanceQuery = {
-        projectId: path.data.projectId,
-        environment: query.data.environment,
-        from: query.data.from,
-        to: query.data.to,
-        limit: query.data.limit,
-        ...(query.data.metric === undefined ? {} : { metric: query.data.metric }),
-        ...(query.data.pagePath === undefined ? {} : { pagePath: query.data.pagePath }),
-        ...(query.data.release === undefined ? {} : { release: query.data.release }),
-        ...(query.data.cursor === undefined
-          ? {}
-          : { cursor: decodePerformanceCursor(query.data.cursor) }),
-      };
-    } catch (error) {
-      if (error instanceof InvalidPerformanceCursorError) {
-        return reply.code(400).send({
-          error: {
-            code: 'invalid_query',
-            message: 'The performance query is invalid.',
-            issues: [{ path: 'cursor', message: 'must be a valid performance cursor' }],
-          },
-        });
-      }
-      throw error;
-    }
-    try {
-      return await performanceStore.list(performanceQuery);
-    } catch {
-      return reply.code(503).send({
-        error: {
-          code: 'query_unavailable',
-          message: 'Performance query is temporarily unavailable.',
-        },
-      });
-    }
+  registerProjectQueryRoute({
+    path: '/v1/projects/:projectId/performance',
+    label: 'Performance',
+    schema: performanceListQuerySchema,
+    isCursorError: (error) => error instanceof InvalidPerformanceCursorError,
+    buildQuery: (projectId, data): PerformanceListQuery => ({
+      projectId,
+      environment: data.environment,
+      from: data.from,
+      to: data.to,
+      limit: data.limit,
+      ...(data.metric === undefined ? {} : { metric: data.metric }),
+      ...(data.pagePath === undefined ? {} : { pagePath: data.pagePath }),
+      ...(data.release === undefined ? {} : { release: data.release }),
+      ...(data.cursor === undefined ? {} : { cursor: decodePerformanceCursor(data.cursor) }),
+    }),
+    execute: (query) => performanceStore.list(query),
   });
 
-  app.get('/v1/projects/:projectId/network', async (request, reply) => {
-    const path = eventListPathSchema.safeParse(request.params);
-    if (!path.success) {
-      return reply.code(400).send({
-        error: {
-          code: 'invalid_request',
-          message: 'The request path is invalid.',
-          issues: validationIssues(path.error.issues),
-        },
-      });
-    }
-    if (
-      !(await authorizeProjectAccess(
-        request,
-        reply,
-        authorizer,
-        path.data.projectId,
-        options.hostedAuth,
-      ))
-    )
-      return;
-    const query = networkListQuerySchema.safeParse(request.query);
-    if (!query.success) {
-      return reply.code(400).send({
-        error: {
-          code: 'invalid_query',
-          message: 'The network query is invalid.',
-          issues: validationIssues(query.error.issues),
-        },
-      });
-    }
-    let networkQuery: NetworkListQuery;
-    try {
-      networkQuery = {
-        projectId: path.data.projectId,
-        environment: query.data.environment,
-        from: query.data.from,
-        to: query.data.to,
-        limit: query.data.limit,
-        ...(query.data.initiator === undefined ? {} : { initiator: query.data.initiator }),
-        ...(query.data.method === undefined ? {} : { method: query.data.method }),
-        ...(query.data.success === undefined ? {} : { success: query.data.success }),
-        ...(query.data.pagePath === undefined ? {} : { pagePath: query.data.pagePath }),
-        ...(query.data.release === undefined ? {} : { release: query.data.release }),
-        ...(query.data.cursor === undefined
-          ? {}
-          : { cursor: decodeNetworkCursor(query.data.cursor) }),
-      };
-    } catch (error) {
-      if (error instanceof InvalidNetworkCursorError) {
-        return reply.code(400).send({
-          error: {
-            code: 'invalid_query',
-            message: 'The network query is invalid.',
-            issues: [{ path: 'cursor', message: 'must be a valid network cursor' }],
-          },
-        });
-      }
-      throw error;
-    }
-    try {
-      return await networkStore.list(networkQuery);
-    } catch {
-      return reply.code(503).send({
-        error: {
-          code: 'query_unavailable',
-          message: 'Network query is temporarily unavailable.',
-        },
-      });
-    }
+  registerProjectQueryRoute({
+    path: '/v1/projects/:projectId/network',
+    label: 'Network',
+    schema: networkListQuerySchema,
+    isCursorError: (error) => error instanceof InvalidNetworkCursorError,
+    buildQuery: (projectId, data): NetworkListQuery => ({
+      projectId,
+      environment: data.environment,
+      from: data.from,
+      to: data.to,
+      limit: data.limit,
+      ...(data.initiator === undefined ? {} : { initiator: data.initiator }),
+      ...(data.method === undefined ? {} : { method: data.method }),
+      ...(data.success === undefined ? {} : { success: data.success }),
+      ...(data.pagePath === undefined ? {} : { pagePath: data.pagePath }),
+      ...(data.release === undefined ? {} : { release: data.release }),
+      ...(data.cursor === undefined ? {} : { cursor: decodeNetworkCursor(data.cursor) }),
+    }),
+    execute: (query) => networkStore.list(query),
   });
 
-  app.get('/v1/projects/:projectId/releases', async (request, reply) => {
-    const path = eventListPathSchema.safeParse(request.params);
-    if (!path.success) {
-      return reply.code(400).send({
-        error: {
-          code: 'invalid_request',
-          message: 'The request path is invalid.',
-          issues: validationIssues(path.error.issues),
-        },
-      });
-    }
-    if (
-      !(await authorizeProjectAccess(
-        request,
-        reply,
-        authorizer,
-        path.data.projectId,
-        options.hostedAuth,
-      ))
-    )
-      return;
-    const query = releaseListQuerySchema.safeParse(request.query);
-    if (!query.success) {
-      return reply.code(400).send({
-        error: {
-          code: 'invalid_query',
-          message: 'The release query is invalid.',
-          issues: validationIssues(query.error.issues),
-        },
-      });
-    }
-    let releaseQuery: ReleaseListQuery;
-    try {
-      releaseQuery = {
-        projectId: path.data.projectId,
-        environment: query.data.environment,
-        from: query.data.from,
-        to: query.data.to,
-        limit: query.data.limit,
-        ...(query.data.cursor === undefined
-          ? {}
-          : { cursor: decodeReleaseCursor(query.data.cursor) }),
-      };
-    } catch (error) {
-      if (error instanceof InvalidReleaseCursorError) {
-        return reply.code(400).send({
-          error: {
-            code: 'invalid_query',
-            message: 'The release query is invalid.',
-            issues: [{ path: 'cursor', message: 'must be a valid release cursor' }],
-          },
-        });
-      }
-      throw error;
-    }
-    try {
-      return await releaseStore.list(releaseQuery);
-    } catch {
-      return reply.code(503).send({
-        error: {
-          code: 'query_unavailable',
-          message: 'Release query is temporarily unavailable.',
-        },
-      });
-    }
+  registerProjectQueryRoute({
+    path: '/v1/projects/:projectId/releases',
+    label: 'Release',
+    schema: releaseListQuerySchema,
+    isCursorError: (error) => error instanceof InvalidReleaseCursorError,
+    buildQuery: (projectId, data): ReleaseListQuery => ({
+      projectId,
+      environment: data.environment,
+      from: data.from,
+      to: data.to,
+      limit: data.limit,
+      ...(data.cursor === undefined ? {} : { cursor: decodeReleaseCursor(data.cursor) }),
+    }),
+    execute: (query) => releaseStore.list(query),
   });
 
-  app.get('/v1/projects/:projectId/issues', async (request, reply) => {
-    const path = eventListPathSchema.safeParse(request.params);
-    if (!path.success) {
-      return reply.code(400).send({
-        error: {
-          code: 'invalid_request',
-          message: 'The request path is invalid.',
-          issues: validationIssues(path.error.issues),
-        },
-      });
-    }
-
-    if (
-      !(await authorizeProjectAccess(
-        request,
-        reply,
-        authorizer,
-        path.data.projectId,
-        options.hostedAuth,
-      ))
-    )
-      return;
-
-    const query = issueListQuerySchema.safeParse(request.query);
-    if (!query.success) {
-      return reply.code(400).send({
-        error: {
-          code: 'invalid_query',
-          message: 'The issue query is invalid.',
-          issues: validationIssues(query.error.issues),
-        },
-      });
-    }
-
-    let issueQuery: IssueListQuery;
-    try {
-      issueQuery = {
-        projectId: path.data.projectId,
-        environment: query.data.environment,
-        from: query.data.from,
-        to: query.data.to,
-        limit: query.data.limit,
-        ...(query.data.name === undefined ? {} : { name: query.data.name }),
-        ...(query.data.release === undefined ? {} : { release: query.data.release }),
-        ...(query.data.cursor === undefined
-          ? {}
-          : { cursor: decodeIssueCursor(query.data.cursor) }),
-      };
-    } catch (error) {
-      if (error instanceof InvalidIssueCursorError) {
-        return reply.code(400).send({
-          error: {
-            code: 'invalid_query',
-            message: 'The issue query is invalid.',
-            issues: [{ path: 'cursor', message: 'must be a valid issue cursor' }],
-          },
-        });
-      }
-      throw error;
-    }
-
-    try {
+  registerProjectQueryRoute({
+    path: '/v1/projects/:projectId/issues',
+    label: 'Issue',
+    schema: issueListQuerySchema,
+    isCursorError: (error) => error instanceof InvalidIssueCursorError,
+    buildQuery: (projectId, data): IssueListQuery => ({
+      projectId,
+      environment: data.environment,
+      from: data.from,
+      to: data.to,
+      limit: data.limit,
+      ...(data.name === undefined ? {} : { name: data.name }),
+      ...(data.release === undefined ? {} : { release: data.release }),
+      ...(data.cursor === undefined ? {} : { cursor: decodeIssueCursor(data.cursor) }),
+    }),
+    execute: async (issueQuery, queryData) => {
       const data: Array<ErrorIssueSummary & { status: IssueStatus; statusUpdatedAt?: string }> = [];
       let cursor = issueQuery.cursor;
       while (true) {
@@ -656,7 +463,7 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
             status: record?.status ?? 'open',
             ...(record === undefined ? {} : { statusUpdatedAt: record.updatedAt }),
           };
-          if (query.data.status === undefined || enriched.status === query.data.status) {
+          if (queryData.status === undefined || enriched.status === queryData.status) {
             data.push(enriched);
           }
           if (data.length === issueQuery.limit) {
@@ -677,14 +484,7 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
         if (page.nextCursor === undefined) return { data };
         cursor = decodeIssueCursor(page.nextCursor);
       }
-    } catch {
-      return reply.code(503).send({
-        error: {
-          code: 'query_unavailable',
-          message: 'Issue query is temporarily unavailable.',
-        },
-      });
-    }
+    },
   });
 
   app.patch('/v1/projects/:projectId/issues/:fingerprint', async (request, reply) => {

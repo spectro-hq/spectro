@@ -29,7 +29,7 @@ Two main inspection rounds and one reviewer-directed correction batch used the l
 - Copy UI feedback was checked; exact copied text and denied-clipboard fallback are covered by unit tests. The harness clipboard read did not independently establish OS clipboard contents.
 - No remote schema-identifier requests were observed during contract navigation.
 
-Required captures are under `.impeccable/review/`: `desktop.png`, `mobile.png`, `schemas-1280.png`, `schemas-1600.png`, `schemas-dark.png`, `schemas-mobile-raw.png`, and `user-1280.png`.
+Required captures were recorded under `.impeccable/review/` (`desktop.png`, `mobile.png`, `schemas-1280.png`, `schemas-1600.png`, `schemas-dark.png`, `schemas-mobile-raw.png`, and `user-1280.png`) and are archived in git history at commit `f329d93`.
 
 ## Recorded fidelity exception
 
@@ -37,7 +37,7 @@ The comp-sized hero gate passed at 85%. The 1440px responsive comparison did not
 
 On 2026-10-01 the owner answered “同意” to “保留第二种布局，字体、间距和响应式沿用现有 Console 规范，不要求逐像素复刻生成图？” The selected composition remains authoritative; pixel-level typography, spacing, and responsive fidelity to the generated image do not. The supported `build-phase advance --force --reason` operation records this exact consent, closes responsive, and opens review. This exception does not change the global design system or waive protocol accuracy, accessibility, or behavior.
 
-A fresh independent finish reviewer inspected the primary implementation, representative tests, all seven required captures, the direction contract, and paired comp comparisons. The full review returned `fix` with the one hierarchy finding below. After the correction, the same reviewer reopened all seven captures and scored that finding resolved, returning `ship` within the original one-finding scope. This verdict is not a fresh whole-surface recertification. The reviewer did not run a browser, services, or repository tests; runtime evidence comes from the main thread's checks. See [the independent report](../../.impeccable/review/schemas-finish-review.md).
+A fresh independent finish reviewer inspected the primary implementation, representative tests, all seven required captures, the direction contract, and paired comp comparisons. The full review returned `fix` with the one hierarchy finding below. After the correction, the same reviewer reopened all seven captures and scored that finding resolved, returning `ship` within the original one-finding scope. This verdict is not a fresh whole-surface recertification. The reviewer did not run a browser, services, or repository tests; runtime evidence comes from the main thread's checks. The independent report (`.impeccable/review/schemas-finish-review.md`) is archived in git history at commit `f329d93`.
 
 ## Reviewer-directed correction
 
@@ -47,6 +47,6 @@ One correction batch rebuilt the Console, reran `pnpm verify`, and recaptured al
 
 ## Documentation comparison
 
-A fresh independent documenter inspected the source, approved composition, all seven final captures, surface brief, review verdict, and incumbent design records. It found the ordinary extension consistent with the current Console implementation. [The documentation report](../../.impeccable/review/schemas-documentation.md) records the native typography, themes, connected workbench, responsive field layout and corrected hierarchy.
+A fresh independent documenter inspected the source, approved composition, all seven final captures, surface brief, review verdict, and incumbent design records. It found the ordinary extension consistent with the current Console implementation. The documentation report (`.impeccable/review/schemas-documentation.md`, archived in git history at commit `f329d93`) records the native typography, themes, connected workbench, responsive field layout and corrected hierarchy.
 
-`DESIGN.md` and `.impeccable/design.json` remain unchanged. Their pre-existing palette, radius, typography-snippet and breakpoint drift is reported, not repaired or promoted into new global rules. No new shipping raster was introduced; the provenance scan checked six existing public assets and reported zero missing provenance. No UI changes followed the final correction batch.
+During the original acceptance run, `DESIGN.md` and `.impeccable/design.json` (archived in git history at commit `f329d93`) remained unchanged. Their pre-existing palette, radius, typography-snippet and breakpoint drift is reported, not repaired or promoted into new global rules. No new shipping raster was introduced; the provenance scan checked six existing public assets and reported zero missing provenance. No UI changes followed the final correction batch.

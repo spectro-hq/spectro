@@ -1,11 +1,15 @@
 import { ConsoleShell } from './console-shell.js';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState } from 'react';
 
-import { CommittedInput, readSessionToken, writeSessionToken } from './console-shared.js';
-import { hostedConsole } from './auth-client.js';
-import { isTimeRange, TIME_RANGES } from './event-query.js';
+import {
+  ExplorerCommandDeck,
+  IllustrativeBanner,
+  LocalConnectionPanel,
+  useExplorerConnection,
+} from './console-shared.js';
+import { pickBaseSearch, TIME_RANGES } from './event-query.js';
 import { createIllustrativeReleases } from './illustrative-releases.js';
 import {
   fetchReleasePage,
@@ -36,19 +40,26 @@ function observationWindow(release: ReleaseHealth): string {
 export function ReleaseHealthExplorer() {
   const search = useSearch({ from: '/releases' });
   const navigate = useNavigate({ from: '/releases' });
-  const [token, setToken] = useState(readSessionToken);
-  const [tokenDraft, setTokenDraft] = useState('');
-  const [connectionOpen, setConnectionOpen] = useState(
-    search.source === 'live' && token.length === 0,
-  );
-  const [credentialVersion, setCredentialVersion] = useState(0);
-  const [queryAnchor, setQueryAnchor] = useState(() => Date.now());
   const [selectedKey, setSelectedKey] = useState<string>();
   const range = TIME_RANGES[search.range];
 
   const updateSearch = (patch: Partial<ReleaseSearch>): void => {
     void navigate({ search: (previous) => ({ ...previous, ...patch }) });
   };
+  const {
+    token,
+    tokenDraft,
+    setTokenDraft,
+    connectionOpen,
+    setConnectionOpen,
+    credentialVersion,
+    queryAnchor,
+    refresh,
+    connect,
+  } = useExplorerConnection({
+    source: search.source,
+    onConnect: () => updateSearch({ source: 'live' }),
+  });
 
   const releaseQuery = useInfiniteQuery({
     queryKey: [
@@ -94,134 +105,40 @@ export function ReleaseHealthExplorer() {
     0,
   );
   const queryEnabled = search.source === 'illustrative' || token.length > 0;
-
-  const connect = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
-    const nextToken = tokenDraft.trim();
-    if (!nextToken) return;
-    setToken(nextToken);
-    writeSessionToken(nextToken);
-    setCredentialVersion((value) => value + 1);
-    setConnectionOpen(false);
-    updateSearch({ source: 'live' });
-    setQueryAnchor(Date.now());
-  };
-
-  const baseSearch = {
-    ...(search.organization === undefined ? {} : { organization: search.organization }),
-    project: search.project,
-    environment: search.environment,
-    range: search.range,
-    source: search.source,
-  };
+  const baseSearch = pickBaseSearch(search);
 
   return (
     <ConsoleShell title="Releases" search={search}>
       <main className="event-workspace performance-workspace release-workspace">
-        <section className="command-deck" aria-labelledby="release-title">
-          <div className="workspace-title">
-            <h1 id="release-title">Releases</h1>
-            <span>Health across product signals</span>
-          </div>
-          <label className="control-field project-field" htmlFor="release-project-id">
-            <span>Project</span>
-            <CommittedInput
-              ariaLabel="Project ID"
-              id="release-project-id"
-              key={search.project}
-              value={search.project}
-              validate={(value) => /^prj_[A-Za-z0-9_-]{1,120}$/.test(value)}
-              onCommit={(project) => updateSearch({ project })}
-            />
-          </label>
-          <label className="control-field" htmlFor="release-environment-id">
-            <span>Environment</span>
-            <CommittedInput
-              ariaLabel="Environment"
-              id="release-environment-id"
-              key={search.environment}
-              value={search.environment}
-              validate={(value) => value.length > 0 && value.length <= 64}
-              onCommit={(environment) => updateSearch({ environment })}
-            />
-          </label>
-          <label className="control-field select-field">
-            <span>Time range</span>
-            <SpectroIcon name="calendar" size={16} />
-            <select
-              aria-label="Time range"
-              value={search.range}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                if (isTimeRange(value)) {
-                  updateSearch({ range: value });
-                  setQueryAnchor(Date.now());
-                }
-              }}
-            >
-              {Object.entries(TIME_RANGES).map(([value, option]) => (
-                <option key={value} value={value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-            <SpectroIcon name="chevron" size={16} />
-          </label>
-          <div className="command-actions">
-            <button
-              className="icon-button"
-              type="button"
-              aria-label="Refresh releases"
-              onClick={() => setQueryAnchor(Date.now())}
-            >
-              <SpectroIcon name="refresh" />
-            </button>
-            {!hostedConsole ? (
-              <button
-                className="connection-button"
-                type="button"
-                onClick={() => setConnectionOpen((value) => !value)}
-              >
-                {token ? 'Connection' : 'Connect API'}
-              </button>
-            ) : null}
-          </div>
-        </section>
-
-        {!hostedConsole && connectionOpen ? (
-          <section className="connection-panel" aria-labelledby="release-connection-title">
-            <div>
-              <h2 id="release-connection-title">Local query connection</h2>
-              <p>The bearer token stays in this browser tab and is sent only as a header.</p>
-            </div>
-            <form onSubmit={connect}>
-              <label>
-                <span>Local bearer token</span>
-                <input
-                  autoComplete="off"
-                  name="token"
-                  type="password"
-                  value={tokenDraft}
-                  onChange={(event) => setTokenDraft(event.currentTarget.value)}
-                />
-              </label>
-              <button className="primary-button" type="submit" disabled={!tokenDraft.trim()}>
-                Query local API
-              </button>
-            </form>
-          </section>
-        ) : null}
-        {search.source === 'illustrative' ? (
-          <section className="illustrative-banner" aria-live="polite">
-            <span>Illustrative data</span>
-            <p>These versions demonstrate release investigation, not production telemetry.</p>
-            {!hostedConsole ? (
-              <button type="button" onClick={() => setConnectionOpen(true)}>
-                Connect ClickHouse query
-              </button>
-            ) : null}
-          </section>
-        ) : null}
+        <ExplorerCommandDeck
+          titleId="release-title"
+          title="Releases"
+          subtitle="Health across product signals"
+          idPrefix="release"
+          project={search.project}
+          environment={search.environment}
+          range={search.range}
+          refreshLabel="Refresh releases"
+          token={token}
+          onProjectCommit={(project) => updateSearch({ project })}
+          onEnvironmentCommit={(environment) => updateSearch({ environment })}
+          onRangeChange={(nextRange) => updateSearch({ range: nextRange })}
+          onRefresh={refresh}
+          onToggleConnection={() => setConnectionOpen((value) => !value)}
+        />
+        <LocalConnectionPanel
+          titleId="release-connection-title"
+          open={connectionOpen}
+          token={token}
+          tokenDraft={tokenDraft}
+          onTokenDraftChange={setTokenDraft}
+          onSubmit={connect}
+        />
+        <IllustrativeBanner
+          source={search.source}
+          message="These versions demonstrate release investigation, not production telemetry."
+          onConnectClick={() => setConnectionOpen(true)}
+        />
 
         <section className="release-overview" aria-label="Loaded release summary">
           {!queryEnabled ? (

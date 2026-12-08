@@ -8,8 +8,10 @@ import {
   type ReleaseQueryStore,
 } from './releases.js';
 import {
+  baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
   nonNegativeSafeIntegerSchema,
+  paginateClickHouseRows,
   type ClickHouseJsonEachRowClient,
 } from './clickhouse-shared.js';
 
@@ -49,13 +51,7 @@ export class ClickHouseReleaseQueryStore implements ReleaseQueryStore {
   }
 
   async list(query: ReleaseListQuery): Promise<ReleaseListPage> {
-    const parameters: Record<string, unknown> = {
-      projectId: query.projectId,
-      environment: query.environment,
-      fromMs: String(query.from),
-      toMs: String(query.to),
-      rowLimit: query.limit + 1,
-    };
+    const parameters = baseClickHouseParams(query);
     const cursorClause = query.cursor
       ? `HAVING last_seen_ms < {cursorLastSeen:UInt64}
           OR (last_seen_ms = {cursorLastSeen:UInt64} AND release_version < {cursorRelease:String})`
@@ -91,12 +87,8 @@ export class ClickHouseReleaseQueryStore implements ReleaseQueryStore {
       format: 'JSONEachRow',
     });
     const rows = z.array(rowSchema).parse(await result.json());
-    const data = rows.slice(0, query.limit).map(toRelease);
-    const last = data.at(-1);
-    const nextCursor =
-      rows.length > query.limit && last
-        ? encodeReleaseCursor({ lastSeen: last.lastSeen, release: last.release })
-        : undefined;
-    return { data, ...(nextCursor ? { nextCursor } : {}) };
+    return paginateClickHouseRows(rows, query.limit, toRelease, (last) =>
+      encodeReleaseCursor({ lastSeen: last.lastSeen, release: last.release }),
+    );
   }
 }

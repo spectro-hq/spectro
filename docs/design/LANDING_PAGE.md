@@ -76,7 +76,7 @@ Unit coverage lives in `apps/web/src/landing/landing.test.ts`: static content wi
 
 `pnpm --filter @spectro/web test`, `pnpm --filter @spectro/web check`, `pnpm --filter @spectro/web build`, `pnpm lint` and `pnpm exec oxfmt --check` on every changed file all pass. The built Console and landing documents retain independent CSS and JavaScript entries. The pre-existing Console CSS, Vite entry configuration, README, `.gitignore` and ADR working-tree changes were preserved byte-identical.
 
-Browser acceptance ran against a production `vite build` served by `vite preview` on `http://localhost:4174` (no `file://`), driven by Playwright + Chromium at device pixel ratio 1 (2 for the annotation and proof-figure crops). Evidence and measured results are under `.impeccable/review/landing-redesign/`:
+Browser acceptance ran against a production `vite build` served by `vite preview` on `http://localhost:4174` (no `file://`), driven by Playwright + Chromium at device pixel ratio 1 (2 for the annotation and proof-figure crops). Captures and measured results were recorded locally during the original acceptance run (not committed to the repository):
 
 - First-viewport and full-page PNGs at 1440, 768, 390 and 320px after a full scroll pass to trigger lazy images; `scrollWidth <= innerWidth` at all four. `acceptance.json` records `complete`, `naturalWidth` and the bounding box of every `<img>` — all loaded and painted.
 - All three event selections at 1440 and 390 (`select-*` PNGs of the instrument).
