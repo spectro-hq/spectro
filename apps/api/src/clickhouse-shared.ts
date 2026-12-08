@@ -31,3 +31,31 @@ export const nonNegativeFiniteNumberSchema = z
     }
     return parsed;
   });
+
+export function baseClickHouseParams(query: {
+  readonly projectId: string;
+  readonly environment: string;
+  readonly from: number;
+  readonly to: number;
+  readonly limit: number;
+}): Record<string, unknown> {
+  return {
+    projectId: query.projectId,
+    environment: query.environment,
+    fromMs: String(query.from),
+    toMs: String(query.to),
+    rowLimit: query.limit + 1,
+  };
+}
+
+export function paginateClickHouseRows<Row, Item>(
+  rows: readonly Row[],
+  limit: number,
+  mapRow: (row: Row) => Item,
+  encodeCursor: (lastItem: Item) => string,
+): { readonly data: readonly Item[]; readonly nextCursor?: string } {
+  const data = rows.slice(0, limit).map(mapRow);
+  const last = data.at(-1);
+  const nextCursor = rows.length > limit && last !== undefined ? encodeCursor(last) : undefined;
+  return { data, ...(nextCursor === undefined ? {} : { nextCursor }) };
+}

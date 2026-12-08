@@ -1,6 +1,6 @@
 import type { EventType } from '@spectro/protocol';
 import { z } from 'zod';
-import { apiReadHeaders } from './auth-client.js';
+import { fetchApiJson } from './auth-client.js';
 
 const eventTypeSchema = z.enum([
   'session',
@@ -84,12 +84,15 @@ export const TIME_RANGES = {
 export type TimeRange = keyof typeof TIME_RANGES;
 export type DataSource = 'illustrative' | 'live';
 
-export interface ExplorerSearch {
+export interface BaseScopedSearch {
   readonly organization?: string | undefined;
   readonly project: string;
   readonly environment: string;
   readonly range: TimeRange;
   readonly source: DataSource;
+}
+
+export interface ExplorerSearch extends BaseScopedSearch {
   readonly type?: EventType | undefined;
   readonly name?: string | undefined;
   readonly release?: string | undefined;
@@ -99,41 +102,63 @@ export interface ExplorerSearch {
   readonly fingerprint?: string | undefined;
 }
 
-function optionalBoundedString(value: unknown, maxLength: number): string | undefined {
+export function boundedString(value: unknown, maxLength: number): string | undefined {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength
     ? value
     : undefined;
 }
 
-export function parseExplorerSearch(search: Record<string, unknown>): ExplorerSearch {
+export function isProjectId(value: string): boolean {
+  return /^prj_[A-Za-z0-9_-]{1,120}$/.test(value);
+}
+
+export function parseBaseSearch(
+  search: Record<string, unknown>,
+  defaultRange: TimeRange = '24h',
+): BaseScopedSearch {
   const organization =
     typeof search.organization === 'string' &&
     /^org_[A-Za-z0-9_-]{1,120}$/.test(search.organization)
       ? search.organization
       : undefined;
   const project =
-    typeof search.project === 'string' && /^prj_[A-Za-z0-9_-]{1,120}$/.test(search.project)
+    typeof search.project === 'string' && isProjectId(search.project)
       ? search.project
       : 'prj_checkout';
-  const environment = optionalBoundedString(search.environment, 64) ?? 'production';
+  const environment = boundedString(search.environment, 64) ?? 'production';
   const range =
-    typeof search.range === 'string' && search.range in TIME_RANGES
-      ? (search.range as TimeRange)
-      : '30m';
-  const typeResult = eventTypeSchema.safeParse(search.type);
-  const name = optionalBoundedString(search.name, 64);
-  const release = optionalBoundedString(search.release, 128);
-  const sessionId = optionalBoundedString(search.sessionId, 128);
-  const pageId = optionalBoundedString(search.pageId, 128);
-  const event = optionalBoundedString(search.event, 64);
-  const fingerprint = optionalBoundedString(search.fingerprint, 32);
-
+    typeof search.range === 'string' && isTimeRange(search.range) ? search.range : defaultRange;
   return {
     ...(organization === undefined ? {} : { organization }),
     project,
     environment,
     range,
     source: search.source === 'live' ? 'live' : 'illustrative',
+  };
+}
+
+export function pickBaseSearch(search: BaseScopedSearch): BaseScopedSearch {
+  return {
+    ...(search.organization === undefined ? {} : { organization: search.organization }),
+    project: search.project,
+    environment: search.environment,
+    range: search.range,
+    source: search.source,
+  };
+}
+
+export function parseExplorerSearch(search: Record<string, unknown>): ExplorerSearch {
+  const base = parseBaseSearch(search, '30m');
+  const typeResult = eventTypeSchema.safeParse(search.type);
+  const name = boundedString(search.name, 64);
+  const release = boundedString(search.release, 128);
+  const sessionId = boundedString(search.sessionId, 128);
+  const pageId = boundedString(search.pageId, 128);
+  const event = boundedString(search.event, 64);
+  const fingerprint = boundedString(search.fingerprint, 32);
+
+  return {
+    ...base,
     ...(typeResult.success ? { type: typeResult.data } : {}),
     ...(name !== undefined && isEventName(name) ? { name } : {}),
     ...(release === undefined ? {} : { release }),
@@ -144,44 +169,51 @@ export function parseExplorerSearch(search: Record<string, unknown>): ExplorerSe
   };
 }
 
-export interface EventQueryInput {
+export interface ProjectRangeQueryInput {
   readonly projectId: string;
   readonly environment: string;
   readonly from: number;
   readonly to: number;
+  readonly cursor?: string;
+  readonly limit?: number;
+}
+
+export function buildProjectQueryUrl(
+  resource: string,
+  input: ProjectRangeQueryInput,
+  extra: readonly (readonly [string, string | undefined])[] = [],
+  defaultLimit = 50,
+): string {
+  const parameters = new URLSearchParams({
+    environment: input.environment,
+    from: String(input.from),
+    to: String(input.to),
+    limit: String(input.limit ?? defaultLimit),
+  });
+  for (const [key, value] of [...extra, ['cursor', input.cursor] as const]) {
+    if (value !== undefined) parameters.set(key, value);
+  }
+  return `/v1/projects/${encodeURIComponent(input.projectId)}/${resource}?${parameters.toString()}`;
+}
+
+export interface EventQueryInput extends ProjectRangeQueryInput {
   readonly type?: EventType;
   readonly name?: string;
   readonly release?: string;
   readonly sessionId?: string;
   readonly pageId?: string;
   readonly fingerprint?: string;
-  readonly cursor?: string;
-  readonly limit?: number;
 }
 
 export function buildEventQueryUrl(input: EventQueryInput): string {
-  const parameters = new URLSearchParams({
-    environment: input.environment,
-    from: String(input.from),
-    to: String(input.to),
-    limit: String(input.limit ?? 50),
-  });
-
-  for (const [key, value] of [
+  return buildProjectQueryUrl('events', input, [
     ['type', input.type],
     ['name', input.name],
     ['release', input.release],
     ['sessionId', input.sessionId],
     ['pageId', input.pageId],
     ['fingerprint', input.fingerprint],
-    ['cursor', input.cursor],
-  ] as const) {
-    if (value !== undefined) {
-      parameters.set(key, value);
-    }
-  }
-
-  return `/v1/projects/${encodeURIComponent(input.projectId)}/events?${parameters.toString()}`;
+  ]);
 }
 
 export class EventQueryError extends Error {
@@ -199,23 +231,14 @@ export async function fetchEventPage(input: {
   readonly token: string;
   readonly signal?: AbortSignal;
 }): Promise<EventListPage> {
-  const response = await fetch(buildEventQueryUrl(input.query), {
-    credentials: 'same-origin',
-    headers: apiReadHeaders(input.token),
-    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  return fetchApiJson({
+    url: buildEventQueryUrl(input.query),
+    schema: eventListPageSchema,
+    token: input.token,
+    signal: input.signal,
+    fallbackError: 'Event query failed',
+    createError: (message, status) => new EventQueryError(message, status),
   });
-
-  if (!response.ok) {
-    let message = `Event query failed with status ${response.status}.`;
-    const body: unknown = await response.json().catch(() => undefined);
-    const errorBody = z.object({ error: z.object({ message: z.string() }) }).safeParse(body);
-    if (errorBody.success) {
-      message = errorBody.data.error.message;
-    }
-    throw new EventQueryError(message, response.status);
-  }
-
-  return eventListPageSchema.parse(await response.json());
 }
 
 export function isEventType(value: string): value is EventType {

@@ -1,7 +1,20 @@
 import { z } from 'zod';
-import { apiReadHeaders, fetchConsoleSession, hostedConsole } from './auth-client.js';
+import {
+  apiReadHeaders,
+  fetchApiJson,
+  fetchConsoleSession,
+  hostedConsole,
+  readApiErrorMessage,
+} from './auth-client.js';
 
-import { isEventName, isTimeRange, type DataSource, type TimeRange } from './event-query.js';
+import {
+  boundedString,
+  buildProjectQueryUrl,
+  isEventName,
+  parseBaseSearch,
+  type BaseScopedSearch,
+  type ProjectRangeQueryInput,
+} from './event-query.js';
 
 const issueSchema = z.object({
   fingerprint: z.string().regex(/^[0-9a-f]{32}$/),
@@ -42,51 +55,24 @@ export type IssuePage = z.infer<typeof issuePageSchema>;
 export type IssueStatus = ErrorIssue['status'];
 export type IssueHistory = z.infer<typeof issueHistorySchema>;
 
-export interface IssueSearch {
-  readonly organization?: string | undefined;
-  readonly project: string;
-  readonly environment: string;
-  readonly range: TimeRange;
-  readonly source: DataSource;
+export interface IssueSearch extends BaseScopedSearch {
   readonly name?: string | undefined;
   readonly release?: string | undefined;
   readonly status?: IssueStatus | undefined;
   readonly issue?: string | undefined;
 }
 
-function optionalBoundedString(value: unknown, maxLength: number): string | undefined {
-  return typeof value === 'string' && value.length > 0 && value.length <= maxLength
-    ? value
-    : undefined;
-}
-
 export function parseIssueSearch(search: Record<string, unknown>): IssueSearch {
-  const organization =
-    typeof search.organization === 'string' &&
-    /^org_[A-Za-z0-9_-]{1,120}$/.test(search.organization)
-      ? search.organization
-      : undefined;
-  const project =
-    typeof search.project === 'string' && /^prj_[A-Za-z0-9_-]{1,120}$/.test(search.project)
-      ? search.project
-      : 'prj_checkout';
-  const environment = optionalBoundedString(search.environment, 64) ?? 'production';
-  const range =
-    typeof search.range === 'string' && isTimeRange(search.range) ? search.range : '24h';
-  const name = optionalBoundedString(search.name, 64);
-  const release = optionalBoundedString(search.release, 128);
-  const issue = optionalBoundedString(search.issue, 32);
+  const name = boundedString(search.name, 64);
+  const release = boundedString(search.release, 128);
+  const issue = boundedString(search.issue, 32);
   const status =
     search.status === 'open' || search.status === 'resolved' || search.status === 'ignored'
       ? search.status
       : undefined;
 
   return {
-    ...(organization === undefined ? {} : { organization }),
-    project,
-    environment,
-    range,
-    source: search.source === 'live' ? 'live' : 'illustrative',
+    ...parseBaseSearch(search, '24h'),
     ...(name !== undefined && isEventName(name) ? { name } : {}),
     ...(release === undefined ? {} : { release }),
     ...(status === undefined ? {} : { status }),
@@ -94,34 +80,18 @@ export function parseIssueSearch(search: Record<string, unknown>): IssueSearch {
   };
 }
 
-export interface IssueQueryInput {
-  readonly projectId: string;
-  readonly environment: string;
-  readonly from: number;
-  readonly to: number;
+export interface IssueQueryInput extends ProjectRangeQueryInput {
   readonly name?: string;
   readonly release?: string;
   readonly status?: IssueStatus;
-  readonly cursor?: string;
-  readonly limit?: number;
 }
 
 export function buildIssueQueryUrl(input: IssueQueryInput): string {
-  const parameters = new URLSearchParams({
-    environment: input.environment,
-    from: String(input.from),
-    to: String(input.to),
-    limit: String(input.limit ?? 50),
-  });
-  for (const [key, value] of [
+  return buildProjectQueryUrl('issues', input, [
     ['name', input.name],
     ['release', input.release],
     ['status', input.status],
-    ['cursor', input.cursor],
-  ] as const) {
-    if (value !== undefined) parameters.set(key, value);
-  }
-  return `/v1/projects/${encodeURIComponent(input.projectId)}/issues?${parameters.toString()}`;
+  ]);
 }
 
 export async function fetchIssuePage(input: {
@@ -129,19 +99,13 @@ export async function fetchIssuePage(input: {
   readonly token: string;
   readonly signal?: AbortSignal;
 }): Promise<IssuePage> {
-  const response = await fetch(buildIssueQueryUrl(input.query), {
-    credentials: 'same-origin',
-    headers: apiReadHeaders(input.token),
-    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  return fetchApiJson({
+    url: buildIssueQueryUrl(input.query),
+    schema: issuePageSchema,
+    token: input.token,
+    signal: input.signal,
+    fallbackError: 'Issue query failed',
   });
-  if (!response.ok) {
-    let message = `Issue query failed with status ${response.status}.`;
-    const body: unknown = await response.json().catch(() => undefined);
-    const errorBody = z.object({ error: z.object({ message: z.string() }) }).safeParse(body);
-    if (errorBody.success) message = errorBody.data.error.message;
-    throw new Error(message);
-  }
-  return issuePageSchema.parse(await response.json());
 }
 
 export async function updateIssueStatus(input: {
@@ -170,11 +134,12 @@ export async function updateIssueStatus(input: {
     },
   );
   if (!response.ok) {
-    let message = `Issue lifecycle update failed with status ${response.status}.`;
-    const body: unknown = await response.json().catch(() => undefined);
-    const errorBody = z.object({ error: z.object({ message: z.string() }) }).safeParse(body);
-    if (errorBody.success) message = errorBody.data.error.message;
-    throw new Error(message);
+    throw new Error(
+      await readApiErrorMessage(
+        response,
+        `Issue lifecycle update failed with status ${response.status}.`,
+      ),
+    );
   }
   return z
     .object({
@@ -197,20 +162,11 @@ export async function fetchIssueHistory(input: {
     environment: input.environment,
     limit: String(input.limit ?? 10),
   });
-  const response = await fetch(
-    `/v1/projects/${encodeURIComponent(input.projectId)}/issues/${input.fingerprint}/history?${parameters.toString()}`,
-    {
-      credentials: 'same-origin',
-      headers: apiReadHeaders(input.token),
-      ...(input.signal === undefined ? {} : { signal: input.signal }),
-    },
-  );
-  if (!response.ok) {
-    let message = `Issue lifecycle history failed with status ${response.status}.`;
-    const body: unknown = await response.json().catch(() => undefined);
-    const errorBody = z.object({ error: z.object({ message: z.string() }) }).safeParse(body);
-    if (errorBody.success) message = errorBody.data.error.message;
-    throw new Error(message);
-  }
-  return issueHistorySchema.parse(await response.json());
+  return fetchApiJson({
+    url: `/v1/projects/${encodeURIComponent(input.projectId)}/issues/${input.fingerprint}/history?${parameters.toString()}`,
+    schema: issueHistorySchema,
+    token: input.token,
+    signal: input.signal,
+    fallbackError: 'Issue lifecycle history failed',
+  });
 }

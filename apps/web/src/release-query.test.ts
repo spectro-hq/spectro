@@ -27,6 +27,7 @@ describe('release query', () => {
         from: 100,
         to: 200,
         limit: 10,
+        cursor: '',
       }),
     ).toBe('/v1/projects/prj%20checkout/releases?environment=production&from=100&to=200&limit=10');
   });

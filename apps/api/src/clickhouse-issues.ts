@@ -8,8 +8,10 @@ import {
   type IssueQueryStore,
 } from './issues.js';
 import {
+  baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
   nonNegativeSafeIntegerSchema,
+  paginateClickHouseRows,
   type ClickHouseJsonEachRowClient,
 } from './clickhouse-shared.js';
 
@@ -63,13 +65,7 @@ export class ClickHouseIssueQueryStore implements IssueQueryStore {
       'timestamp_ms >= {fromMs:UInt64}',
       'timestamp_ms <= {toMs:UInt64}',
     ];
-    const parameters: Record<string, unknown> = {
-      projectId: query.projectId,
-      environment: query.environment,
-      fromMs: String(query.from),
-      toMs: String(query.to),
-      rowLimit: query.limit + 1,
-    };
+    const parameters = baseClickHouseParams(query);
 
     if (query.name !== undefined) {
       conditions.push('event_name = {eventName:String}');
@@ -115,16 +111,8 @@ export class ClickHouseIssueQueryStore implements IssueQueryStore {
       format: 'JSONEachRow',
     });
     const rows = z.array(issueRowSchema).parse(await result.json());
-    const data = rows.slice(0, query.limit).map(toIssue);
-    const lastIssue = data.at(-1);
-    const nextCursor =
-      rows.length > query.limit && lastIssue
-        ? encodeIssueCursor({
-            lastSeen: lastIssue.lastSeen,
-            fingerprint: lastIssue.fingerprint,
-          })
-        : undefined;
-
-    return { data, ...(nextCursor === undefined ? {} : { nextCursor }) };
+    return paginateClickHouseRows(rows, query.limit, toIssue, (last) =>
+      encodeIssueCursor({ lastSeen: last.lastSeen, fingerprint: last.fingerprint }),
+    );
   }
 }

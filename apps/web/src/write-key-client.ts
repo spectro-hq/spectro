@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { apiReadHeaders, fetchConsoleSession } from './auth-client.js';
+import { csrfJsonHeaders, fetchApiJson, readApiErrorMessage } from './auth-client.js';
 
 const keySummarySchema = z.object({
   id: z.string().regex(/^key_[A-Za-z0-9_-]{1,120}$/),
@@ -37,18 +37,13 @@ export class ProjectWriteKeyRequestError extends Error {
 }
 
 async function errorFromResponse(response: Response): Promise<ProjectWriteKeyRequestError> {
-  let message = `Project key request failed with status ${response.status}.`;
-  const body: unknown = await response.json().catch(() => undefined);
-  const result = z.object({ error: z.object({ message: z.string() }) }).safeParse(body);
-  if (result.success) message = result.data.error.message;
-  return new ProjectWriteKeyRequestError(message, response.status);
-}
-
-async function parseResponse<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
-  if (!response.ok) {
-    throw await errorFromResponse(response);
-  }
-  return schema.parse(await response.json());
+  return new ProjectWriteKeyRequestError(
+    await readApiErrorMessage(
+      response,
+      `Project key request failed with status ${response.status}.`,
+    ),
+    response.status,
+  );
 }
 
 function keyPath(projectId: string, environment: string): string {
@@ -60,19 +55,13 @@ export async function fetchProjectWriteKeys(input: {
   readonly environment: string;
   readonly signal?: AbortSignal;
 }): Promise<ProjectWriteKeyList> {
-  const response = await fetch(keyPath(input.projectId, input.environment), {
-    credentials: 'same-origin',
-    headers: apiReadHeaders(''),
-    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  return fetchApiJson({
+    url: keyPath(input.projectId, input.environment),
+    schema: keyListSchema,
+    signal: input.signal,
+    fallbackError: 'Project key request failed',
+    createError: (message, status) => new ProjectWriteKeyRequestError(message, status),
   });
-  return parseResponse(response, keyListSchema);
-}
-
-async function csrfHeaders(): Promise<Headers> {
-  const session = await fetchConsoleSession();
-  const headers = new Headers({ 'content-type': 'application/json' });
-  headers.set('x-csrf-token', session.csrfToken);
-  return headers;
 }
 
 export async function createProjectWriteKey(input: {
@@ -84,14 +73,15 @@ export async function createProjectWriteKey(input: {
   const response = await fetch(keyPath(input.projectId, input.environment), {
     method: 'POST',
     credentials: 'same-origin',
-    headers: await csrfHeaders(),
+    headers: await csrfJsonHeaders(),
     body: JSON.stringify({
       environment: input.environment,
       label: input.label,
       allowedOrigins: input.allowedOrigins,
     }),
   });
-  return parseResponse(response, createdKeySchema);
+  if (!response.ok) throw await errorFromResponse(response);
+  return createdKeySchema.parse(await response.json());
 }
 
 export async function revokeProjectWriteKey(input: {
@@ -104,7 +94,7 @@ export async function revokeProjectWriteKey(input: {
     {
       method: 'DELETE',
       credentials: 'same-origin',
-      headers: await csrfHeaders(),
+      headers: await csrfJsonHeaders(),
     },
   );
   if (!response.ok) throw await errorFromResponse(response);

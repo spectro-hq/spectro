@@ -9,9 +9,11 @@ import {
   type PerformanceQueryStore,
 } from './performance.js';
 import {
+  baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
   nonNegativeFiniteNumberSchema,
   nonNegativeSafeIntegerSchema,
+  paginateClickHouseRows,
   type ClickHouseJsonEachRowClient,
 } from './clickhouse-shared.js';
 
@@ -73,13 +75,7 @@ export class ClickHousePerformanceQueryStore implements PerformanceQueryStore {
       "JSONExtractString(payload_json, 'unit') IN ('ms', 'score')",
       "JSONExtractFloat(payload_json, 'value') >= 0",
     ];
-    const parameters: Record<string, unknown> = {
-      projectId: query.projectId,
-      environment: query.environment,
-      fromMs: String(query.from),
-      toMs: String(query.to),
-      rowLimit: query.limit + 1,
-    };
+    const parameters = baseClickHouseParams(query);
     if (query.metric !== undefined) {
       conditions.push("JSONExtractString(payload_json, 'metric') = {metric:String}");
       parameters.metric = query.metric;
@@ -131,16 +127,12 @@ export class ClickHousePerformanceQueryStore implements PerformanceQueryStore {
       format: 'JSONEachRow',
     });
     const rows = z.array(rowSchema).parse(await result.json());
-    const data = rows.slice(0, query.limit).map(toGroup);
-    const last = data.at(-1);
-    const nextCursor =
-      rows.length > query.limit && last
-        ? encodePerformanceCursor({
-            lastSeen: last.lastSeen,
-            metric: last.metric,
-            pagePath: last.pagePath ?? '',
-          })
-        : undefined;
-    return { data, ...(nextCursor ? { nextCursor } : {}) };
+    return paginateClickHouseRows(rows, query.limit, toGroup, (last) =>
+      encodePerformanceCursor({
+        lastSeen: last.lastSeen,
+        metric: last.metric,
+        pagePath: last.pagePath ?? '',
+      }),
+    );
   }
 }

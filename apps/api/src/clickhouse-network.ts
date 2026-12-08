@@ -9,9 +9,11 @@ import {
   type NetworkQueryStore,
 } from './network.js';
 import {
+  baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
   nonNegativeFiniteNumberSchema,
   nonNegativeSafeIntegerSchema,
+  paginateClickHouseRows,
   type ClickHouseJsonEachRowClient,
 } from './clickhouse-shared.js';
 
@@ -84,13 +86,7 @@ export class ClickHouseNetworkQueryStore implements NetworkQueryStore {
       "JSONExtractString(payload_json, 'request', 'url') != ''",
       "JSONExtractFloat(payload_json, 'timing', 'duration') >= 0",
     ];
-    const parameters: Record<string, unknown> = {
-      projectId: query.projectId,
-      environment: query.environment,
-      fromMs: String(query.from),
-      toMs: String(query.to),
-      rowLimit: query.limit + 1,
-    };
+    const parameters = baseClickHouseParams(query);
     if (query.initiator !== undefined) {
       conditions.push("JSONExtractString(payload_json, 'initiator') = {initiator:String}");
       parameters.initiator = query.initiator;
@@ -156,18 +152,14 @@ export class ClickHouseNetworkQueryStore implements NetworkQueryStore {
       format: 'JSONEachRow',
     });
     const rows = z.array(rowSchema).parse(await result.json());
-    const data = rows.slice(0, query.limit).map(toGroup);
-    const last = data.at(-1);
-    const nextCursor =
-      rows.length > query.limit && last
-        ? encodeNetworkCursor({
-            lastSeen: last.lastSeen,
-            initiator: last.initiator,
-            method: last.method,
-            url: last.url,
-            pagePath: last.pagePath ?? '',
-          })
-        : undefined;
-    return { data, ...(nextCursor ? { nextCursor } : {}) };
+    return paginateClickHouseRows(rows, query.limit, toGroup, (last) =>
+      encodeNetworkCursor({
+        lastSeen: last.lastSeen,
+        initiator: last.initiator,
+        method: last.method,
+        url: last.url,
+        pagePath: last.pagePath ?? '',
+      }),
+    );
   }
 }

@@ -9,7 +9,12 @@ import {
   type EventListQuery,
   type EventQueryStore,
 } from './events.js';
-import { CLICKHOUSE_EVENTS_TABLE, type ClickHouseJsonEachRowClient } from './clickhouse-shared.js';
+import {
+  baseClickHouseParams,
+  CLICKHOUSE_EVENTS_TABLE,
+  paginateClickHouseRows,
+  type ClickHouseJsonEachRowClient,
+} from './clickhouse-shared.js';
 
 const clickHouseEventQueryRowSchema = z
   .object({
@@ -108,13 +113,7 @@ function filterClause(query: EventListQuery): {
     'timestamp_ms >= {fromMs:UInt64}',
     'timestamp_ms <= {toMs:UInt64}',
   ];
-  const parameters: Record<string, unknown> = {
-    projectId: query.projectId,
-    environment: query.environment,
-    fromMs: String(query.from),
-    toMs: String(query.to),
-    rowLimit: query.limit + 1,
-  };
+  const parameters = baseClickHouseParams(query);
 
   if (query.type !== undefined) {
     conditions.push('event_type = {eventType:String}');
@@ -185,17 +184,8 @@ export class ClickHouseEventQueryStore implements EventQueryStore {
       format: 'JSONEachRow',
     });
     const rows = z.array(clickHouseEventQueryRowSchema).parse(await result.json());
-    const visibleRows = rows.slice(0, query.limit);
-    const data = visibleRows.map(toListItem);
-    const lastItem = data.at(-1);
-    const nextCursor =
-      rows.length > query.limit && lastItem
-        ? encodeEventCursor({ timestamp: lastItem.event.timestamp, eventId: lastItem.event.id })
-        : undefined;
-
-    return {
-      data,
-      ...(nextCursor === undefined ? {} : { nextCursor }),
-    };
+    return paginateClickHouseRows(rows, query.limit, toListItem, (last) =>
+      encodeEventCursor({ timestamp: last.event.timestamp, eventId: last.event.id }),
+    );
   }
 }
