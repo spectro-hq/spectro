@@ -1,20 +1,16 @@
 # Spectro landing page: English copy and structure
 
-Status: shipped copy deck for the **The page is a session** redesign at `/`. All product examples use sample data. No customer, adoption, pricing, benchmark, or integration-time claims are made.
-
-Every major section carries a spine marker labeled in machine register: `runtime_error`, `context`, `issue`, `web_vital_lcp` + `fetch_request`, `init()`, `privacy`, `faq`, `early_access`.
+English copy for the public page at `/`. All product examples use sample data.
 
 ## Navigation
 
-Spectro logo and wordmark. Product → `#product`; SDK → `#developers`; Privacy → `#privacy`; Console → `/` (existing users).
+Spectro logo and wordmark. Product → `#product`; SDK → `#developers`; Privacy → `#privacy`; FAQ → `#questions`, Console → `/app/` (existing users).
 
 ## Hero
 
 **Headline:** Follow the error
 
-**Category:** Frontend observability with shared context.
-
-**Supporting copy:** Investigate browser errors alongside requests, performance and custom events, with shared session, page and release context.
+**Supporting copy:** See the clicks, requests and performance data around a browser error, all in the same session.
 
 **Primary CTA:** Request early access
 
@@ -22,20 +18,20 @@ Spectro logo and wordmark. Product → `#product`; SDK → `#developers`; Privac
 
 **Application note:** Opens a public GitHub issue. A GitHub account is required.
 
-**Product demonstration:** Checkout session · Sample data. Context bands: session `ses_8f3e2c`; page `/checkout · page_checkout`; release `web@1.4.2`. Timeline axis −60 s → 0 s. Events: `element_click` (Interaction, −45 s), `fetch_request` (Network, −28 s), `runtime_error` (Error, −12 s; initially selected).
+**Product demonstration:** Checkout session · Sample data. Shared context: session `ses_8f3e2c`; page `/checkout · page_checkout`; release `web@1.4.2`. Events: `element_click` (−45 s), `fetch_request` (−28 s), `runtime_error` (−12 s; initially selected).
 
 - Click detail: A deliberate interaction. A click on the explicitly marked checkout button. Monitor ID: `submit-order`. Target: `button`.
 - Request detail: A completed request. `POST shop.example/api/payments`. Response: `200`. Duration: `418.2 ms`.
 - Error detail: `TypeError`. Cannot read properties of undefined (reading 'id'). Source: `/checkout:412`. Handled: No.
-- Persistent context: the session, page and release bands stay in view for every selection.
+- Persistent context: the session, page and release stay in view for every selection.
 
-**Demo caption:** Select an event — this example sends no telemetry.
+**Demo caption:** Select an event to inspect. This example sends no telemetry.
 
 **Evidence note:** The request returned 200. These events share context; their order does not establish a cause.
 
 ## Investigation
 
-**Headline:** Keep the context
+**Headline:** What happened in this session?
 
 **Body:** Select an error. Inspect its page and release, then open its session to explore the events captured there.
 
@@ -49,7 +45,7 @@ Proof: existing real event-explorer capture; focused context crop on phones. The
 
 ## Error groups
 
-**Headline:** Investigate recurring errors
+**Headline:** Find errors that keep coming back
 
 **Body:** See occurrences and affected sessions for each error group. Open the matching events to investigate individual reports.
 
@@ -133,7 +129,7 @@ track('checkout_started', {
 
 ## Privacy
 
-**Headline:** Capture with care
+**Headline:** What stays private by default?
 
 **Body:** By default, the browser SDK excludes passwords, input values, cookies, authorization headers, request and response bodies, and element text. It does not capture DOM snapshots or screen recordings.
 
@@ -143,7 +139,7 @@ No compliance certification, blanket safety, or platform-wide MIT licensing clai
 
 ## Questions
 
-**Headline:** Before you begin
+**Headline:** Common questions
 
 **What can I investigate today?** Browser errors, performance, network activity and sessions, plus custom events. Release views and the shared event explorer connect these signals to captured evidence.
 
@@ -155,7 +151,7 @@ No compliance certification, blanket safety, or platform-wide MIT licensing clai
 
 ## Early access
 
-**Headline:** Bring a real project
+**Headline:** Try Spectro on your project
 
 **Body:** Spectro is still evolving. We’re looking for independent developers and small product teams willing to connect a real project and share what helps, what is missing and where setup gets in the way.
 
