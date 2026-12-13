@@ -17,6 +17,12 @@ colors:
   healthy-green: '#087f5b'
   readout-bg: '#f0f4f9'
 typography:
+  landing-emphasis:
+    fontFamily: 'Georgia, serif'
+    fontSize: '1.08em'
+    fontWeight: 400
+    lineHeight: 0.92
+    letterSpacing: '-0.045em'
   display:
     fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif'
     fontSize: 'clamp(3.2rem, 6.2vw, 6rem)'
@@ -166,6 +172,8 @@ The palette combines cool, nearly neutral instrumentation surfaces with a narrow
 **The Meaningful Green Rule.** Green is evidence of health or acceptance, never a generic brand accent.
 
 ## Typography
+
+The public landing page uses italic Georgia only for emphasis in its opening and closing headlines. The console retains the system UI stack.
 
 **Display Font:** The native system UI sans-serif stack, led by San Francisco on Apple platforms
 

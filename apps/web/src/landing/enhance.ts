@@ -10,7 +10,9 @@ export function enhanceLanding(
 ): () => void {
   const cleanups = [
     enhanceCopyControls(root, copy),
-    observeTraceNodes(root),
+    enhanceAnchors(root),
+    enhanceCaptures(root),
+    observeSections(root),
     trackHeaderScroll(root),
   ];
   return () => {
@@ -92,21 +94,10 @@ function bandMargin(): string {
   return `-${Math.round(height * 0.38)}px 0px -${Math.round(height * 0.55)}px 0px`;
 }
 
-/**
- * Marks the section whose trace marker is currently centered on the spine and
- * mirrors that position onto the matching header navigation link.
- * Purely additive: spine and links are complete without it and nothing
- * animates under reduced motion.
- */
-function observeTraceNodes(root: ParentNode): () => void {
+/** Mirror the current section in the fixed header. */
+function observeSections(root: ParentNode): () => void {
   if (typeof IntersectionObserver !== 'function') return () => {};
-  const sections = new Set<HTMLElement>();
-  for (const marker of root.querySelectorAll('.trace-marker')) {
-    const section = marker.closest('section');
-    if (section instanceof HTMLElement) sections.add(section);
-  }
-  if (sections.size === 0) return () => {};
-
+  const sections = root.querySelectorAll<HTMLElement>('main section[id]');
   const navLinks = new Map<string, HTMLAnchorElement>();
   for (const link of root.querySelectorAll<HTMLAnchorElement>('.site-header nav a[href^="#"]')) {
     const id = link.getAttribute('href')?.slice(1) ?? '';
@@ -166,5 +157,139 @@ function trackHeaderScroll(root: ParentNode): () => void {
   return () => {
     window.removeEventListener('scroll', onScroll);
     header.classList.remove('is-scrolled');
+  };
+}
+
+// Let the browser handle fragment history, focus and scroll-padding. Limit smooth
+// scrolling to the navigation itself so subsequent Tab presses scroll instantly.
+function enhanceAnchors(root: ParentNode): () => void {
+  const links = root.querySelectorAll<HTMLAnchorElement>('a[href^="#"]:not(.skip-link)');
+  let frame: number | undefined;
+  const html = document.documentElement;
+  const reset = (): void => {
+    html.classList.remove('scroll-to-anchor');
+    frame = undefined;
+  };
+  const onClick = (event: MouseEvent): void => {
+    if (!isPlainClick(event) || frame !== undefined) return;
+    html.classList.add('scroll-to-anchor');
+    frame = requestAnimationFrame(reset);
+  };
+  for (const link of links) link.addEventListener('click', onClick);
+  return () => {
+    for (const link of links) link.removeEventListener('click', onClick);
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame);
+      reset();
+    }
+  };
+}
+
+function isPlainClick(event: MouseEvent): boolean {
+  return (
+    !event.defaultPrevented &&
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey
+  );
+}
+
+function enhanceCaptures(root: ParentNode): () => void {
+  const dialog = root.querySelector<HTMLDialogElement>('.capture-viewer');
+  const close = dialog?.querySelector<HTMLButtonElement>('.viewer-close');
+  const zoom = dialog?.querySelector<HTMLButtonElement>('.viewer-zoom');
+  const image = new Image();
+  if (!dialog || !close || !zoom || typeof dialog.showModal !== 'function') return () => {};
+
+  const listeners = new AbortController();
+  const options = { signal: listeners.signal };
+  const links = root.querySelectorAll<HTMLAnchorElement>('.proof-image a');
+  let opener: HTMLAnchorElement | undefined;
+  let fade: Animation | undefined;
+  let scale: Animation | undefined;
+  const motion = (): boolean =>
+    typeof dialog.animate === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: no-preference)').matches;
+
+  const finish = (): void => {
+    fade?.cancel();
+    scale?.cancel();
+    fade = scale = undefined;
+    dialog.close();
+    opener?.focus({ preventScroll: true });
+    opener = undefined;
+    image.remove();
+    zoom.setAttribute('aria-pressed', 'false');
+  };
+  const dismiss = (): void => {
+    if (!dialog.open) return;
+    if (!fade || !scale || !motion()) return finish();
+    if (fade.playbackRate < 0) return;
+    fade.onfinish = finish;
+    fade.reverse();
+    scale.reverse();
+  };
+  for (const link of links) {
+    link.setAttribute('aria-haspopup', 'dialog');
+    link.addEventListener(
+      'click',
+      (event) => {
+        const source = link.closest('figure')?.querySelector('img');
+        if (!source || !isPlainClick(event)) return;
+        event.preventDefault();
+        opener = link;
+        image.alt = source.alt;
+        image.src = link.href;
+        zoom.append(image);
+        dialog.showModal();
+        if (motion()) {
+          fade = dialog.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, fill: 'both' });
+          scale = zoom.animate(
+            [{ transform: 'translateY(10px) scale(.96)' }, { transform: 'none' }],
+            { duration: 220, easing: 'cubic-bezier(.2,.75,.25,1)', fill: 'both' },
+          );
+        }
+      },
+      options,
+    );
+  }
+  close.addEventListener('click', dismiss, options);
+  dialog.addEventListener(
+    'cancel',
+    (event) => {
+      event.preventDefault();
+      dismiss();
+    },
+    options,
+  );
+  dialog.addEventListener(
+    'click',
+    (event) => {
+      if (event.target === dialog) dismiss();
+    },
+    options,
+  );
+  zoom.addEventListener(
+    'click',
+    (event) => {
+      const enlarge = zoom.getAttribute('aria-pressed') !== 'true';
+      const rect = image.getBoundingClientRect();
+      zoom.setAttribute('aria-pressed', String(enlarge));
+      if (!enlarge || !rect.width || !rect.height) return;
+      // Keep the selected detail in view. Keyboard activation centers the image.
+      const x = event.detail ? (event.clientX - rect.left) / rect.width : 0.5;
+      const y = event.detail ? (event.clientY - rect.top) / rect.height : 0.5;
+      dialog.scrollLeft = zoom.offsetLeft + x * image.offsetWidth - dialog.clientWidth / 2;
+      dialog.scrollTop = zoom.offsetTop + y * image.offsetHeight - dialog.clientHeight / 2;
+    },
+    options,
+  );
+
+  return () => {
+    listeners.abort();
+    for (const link of links) link.removeAttribute('aria-haspopup');
+    if (dialog.open) finish();
   };
 }

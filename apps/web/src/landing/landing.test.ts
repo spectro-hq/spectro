@@ -23,8 +23,8 @@ describe('public landing page', () => {
     expect(page.querySelector('h1')?.textContent.replace(/\s+/gu, ' ').trim()).toBe(
       'Follow the error',
     );
-    expect(page.querySelector('.hero-category')?.textContent).toBe(
-      'Frontend observability with shared context.',
+    expect(page.querySelector('.hero-description')?.textContent.replace(/\s+/gu, ' ')).toContain(
+      'around a browser error, all in the same session',
     );
     expect(page.querySelectorAll('input[type="radio"][name="signal"]')).toHaveLength(3);
     expect(page.querySelector('#signal-error')?.hasAttribute('checked')).toBe(true);
@@ -51,6 +51,8 @@ describe('public landing page', () => {
     const picker = page.querySelector('fieldset.signal-picker');
     expect(picker?.querySelector('legend')?.textContent).toContain('Select an event');
     expect(picker?.contains(page.querySelector('#signal-error'))).toBe(true);
+    expect(page.querySelector('.site-header nav a[href="#questions"]')).not.toBeNull();
+    expect(page.querySelector('.inspector')?.contains(picker)).toBe(true);
     expect(page.querySelector('.console-link')?.getAttribute('href')).toBe('/app/');
     expect(page.querySelector('.hero-actions .text-link')?.getAttribute('href')).toBe('#product');
   });
@@ -282,13 +284,85 @@ describe('landing clipboard enhancement', () => {
   });
 });
 
-describe('landing spine enhancement', () => {
+describe('landing navigation enhancement', () => {
   function mount(): Document {
     const page = renderLanding();
     page.querySelectorAll('script').forEach((script) => script.remove());
     document.body.innerHTML = page.body.innerHTML;
     return document;
   }
+
+  it('previews captures in place, resets zoom and restores focus on dismissal with reduced motion', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    mount();
+    const cleanup = enhanceLanding(document);
+    const dialog = document.querySelector<HTMLDialogElement>('.capture-viewer')!;
+    const zoom = dialog.querySelector<HTMLButtonElement>('.viewer-zoom')!;
+    const links = document.querySelectorAll<HTMLAnchorElement>('.proof-image a');
+    expect(links).toHaveLength(8);
+    for (const link of links) {
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+      link.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      expect(dialog.open).toBe(true);
+      expect(dialog.querySelector('img')?.src).toBe(link.href);
+      expect(dialog.querySelector('img')?.alt).toBe(
+        link.closest('figure')?.querySelector('img')?.alt,
+      );
+      expect(zoom.getAttribute('aria-pressed')).toBe('false');
+      zoom.click();
+      expect(zoom.getAttribute('aria-pressed')).toBe('true');
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+      expect(dialog.open).toBe(false);
+      expect(document.activeElement).toBe(link);
+    }
+    links[0]?.click();
+    dialog.click();
+    expect(dialog.open).toBe(false);
+    links[0]?.click();
+    dialog.querySelector<HTMLButtonElement>('.viewer-close')?.click();
+    expect(dialog.open).toBe(false);
+    links[0]?.click();
+    cleanup();
+    expect(dialog.open).toBe(false);
+    expect(links[0]?.hasAttribute('aria-haspopup')).toBe(false);
+  });
+
+  it('retains the original capture links for modified clicks and unsupported dialogs', () => {
+    mount();
+    const dialog = document.querySelector<HTMLDialogElement>('.capture-viewer')!;
+    const link = document.querySelector<HTMLAnchorElement>('.proof-image a')!;
+    const cleanup = enhanceLanding(document);
+    link.dispatchEvent(new MouseEvent('click', { ctrlKey: true, cancelable: true }));
+    expect(dialog.open).toBe(false);
+    cleanup();
+    Object.defineProperty(dialog, 'showModal', { value: undefined });
+    const dispose = enhanceLanding(document);
+    expect(link.hasAttribute('aria-haspopup')).toBe(false);
+    expect(link.getAttribute('href')).toBe('/landing/events.webp');
+    dispose();
+  });
+
+  it('scopes smooth scrolling to fragment activation and leaves skip navigation immediate', () => {
+    mount();
+    let reset: FrameRequestCallback | undefined;
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      reset = callback;
+      return 1;
+    });
+    const cleanup = enhanceLanding(document);
+    const html = document.documentElement;
+    document.querySelector<HTMLAnchorElement>('.skip-link')?.click();
+    expect(html.classList.contains('scroll-to-anchor')).toBe(false);
+    const link = document.querySelector<HTMLAnchorElement>('.hero-actions .text-link')!;
+    link.click();
+    expect(html.classList.contains('scroll-to-anchor')).toBe(true);
+    reset?.(0);
+    expect(html.classList.contains('scroll-to-anchor')).toBe(false);
+    link.click();
+    cleanup();
+    expect(html.classList.contains('scroll-to-anchor')).toBe(false);
+  });
 
   it('is a no-op when IntersectionObserver is unavailable', () => {
     vi.stubGlobal('IntersectionObserver', undefined);
@@ -321,7 +395,7 @@ describe('landing spine enhancement', () => {
     );
     mount();
     const cleanup = enhanceLanding(document, async () => true);
-    const sections = document.querySelectorAll('section');
+    const sections = document.querySelectorAll('main section[id]');
     expect(observed.length).toBe(sections.length);
     const product = document.getElementById('product');
     expect(product).not.toBeNull();
