@@ -57,9 +57,8 @@ acceptance() {
   root_body=$(curl -fsS --max-time 20 "https://$console_host/")
   app_title=$(curl -fsS --max-time 20 "https://$console_host/app/" | grep -o '<title>[^<]*</title>' | head -1)
   printf '/app/   %s\n' "$app_title"
-  # The console title also contains "Spectro"; check a landing-only marker so a
-  # console-served-at-root misconfiguration cannot pass both assertions.
-  case $root_body in *'class="trace"'*) ;; *) printf 'root did not serve the landing document\n' >&2; exit 1 ;; esac
+  # The early-access section is unique to the landing page and independent of styling.
+  case $root_body in *'id="early-access"'*) ;; *) printf 'root did not serve the landing document\n' >&2; exit 1 ;; esac
   case $app_title in *Observatory*) ;; *) printf '/app/ did not serve the console document\n' >&2; exit 1 ;; esac
   printf '%s\n' 'Acceptance passed. Interactive Auth0 login and live SDK delivery remain manual checks.'
 }
