@@ -361,3 +361,167 @@ describe('buildWorkspaceSelectionHref', () => {
     expect(parameters.get('source')).toBe('live');
   });
 });
+
+describe('custom from/to window preservation across session drill-down', () => {
+  it('forwards custom historical from/to from Events to SessionExplorer, queries those exact bounds, and preserves them back to Events', async () => {
+    vi.stubEnv('PROD', true);
+    vi.resetModules();
+
+    const customFrom = Date.UTC(2026, 10, 1, 10, 0, 0);
+    const customTo = Date.UTC(2026, 10, 1, 10, 30, 0);
+    const historicalEvent = {
+      event: {
+        id: '01994f36-0188-7450-a24f-7bbed18796a1',
+        type: 'error',
+        name: 'runtime_error',
+        version: 1,
+        timestamp: customFrom + 60_000,
+        context: {
+          sdk: { name: '@spectro/browser', version: '0.1.0' },
+          project: { id: 'prj_one' },
+          environment: 'production',
+          session: { id: 'ses_hist_42' },
+          page: {
+            id: 'page_checkout',
+            url: 'https://shop.example/checkout',
+            path: '/checkout',
+          },
+        },
+        payload: {
+          mechanism: 'runtime',
+          message: 'Historical timeout',
+          handled: false,
+        },
+      },
+      processing: {
+        version: 1,
+        envelopeSentAt: customFrom + 60_100,
+        processedAt: customFrom + 60_200,
+        errorFingerprint: '6f87a1e0c93a4b156f87a1e0c93a4b15',
+      },
+    };
+
+    const eventRequests: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = input instanceof URL ? input.href : typeof input === 'string' ? input : input.url;
+      if (url.includes('/v1/projects/prj_one/events?')) {
+        eventRequests.push(url);
+        const params = new URL(url, 'https://console.test').searchParams;
+        const reqFrom = Number(params.get('from'));
+        const reqTo = Number(params.get('to'));
+        const matched = reqFrom === customFrom && reqTo === customTo ? [historicalEvent] : [];
+        return new Response(JSON.stringify({ data: matched }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const body = url.includes('/v1/auth/session')
+        ? { userId: 'usr_1', csrfToken: 'csrf_1' }
+        : url.includes('/v1/organizations?')
+          ? { data: [{ id: 'org_one', name: 'Org One', role: 'owner' }] }
+          : url.includes('/projects?')
+            ? { data: [projectFixture] }
+            : url.includes('/events/timeseries')
+              ? {
+                  interval: '5m',
+                  from: customFrom,
+                  to: customTo,
+                  requestedFrom: customFrom,
+                  requestedTo: customTo,
+                  timezone: 'UTC',
+                  units: { count: 'events', affectedSessionCount: 'sessions' },
+                  buckets: [],
+                }
+              : { data: [] };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const [
+      { createConsoleRouter: freshCreateRouter },
+      { RouterProvider, createMemoryHistory: freshMemoryHistory },
+      { QueryClient, QueryClientProvider },
+      { act },
+      { createRoot },
+    ] = await Promise.all([
+      import('./console-app.js'),
+      import('@tanstack/react-router'),
+      import('@tanstack/react-query'),
+      import('react'),
+      import('react-dom/client'),
+    ]);
+
+    const router = freshCreateRouter({
+      history: freshMemoryHistory({
+        initialEntries: [`/?${liveScope}&from=${customFrom}&to=${customTo}`],
+      }),
+      isServer: false,
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <RouterProvider router={router} />
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+
+      const sessionLink = container.querySelector('a.session-link') as HTMLAnchorElement | null;
+      expect(sessionLink).not.toBeNull();
+      expect(sessionLink?.textContent).toBe('ses_hist_42');
+
+      eventRequests.length = 0;
+      await act(async () => {
+        sessionLink?.click();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+
+      expect(router.state.location.pathname).toBe('/sessions/ses_hist_42');
+      expect(router.state.location.search).toMatchObject({
+        from: customFrom,
+        to: customTo,
+      });
+      expect(eventRequests.length).toBeGreaterThanOrEqual(1);
+      const sessionParams = new URL(eventRequests[0]!, 'https://console.test').searchParams;
+      expect(sessionParams.get('from')).toBe(String(customFrom));
+      expect(sessionParams.get('to')).toBe(String(customTo));
+      expect(sessionParams.get('sessionId')).toBe('ses_hist_42');
+      expect(container.textContent).toContain('Historical timeout');
+
+      const backLink = container.querySelector('a.back-link') as HTMLAnchorElement | null;
+      expect(backLink).not.toBeNull();
+      await act(async () => {
+        backLink?.click();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      });
+
+      expect(router.state.location.pathname).toBe('/');
+      expect(router.state.location.search).toMatchObject({
+        from: customFrom,
+        to: customTo,
+        sessionId: 'ses_hist_42',
+      });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      queryClient.clear();
+    }
+  });
+});

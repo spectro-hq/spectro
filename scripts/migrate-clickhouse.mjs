@@ -4,17 +4,91 @@ import { pathToFileURL } from 'node:url';
 
 export const DEFAULT_MIGRATIONS_DIR = resolve(process.cwd(), 'infra/docker/clickhouse/migrations');
 
+function consumeQuoted(sql, start, quoteChar) {
+  let out = quoteChar;
+  let i = start + 1;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (ch === '\\') {
+      if (i + 1 >= sql.length) {
+        throw new Error(`Unterminated escape sequence in ${quoteChar}-quoted SQL literal`);
+      }
+      out += ch + sql[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === quoteChar) {
+      if (sql[i + 1] === quoteChar) {
+        out += ch + ch;
+        i += 2;
+        continue;
+      }
+      out += ch;
+      return { text: out, nextIndex: i + 1 };
+    }
+    out += ch;
+    i += 1;
+  }
+  throw new Error(`Unterminated ${quoteChar}-quoted SQL literal or identifier`);
+}
+
 export function splitSqlStatements(sql) {
-  return sql
-    .split(';')
-    .map((part) =>
-      part
-        .split('\n')
-        .filter((line) => !line.trimStart().startsWith('--'))
-        .join('\n')
-        .trim(),
-    )
-    .filter((statement) => statement.length > 0);
+  const statements = [];
+  let current = '';
+  let i = 0;
+
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+
+    // Single-line comment: -- until newline or EOF.
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < sql.length && sql[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    // Block comment: /* until */.
+    if (ch === '/' && next === '*') {
+      const closeIndex = sql.indexOf('*/', i + 2);
+      if (closeIndex === -1) {
+        throw new Error('Unterminated block comment in SQL migration');
+      }
+      // Preserve token separation when a block comment sits between tokens.
+      if (current.length > 0 && !/\s$/.test(current)) {
+        current += ' ';
+      }
+      i = closeIndex + 2;
+      continue;
+    }
+
+    // Quoted string literals and identifiers: preserve ';', '--', and '/*'.
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const consumed = consumeQuoted(sql, i, ch);
+      current += consumed.text;
+      i = consumed.nextIndex;
+      continue;
+    }
+
+    // Statement terminator at top level only.
+    if (ch === ';') {
+      const trimmed = current.trim();
+      if (trimmed.length > 0) statements.push(trimmed);
+      current = '';
+      i += 1;
+      continue;
+    }
+
+    current += ch;
+    i += 1;
+  }
+
+  const trailing = current.trim();
+  if (trailing.length > 0) statements.push(trailing);
+
+  return statements;
 }
 
 export async function loadClickHouseMigrations(migrationsDir = DEFAULT_MIGRATIONS_DIR) {

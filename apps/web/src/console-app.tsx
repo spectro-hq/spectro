@@ -1113,12 +1113,21 @@ function SessionExplorer() {
     onConnect: () => updateSearch({ source: 'live', event: undefined }),
   });
 
+  const queryWindow = resolveQueryWindow({
+    custom: search,
+    presetMs: range.milliseconds,
+    presetLabel: range.label,
+    anchor: queryAnchor,
+  });
+
   const eventsQuery = useInfiniteQuery({
     queryKey: [
       'session-events',
       search.project,
       search.environment,
       search.range,
+      queryWindow.isCustom ? queryWindow.from : null,
+      queryWindow.isCustom ? queryWindow.to : null,
       search.source,
       sessionId,
       queryAnchor,
@@ -1129,15 +1138,15 @@ function SessionExplorer() {
       if (search.source === 'illustrative') {
         return filteredIllustrativePage(
           { ...search, sessionId },
-          { from: queryAnchor - range.milliseconds, to: queryAnchor },
+          { from: queryWindow.from, to: queryWindow.to },
         );
       }
       return fetchEventPage({
         query: {
           projectId: search.project,
           environment: search.environment,
-          from: queryAnchor - range.milliseconds,
-          to: queryAnchor,
+          from: queryWindow.from,
+          to: queryWindow.to,
           sessionId,
           limit: 100,
           ...(pageParam === undefined ? {} : { cursor: pageParam }),
@@ -1180,7 +1189,12 @@ function SessionExplorer() {
             <TimeRangeSelect
               value={search.range}
               onChange={(nextRange) => {
-                updateSearch({ range: nextRange, event: undefined });
+                updateSearch({
+                  range: nextRange,
+                  from: undefined,
+                  to: undefined,
+                  event: undefined,
+                });
                 refresh();
               }}
             />
@@ -1958,11 +1972,7 @@ function IssueDetail({
         className="occurrence-link"
         to="/"
         search={{
-          ...(search.organization === undefined ? {} : { organization: search.organization }),
-          project: search.project,
-          environment: search.environment,
-          range: search.range,
-          source: search.source,
+          ...pickBaseSearch(search),
           type: 'error',
           fingerprint: issue.fingerprint,
           event: issue.latestEventId,
@@ -2075,13 +2085,7 @@ function EventLedger({
                           to="/sessions/$sessionId"
                           params={{ sessionId: item.event.context.session.id }}
                           search={{
-                            ...(search.organization === undefined
-                              ? {}
-                              : { organization: search.organization }),
-                            project: search.project,
-                            environment: search.environment,
-                            range: search.range,
-                            source: search.source,
+                            ...pickBaseSearch(search),
                             event: item.event.id,
                           }}
                         >

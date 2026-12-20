@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { splitSqlStatements } from '../../scripts/migrate-clickhouse.mjs';
+
 const describeIntegration = process.env.SPECTRO_INTEGRATION === '1' ? describe : describe.skip;
 
 const clickhouseUrl = process.env.SPECTRO_CLICKHOUSE_URL ?? 'http://localhost:8123';
@@ -115,16 +117,7 @@ describeIntegration('ADR-061 time-series and enriched search with real ClickHous
       ),
     );
     const migrationSql = await readFile(migrationPath, 'utf8');
-    for (const statement of migrationSql
-      .split(';')
-      .map((part) =>
-        part
-          .split('\n')
-          .filter((line) => !line.trimStart().startsWith('--'))
-          .join('\n')
-          .trim(),
-      )
-      .filter(Boolean)) {
+    for (const statement of splitSqlStatements(migrationSql)) {
       // oxlint-disable-next-line no-await-in-loop -- ALTER TABLE statements on the same table must execute in order.
       await client.command({ query: statement });
     }
@@ -481,16 +474,7 @@ describeIntegration('ADR-061 time-series and enriched search with real ClickHous
         ],
       });
 
-      for (const statement of migrationSql
-        .split(';')
-        .map((part) =>
-          part
-            .split('\n')
-            .filter((line) => !line.trimStart().startsWith('--'))
-            .join('\n')
-            .trim(),
-        )
-        .filter(Boolean)) {
+      for (const statement of splitSqlStatements(migrationSql)) {
         // oxlint-disable-next-line no-await-in-loop -- ALTER TABLE statements on the same table must execute in order.
         await client.command({ query: statement });
       }

@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { runClickHouseMigrations } from '../../scripts/migrate-clickhouse.mjs';
+import {
+  loadClickHouseMigrations,
+  runClickHouseMigrations,
+  splitSqlStatements,
+} from '../../scripts/migrate-clickhouse.mjs';
 
 function verifyLanding(rootFile) {
   // Exercise the real acceptance path with local documents and no network access.
@@ -109,4 +113,39 @@ test('migrate-clickhouse runner executes SQL files in lexical order using auth h
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('splitSqlStatements parses real 002 migration into exactly 3 clean ALTER statements', async () => {
+  const migrations = await loadClickHouseMigrations(
+    new URL('../../infra/docker/clickhouse/migrations', import.meta.url).pathname,
+  );
+  const m002 = migrations.find((m) => m.name === '002_events_v1_environment_dimensions.sql');
+  assert.ok(m002, '002_events_v1_environment_dimensions.sql must exist');
+  assert.equal(m002.statements.length, 3);
+  for (const statement of m002.statements) {
+    assert.match(statement, /^ALTER TABLE spectro\.events_v1\b/);
+    assert.doesNotMatch(statement, /do not drop/i);
+    assert.doesNotMatch(statement, /--/);
+  }
+});
+
+test('splitSqlStatements handles comments, quotes, identifiers, and rejects unterminated syntax', () => {
+  const sql = `
+    -- comment with ; semicolon and 'unclosed quote
+    /* block ; comment -- nested text */
+    SELECT 'value; -- not a comment', 'it''s \\'escaped\\'', "col;name", \`tick;id\`;
+    /* multi
+       line ; comment */
+    ALTER TABLE t/*inline*/ADD COLUMN c String;
+    -- trailing comment with ; no newline`;
+  const statements = splitSqlStatements(sql);
+  assert.deepEqual(statements, [
+    `SELECT 'value; -- not a comment', 'it''s \\'escaped\\'', "col;name", \`tick;id\``,
+    'ALTER TABLE t ADD COLUMN c String',
+  ]);
+
+  assert.throws(() => splitSqlStatements('/* unterminated block comment'), /Unterminated block/);
+  assert.throws(() => splitSqlStatements("SELECT 'unterminated"), /Unterminated '-quoted/);
+  assert.throws(() => splitSqlStatements('SELECT "unterminated'), /Unterminated "-quoted/);
+  assert.throws(() => splitSqlStatements('SELECT `unterminated'), /Unterminated `-quoted/);
 });
