@@ -433,6 +433,32 @@ describe('release artifact two-phase upload routes', () => {
         names: [],
         mappings: 'AAAA',
       },
+      {
+        version: 3,
+        sections: [
+          {
+            offset: { line: 0, column: 0 },
+            map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA;' },
+          },
+          {
+            offset: { line: 0, column: 5 },
+            map: { version: 3, sources: ['b.ts'], names: [], mappings: 'AAAA' },
+          },
+        ],
+      },
+      {
+        version: 3,
+        sections: [
+          {
+            offset: { line: 0, column: 0 },
+            map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA;;' },
+          },
+          {
+            offset: { line: 1, column: 0 },
+            map: { version: 3, sources: ['b.ts'], names: [], mappings: 'AAAA' },
+          },
+        ],
+      },
     ];
     const invalidResponses = await Promise.all(
       invalidMaps.map((badMap, idx) =>
@@ -452,6 +478,36 @@ describe('release artifact two-phase upload routes', () => {
       expect(res.statusCode).toBe(400);
       expect(res.json().error.code).toBe('invalid_source_map');
     }
+
+    // Valid adjacent section after trailing semicolon is accepted at stage time.
+    const trailingSemiStage = await app.inject({
+      method: 'POST',
+      url: '/v1/projects/prj_checkout/releases/1.2.3/artifacts/stage?environment=production',
+      headers: {
+        authorization: `Bearer ${WRITE_TOKEN}`,
+        'content-type': 'application/gzip',
+        'x-spectro-artifact-path': '/assets/trailing-semi.js',
+      },
+      payload: gzipSync(
+        Buffer.from(
+          JSON.stringify({
+            version: 3,
+            sections: [
+              {
+                offset: { line: 0, column: 0 },
+                map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA;' },
+              },
+              {
+                offset: { line: 1, column: 0 },
+                map: { version: 3, sources: ['b.ts'], names: [], mappings: 'AAAA' },
+              },
+            ],
+          }),
+          'utf8',
+        ),
+      ),
+    });
+    expect(trailingSemiStage.statusCode).toBe(201);
 
     await app.close();
   });

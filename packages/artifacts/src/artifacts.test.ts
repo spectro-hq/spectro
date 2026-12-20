@@ -429,6 +429,136 @@ describe('Source Map v3 validation, parsing, and LRU cache', () => {
       inApp: true,
       mapped: true,
     });
+
+    // Trailing semicolon: Section A at (0, 0) with "AAAA;" ends exclusively at (1, 0).
+    // Adjacent Section B at (1, 0) is valid and maps line 1 -> a.ts, line 2 -> b.ts.
+    const trailingSemiJson = JSON.stringify({
+      version: 3,
+      sections: [
+        {
+          offset: { line: 0, column: 0 },
+          map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA;' },
+        },
+        {
+          offset: { line: 1, column: 0 },
+          map: { version: 3, sources: ['b.ts'], names: [], mappings: 'AAAA' },
+        },
+      ],
+    });
+    expect(() => validateSourceMapV3(trailingSemiJson)).not.toThrow();
+    const trailingSemi = parseSourceMapV3(trailingSemiJson);
+    expect(trailingSemi.originalPositionFor({ line: 1, column: 0 })?.source).toBe('a.ts');
+    expect(trailingSemi.originalPositionFor({ line: 2, column: 0 })?.source).toBe('b.ts');
+
+    // Trailing semicolon rejects Section B starting on line 0 at (0, 5).
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({
+          version: 3,
+          sections: [
+            {
+              offset: { line: 0, column: 0 },
+              map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA;' },
+            },
+            {
+              offset: { line: 0, column: 5 },
+              map: { version: 3, sources: ['b.ts'], names: [], mappings: 'AAAA' },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/overlap/i);
+
+    // Double trailing semicolon "AAAA;;" ends exclusively at (2, 0): rejects (1, 0), allows (2, 0).
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({
+          version: 3,
+          sections: [
+            {
+              offset: { line: 0, column: 0 },
+              map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA;;' },
+            },
+            {
+              offset: { line: 1, column: 0 },
+              map: { version: 3, sources: ['b.ts'], names: [], mappings: 'AAAA' },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/overlap/i);
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({
+          version: 3,
+          sections: [
+            {
+              offset: { line: 0, column: 0 },
+              map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA;;' },
+            },
+            {
+              offset: { line: 2, column: 0 },
+              map: { version: 3, sources: ['b.ts'], names: [], mappings: 'AAAA' },
+            },
+          ],
+        }),
+      ),
+    ).not.toThrow();
+
+    // Empty subsequent section does NOT bleed mappings from preceding section.
+    const emptyNextSection = parseSourceMapV3(
+      JSON.stringify({
+        version: 3,
+        sections: [
+          {
+            offset: { line: 0, column: 0 },
+            map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA' },
+          },
+          {
+            offset: { line: 0, column: 5 },
+            map: { version: 3, sources: ['b.ts'], names: [], mappings: '' },
+          },
+        ],
+      }),
+    );
+    expect(emptyNextSection.originalPositionFor({ line: 1, column: 4 })?.source).toBe('a.ts');
+    expect(emptyNextSection.originalPositionFor({ line: 1, column: 5 })).toBeNull();
+    expect(emptyNextSection.originalPositionFor({ line: 1, column: 6 })).toBeNull();
+
+    // Gapped subsequent section ("IAAA" = relative col +4 -> global col 9) does NOT bleed from Section A.
+    const gappedNextSection = parseSourceMapV3(
+      JSON.stringify({
+        version: 3,
+        sections: [
+          {
+            offset: { line: 0, column: 0 },
+            map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA' },
+          },
+          {
+            offset: { line: 0, column: 5 },
+            map: { version: 3, sources: ['b.ts'], names: [], mappings: 'IAAA' },
+          },
+        ],
+      }),
+    );
+    expect(gappedNextSection.originalPositionFor({ line: 1, column: 6 })).toBeNull();
+    expect(gappedNextSection.originalPositionFor({ line: 1, column: 9 })?.source).toBe('b.ts');
+
+    // Lookups before section[0].offset return null.
+    const offsetStartSection = parseSourceMapV3(
+      JSON.stringify({
+        version: 3,
+        sections: [
+          {
+            offset: { line: 1, column: 5 },
+            map: { version: 3, sources: ['late.ts'], names: [], mappings: 'AAAA' },
+          },
+        ],
+      }),
+    );
+    expect(offsetStartSection.originalPositionFor({ line: 1, column: 0 })).toBeNull();
+    expect(offsetStartSection.originalPositionFor({ line: 2, column: 4 })).toBeNull();
+    expect(offsetStartSection.originalPositionFor({ line: 2, column: 5 })?.source).toBe('late.ts');
   });
 
   it('maps Error v1 1-based line/column accurately and never retains sourcesContent', () => {

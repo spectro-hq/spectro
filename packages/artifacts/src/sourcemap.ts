@@ -445,7 +445,14 @@ function resolveSourceName(sourceRoot: string | undefined, source: string): stri
 interface DecodedExtent {
   readonly endLine: number;
   readonly endColumn: number;
-  readonly hasContent: boolean;
+  readonly lastLineHasSegment: boolean;
+  readonly semicolonCount: number;
+}
+
+interface SourceMapSectionIndex {
+  readonly offsetLine: number;
+  readonly offsetColumn: number;
+  readonly lines: ReadonlyMap<number, readonly DecodedSegment[]>;
 }
 
 function decodeMappingsIntoLines(
@@ -460,7 +467,8 @@ function decodeMappingsIntoLines(
   let generatedLine = lineOffset;
   let generatedColumn = columnOffset;
   let maxColumnOnLine = columnOffset;
-  let hasContent = false;
+  let lastLineHasSegment = false;
+  let semicolonCount = 0;
   let sourceIndex = 0;
   let originalLine = 0;
   let originalColumn = 0;
@@ -497,10 +505,10 @@ function decodeMappingsIntoLines(
           `Source map generated column must be within 0..${MAX_SOURCE_MAP_COORDINATE}.`,
         );
       }
-      if (!hasContent || generatedColumn > maxColumnOnLine) {
+      if (!lastLineHasSegment || generatedColumn > maxColumnOnLine) {
         maxColumnOnLine = generatedColumn;
       }
-      hasContent = true;
+      lastLineHasSegment = true;
 
       let segment: DecodedSegment;
       if (fields.length >= 4) {
@@ -576,6 +584,7 @@ function decodeMappingsIntoLines(
     index = segEnd + 1;
     if (sep === 59 /* ; */) {
       generatedLine += 1;
+      semicolonCount += 1;
       if (generatedLine > MAX_SOURCE_MAP_COORDINATE) {
         throw new ArtifactValidationError(
           'invalid_source_map',
@@ -584,20 +593,21 @@ function decodeMappingsIntoLines(
       }
       generatedColumn = 0;
       maxColumnOnLine = 0;
-      hasContent = true;
+      lastLineHasSegment = false;
     }
   }
 
   return {
     endLine: generatedLine,
     endColumn: maxColumnOnLine,
-    hasContent,
+    lastLineHasSegment,
+    semicolonCount,
   };
 }
 
 function decodeValidatedMap(
   validated: ReturnType<typeof validateParsedMap>,
-  lines: Map<number, DecodedSegment[]> | null,
+  sectionsOut: SourceMapSectionIndex[] | null,
   sources: string[] | null,
   names: string[] | null,
 ): void {
@@ -610,22 +620,51 @@ function decodeValidatedMap(
         names.push(name);
       }
     }
-    decodeMappingsIntoLines(validated.map, 0, 0, 0, 0, lines);
+    const sectionLines = sectionsOut === null ? null : new Map<number, DecodedSegment[]>();
+    decodeMappingsIntoLines(validated.map, 0, 0, 0, 0, sectionLines);
+    if (sectionsOut !== null && sectionLines !== null) {
+      sectionsOut.push({ offsetLine: 0, offsetColumn: 0, lines: sectionLines });
+    }
     return;
   }
 
-  let prevEndLine = -1;
-  let prevEndCol = -1;
+  let prevOffsetLine = -1;
+  let prevOffsetCol = -1;
+  let prevExtent: DecodedExtent | undefined;
   for (const section of validated.map.sections) {
-    if (
-      prevEndLine >= 0 &&
-      (section.offset.line < prevEndLine ||
-        (section.offset.line === prevEndLine && section.offset.column <= prevEndCol))
-    ) {
-      throw new ArtifactValidationError(
-        'invalid_source_map',
-        'Indexed source map sections overlap with a preceding section extent.',
-      );
+    if (prevOffsetLine >= 0) {
+      const strictlyAfterStart =
+        section.offset.line > prevOffsetLine ||
+        (section.offset.line === prevOffsetLine && section.offset.column > prevOffsetCol);
+      if (!strictlyAfterStart) {
+        throw new ArtifactValidationError(
+          'invalid_source_map',
+          'Indexed source map sections must have strictly increasing non-overlapping offsets.',
+        );
+      }
+      if (prevExtent !== undefined) {
+        if (prevExtent.lastLineHasSegment) {
+          // Inclusive occupied coordinate: next section must start strictly after it.
+          const afterInclusive =
+            section.offset.line > prevExtent.endLine ||
+            (section.offset.line === prevExtent.endLine &&
+              section.offset.column > prevExtent.endColumn);
+          if (!afterInclusive) {
+            throw new ArtifactValidationError(
+              'invalid_source_map',
+              'Indexed source map sections overlap with a preceding section extent.',
+            );
+          }
+        } else if (prevExtent.semicolonCount > 0) {
+          // Trailing semicolon(s) ended on an empty line: (endLine, 0) is an exclusive boundary.
+          if (section.offset.line < prevExtent.endLine) {
+            throw new ArtifactValidationError(
+              'invalid_source_map',
+              'Indexed source map sections overlap with a preceding section extent.',
+            );
+          }
+        }
+      }
     }
     const sourceBase = sources?.length ?? 0;
     const nameBase = names?.length ?? 0;
@@ -637,41 +676,45 @@ function decodeValidatedMap(
         names.push(name);
       }
     }
+    const sectionLines = sectionsOut === null ? null : new Map<number, DecodedSegment[]>();
     const extent = decodeMappingsIntoLines(
       section.map,
       section.offset.line,
       section.offset.column,
       sourceBase,
       nameBase,
-      lines,
+      sectionLines,
     );
-    if (extent.hasContent) {
-      prevEndLine = extent.endLine;
-      prevEndCol = extent.endColumn;
-    } else {
-      prevEndLine = section.offset.line;
-      prevEndCol = section.offset.column;
+    if (sectionsOut !== null && sectionLines !== null) {
+      sectionsOut.push({
+        offsetLine: section.offset.line,
+        offsetColumn: section.offset.column,
+        lines: sectionLines,
+      });
     }
+    prevOffsetLine = section.offset.line;
+    prevOffsetCol = section.offset.column;
+    prevExtent = extent;
   }
 }
 
 export class SourceMapIndex {
   readonly #sources: readonly string[];
   readonly #names: readonly string[];
-  readonly #lines: ReadonlyMap<number, readonly DecodedSegment[]>;
+  readonly #sections: readonly SourceMapSectionIndex[];
   readonly approximateBytes: number;
   readonly debugId: string | undefined;
 
   constructor(options: {
     readonly sources: readonly string[];
     readonly names: readonly string[];
-    readonly lines: ReadonlyMap<number, readonly DecodedSegment[]>;
+    readonly sections: readonly SourceMapSectionIndex[];
     readonly approximateBytes: number;
     readonly debugId?: string;
   }) {
     this.#sources = options.sources;
     this.#names = options.names;
-    this.#lines = options.lines;
+    this.#sections = options.sections;
     this.approximateBytes = options.approximateBytes;
     this.debugId = options.debugId;
   }
@@ -695,7 +738,32 @@ export class SourceMapIndex {
     ) {
       return null;
     }
-    const lineSegments = this.#lines.get(position.line - 1);
+    const genLine = position.line - 1;
+    const genCol = position.column;
+
+    // ECMA-426: each section owns [section[i].offset, section[i+1].offset).
+    let sectionLow = 0;
+    let sectionHigh = this.#sections.length - 1;
+    let sectionMatch = -1;
+    while (sectionLow <= sectionHigh) {
+      const mid = (sectionLow + sectionHigh) >> 1;
+      const candidate = this.#sections[mid];
+      if (
+        candidate !== undefined &&
+        (candidate.offsetLine < genLine ||
+          (candidate.offsetLine === genLine && candidate.offsetColumn <= genCol))
+      ) {
+        sectionMatch = mid;
+        sectionLow = mid + 1;
+      } else {
+        sectionHigh = mid - 1;
+      }
+    }
+    if (sectionMatch === -1) return null;
+    const owningSection = this.#sections[sectionMatch];
+    if (owningSection === undefined) return null;
+
+    const lineSegments = owningSection.lines.get(genLine);
     if (lineSegments === undefined || lineSegments.length === 0) return null;
 
     let low = 0;
@@ -704,7 +772,7 @@ export class SourceMapIndex {
     while (low <= high) {
       const mid = (low + high) >> 1;
       const candidate = lineSegments[mid];
-      if (candidate !== undefined && candidate.genCol <= position.column) {
+      if (candidate !== undefined && candidate.genCol <= genCol) {
         match = mid;
         low = mid + 1;
       } else {
@@ -758,28 +826,35 @@ export function parseSourceMapV3(
   const validated = validateParsedMap(parsed, effective);
   const sources: string[] = [];
   const names: string[] = [];
-  const lines = new Map<number, DecodedSegment[]>();
+  const sections: SourceMapSectionIndex[] = [];
 
-  decodeValidatedMap(validated, lines, sources, names);
+  decodeValidatedMap(validated, sections, sources, names);
 
   let segmentCount = 0;
-  for (const bucket of lines.values()) {
-    segmentCount += bucket.length;
-    if (bucket.length > 1) {
-      // oxlint-disable-next-line unicorn/no-array-sort -- ES2022 target predates toSorted.
-      bucket.sort((a, b) => a.genCol - b.genCol);
+  let lineBucketCount = 0;
+  for (const section of sections) {
+    lineBucketCount += section.lines.size;
+    for (const bucket of section.lines.values()) {
+      segmentCount += bucket.length;
+      if (bucket.length > 1) {
+        // oxlint-disable-next-line unicorn/no-array-sort -- ES2022 target predates toSorted.
+        (bucket as DecodedSegment[]).sort((a, b) => a.genCol - b.genCol);
+      }
     }
   }
 
   const stringBytes =
     sources.reduce((sum, value) => sum + value.length * 2, 0) +
     names.reduce((sum, value) => sum + value.length * 2, 0);
-  const approximateBytes = Math.max(64, stringBytes + segmentCount * 40 + lines.size * 32);
+  const approximateBytes = Math.max(
+    64,
+    stringBytes + segmentCount * 40 + lineBucketCount * 32 + sections.length * 32,
+  );
 
   return new SourceMapIndex({
     sources,
     names,
-    lines,
+    sections,
     approximateBytes,
     ...(validated.metadata.debugId === undefined ? {} : { debugId: validated.metadata.debugId }),
   });
