@@ -161,6 +161,31 @@ export class SessionPageLifecycle {
     });
   }
 
+  reset(): void {
+    this.#runSafely(() => {
+      if (!this.#started) return;
+      const now = this.#clock();
+      this.#session = this.#newSession(now);
+      let snapshot: RawPageSnapshot;
+      try {
+        snapshot = this.#runtime.readPage();
+      } catch (error) {
+        this.#report(error);
+        snapshot = {
+          href: this.#page?.url ?? 'about:blank',
+          title: this.#page?.title ?? '',
+          referrer: '',
+        };
+      }
+      this.#page = createPageContext(snapshot, this.#idFactory('page'));
+      this.#contextsByUrl.clear();
+      this.#applyContext();
+      this.#persistSession(true);
+      this.#captureSessionStart(now);
+      this.#capturePageView(now);
+    });
+  }
+
   stop(): void {
     for (let index = this.#cleanups.length - 1; index >= 0; index -= 1) {
       const cleanup = this.#cleanups[index];

@@ -1,14 +1,19 @@
 import type { NetworkPayload } from '@spectro/protocol';
 import type { CaptureInput, CaptureOptions } from '@spectro/types';
 
+import type { CaptureIsolationMetadata } from './isolation.js';
 import { sanitizePageUrl } from './lifecycle.js';
 import type { BrowserNetworkObservation, BrowserNetworkRuntime } from './network-runtime.js';
 import { sanitizeNetworkMethod, sanitizeNetworkUrl } from './network-url.js';
+import type { TracePropagationTargets } from './trace.js';
+
+export type { TracePropagationTargets } from './trace.js';
 
 export interface BrowserNetworkOptions {
   captureFetch?: boolean;
   captureXhr?: boolean;
   captureResourceTiming?: boolean;
+  tracePropagationTargets?: TracePropagationTargets;
 }
 
 export interface NetworkCaptureHost {
@@ -16,7 +21,9 @@ export interface NetworkCaptureHost {
     input: CaptureInput<'network'>,
     navigationUrl?: string,
     options?: CaptureOptions,
+    isolation?: CaptureIsolationMetadata,
   ): string | undefined;
+  generation?(): number;
   report(error: unknown): void;
 }
 
@@ -57,6 +64,8 @@ export class BrowserNetworkCapture {
 
   start(): void {
     if (this.#cleanup !== undefined || this.#runtime === undefined) return;
+    const traceTargets = this.#options.tracePropagationTargets;
+    const generation = this.#host.generation;
     this.#cleanup = this.#runtime.subscribe(
       (observation) => this.#runSafely(() => this.#capture(observation)),
       (error) => this.#report(error),
@@ -64,6 +73,13 @@ export class BrowserNetworkCapture {
         captureFetch: this.#options.captureFetch !== false,
         captureXhr: this.#options.captureXhr !== false,
         captureResourceTiming: this.#options.captureResourceTiming === true,
+        ...(traceTargets === undefined || traceTargets === false
+          ? {}
+          : {
+              tracePropagationTargets: traceTargets,
+              ingestionEndpoint: this.#ingestionEndpoint,
+            }),
+        ...(generation === undefined ? {} : { generation: () => generation.call(this.#host) }),
       },
     );
   }
@@ -105,9 +121,14 @@ export class BrowserNetworkCapture {
           initiator: observation.initiator,
           success: observation.success,
         },
+        ...(observation.trace === undefined ? {} : { context: { trace: observation.trace } }),
       },
       navigationUrl,
       immediate ? { priority: 'immediate' } : undefined,
+      {
+        occurredAt: start,
+        ...(observation.generation === undefined ? {} : { generation: observation.generation }),
+      },
     );
   }
 

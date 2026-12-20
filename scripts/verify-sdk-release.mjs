@@ -72,33 +72,81 @@ writeFileSync(
   `
 import assert from 'node:assert/strict';
 import { init } from '@spectro/browser';
-import { createEventContext } from '@spectro/core';
+import { createEventContext, SpectroClient } from '@spectro/core';
 import { MAX_KEEPALIVE_ENVELOPE_BYTES } from '@spectro/types';
 import { validateEnvelope } from '@spectro/protocol';
 const options = { projectId: 'prj_smoke', environment: 'test', apiKey: 'sp_release_smoke', endpoint: 'https://ingest.example.test' };
 assert.equal(createEventContext(options).sdk.version, ${JSON.stringify(version)});
 assert.ok(MAX_KEEPALIVE_ENVELOPE_BYTES > 0);
-let submitted = false;
+const envelopes = [];
 let rejectDelivery = false;
-const client = init({ ...options, errors: false, lifecycle: false, network: false, performance: false, interactions: false, persistence: false,
-  fetch: async (url, request) => {
-    assert.equal(url, 'https://ingest.example.test/v1/envelope');
-    assert.equal(request.headers['x-spectro-key'], options.apiKey);
-    const envelope = JSON.parse(request.body);
-    assert.ok(validateEnvelope(envelope).success);
-    assert.equal(envelope.items[0].payload.payload.properties.safe, true);
-    assert.ok(!request.body.includes('must_not_ship'));
-    assert.ok(!request.body.includes(options.apiKey));
-    if (rejectDelivery) return new Response('', { status: 503 });
-    submitted = true;
-    return new Response(JSON.stringify({ accepted: envelope.items.length }), { status: 202 });
+const deliveryFetch = async (url, request) => {
+  assert.equal(url, 'https://ingest.example.test/v1/envelope');
+  assert.equal(request.headers['x-spectro-key'], options.apiKey);
+  const envelope = JSON.parse(request.body);
+  assert.ok(validateEnvelope(envelope).success);
+  assert.ok(!request.body.includes('must_not_ship'));
+  assert.ok(!request.body.includes(options.apiKey));
+  if (rejectDelivery) return new Response('', { status: 503 });
+  envelopes.push(envelope);
+  return new Response(JSON.stringify({ accepted: envelope.items.length }), { status: 202 });
+};
+const applicationHeaders = [];
+globalThis.window = {
+  location: { href: 'https://app.example.test/' },
+  addEventListener() {},
+  removeEventListener() {},
+};
+globalThis.fetch = async (input, request) => {
+  applicationHeaders.push(new Headers(request?.headers ?? (input instanceof Request ? input.headers : undefined)));
+  return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+};
+const instrumentedApplicationFetch = globalThis.fetch;
+const client = init({ ...options, errors: false, lifecycle: false, performance: false, interactions: false, persistence: false,
+  network: { captureXhr: false, tracePropagationTargets: true },
+  fetch: deliveryFetch,
+  beforeSend(event, hint) {
+    assert.ok(hint.category);
+    if (event.type === 'custom' && event.name === 'before_send_drop') return null;
+    if (event.type === 'custom') event.payload.properties.before_send = true;
+    return event;
   }
 });
 assert.ok(client);
+assert.ok(client.identify(' smoke_user ', { plan: 'pro', password: 'must_not_ship' }));
+assert.equal(client.identify('smoke_user', { plan: 'pro' }), undefined);
 assert.ok(client.track('sdk_release_smoke', { safe: true, password: 'must_not_ship' }));
+assert.equal(client.track('before_send_drop'), undefined);
+await globalThis.fetch('https://app.example.test/api', { headers: { 'x-test': 'preserved' } });
+await globalThis.fetch('https://third-party.example.test/api');
+await globalThis.fetch('https://ingest.example.test/v1/envelope');
+await Promise.resolve();
+const sameOriginTraceparent = applicationHeaders[0].get('traceparent');
+assert.match(sameOriginTraceparent, /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+assert.equal(applicationHeaders[0].get('x-test'), 'preserved');
+assert.equal(applicationHeaders[1].get('traceparent'), null);
+assert.equal(applicationHeaders[2].get('traceparent'), null);
+client.track('before_reset');
+const previousAnonymousId = client.getContext().user.anonymousId;
+client.resetUser();
+assert.notEqual(client.getContext().user.anonymousId, previousAnonymousId);
+assert.equal(client.getContext().user.id, undefined);
+client.track('after_reset');
 const result = await client.flush();
-assert.equal(result.sent, 1);
-assert.ok(submitted);
+assert.equal(result.sent, 6);
+const events = envelopes.flatMap((envelope) => envelope.items.map((item) => item.payload));
+assert.deepEqual(events.map((event) => event.name), [
+  'user_identified', 'sdk_release_smoke', 'fetch_request', 'fetch_request', 'before_reset', 'after_reset'
+]);
+const identified = events.find((event) => event.name === 'user_identified');
+assert.equal(identified.context.user.id, 'smoke_user');
+assert.deepEqual(identified.payload.properties.plan, 'pro');
+assert.equal(events.find((event) => event.name === 'sdk_release_smoke').payload.properties.before_send, true);
+const traced = events.find((event) => event.type === 'network' && event.payload.request.url === 'https://app.example.test/api');
+assert.equal(traced.context.trace.traceId, sameOriginTraceparent.split('-')[1]);
+assert.equal(traced.context.trace.spanId, sameOriginTraceparent.split('-')[2]);
+assert.equal(events.filter((event) => event.type === 'network')[1].context.trace, undefined);
+assert.equal(events.find((event) => event.name === 'after_reset').context.user.id, undefined);
 rejectDelivery = true;
 assert.ok(client.track('sdk_retry_smoke', { safe: true }));
 const failed = await client.flush();
@@ -107,15 +155,35 @@ assert.equal(failed.remaining, 1);
 rejectDelivery = false;
 assert.equal((await client.flush()).sent, 1);
 client.destroy();
-console.log('Independent runtime and privacy smoke passed');
+assert.equal(globalThis.fetch, instrumentedApplicationFetch);
+const sampledEnvelopes = [];
+const sampledClient = new SpectroClient({ ...options, sampleRate: 0, errorSampleRate: 1 }, {
+  async send(envelope) {
+    sampledEnvelopes.push(envelope);
+    return { accepted: envelope.items.length };
+  }
+});
+assert.equal(sampledClient.track('sampled_out'), undefined);
+assert.ok(sampledClient.capture({ type: 'error', name: 'runtime_error', payload: { mechanism: 'runtime', message: 'kept', handled: false } }));
+assert.ok(sampledClient.capture({ type: 'network', name: 'fetch_request', payload: { request: { method: 'GET', url: 'https://app.example.test/failed' }, response: { status: 503 }, timing: { start: 1, duration: 1 }, initiator: 'fetch', success: false } }, { priority: 'immediate' }));
+assert.equal((await sampledClient.flush()).sent, 2);
+assert.deepEqual(sampledEnvelopes[0].items.map((item) => item.payload.name), ['runtime_error', 'fetch_request']);
+console.log('Independent identity, hooks, sampling, tracing, runtime and privacy smoke passed');
 `,
 );
 execFileSync(process.execPath, [join(consumer, 'smoke.mjs')], { cwd: consumer, stdio: 'inherit' });
 writeFileSync(
   join(consumer, 'main.ts'),
-  `import { init, track, type BrowserClientOptions } from '@spectro/browser';
-const options: BrowserClientOptions = { projectId: 'prj_smoke', environment: 'test', apiKey: 'sp_smoke', endpoint: 'https://ingest.example.test' };
-init(options); track('sdk_release_smoke', { safe: true });
+  `import { init, identify, resetUser, track, type BrowserClientOptions } from '@spectro/browser';
+const options: BrowserClientOptions = { projectId: 'prj_smoke', environment: 'test', apiKey: 'sp_smoke', endpoint: 'https://ingest.example.test',
+  sampleRate: 1,
+  errorSampleRate: 1,
+  sampling: { custom: 1, network: 0.5 },
+  beforeSend: (event, hint) => { void hint; return event; },
+  network: { tracePropagationTargets: ['https://api.example.test'] },
+  identity: { storage: 'memory', userTraitAllowlist: ['plan'] }
+};
+init(options); identify('user_smoke', { plan: 'pro' }); track('sdk_release_smoke', { safe: true }); resetUser();
 `,
 );
 writeFileSync(

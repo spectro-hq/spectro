@@ -10,6 +10,7 @@ import type {
   SessionContext,
   TraceContext,
   UserContext,
+  SpectroEvent,
 } from '@spectro/protocol';
 
 type CaptureInputOfType<TType extends EventType> = {
@@ -35,12 +36,40 @@ export interface ClientContextInput {
   tags?: Record<string, string>;
 }
 
+export type SamplingCategory =
+  | 'lifecycle'
+  | 'error'
+  | 'performance'
+  | 'network'
+  | 'resourceTiming'
+  | 'interactions'
+  | 'custom';
+
+export interface SamplingRates {
+  performance?: number;
+  network?: number;
+  resourceTiming?: number;
+  interactions?: number;
+  custom?: number;
+}
+
+export interface BeforeSendHint {
+  readonly category: SamplingCategory;
+  readonly priority: DeliveryPriority;
+}
+
+export type BeforeSend = (event: SpectroEvent, hint: BeforeSendHint) => SpectroEvent | null;
+
 export interface SpectroClientOptions extends ClientContextInput {
   projectId: string;
   apiKey: string;
   environment: string;
   endpoint: string;
   onError?: (error: Error) => void;
+  beforeSend?: BeforeSend;
+  sampleRate?: number;
+  errorSampleRate?: number;
+  sampling?: SamplingRates;
   release?: string;
   sdk?: {
     name: string;

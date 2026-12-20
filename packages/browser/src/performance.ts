@@ -3,6 +3,7 @@ import type { MetricWithAttribution } from 'web-vitals/attribution';
 import type { JSONObject, PerformancePayload } from '@spectro/protocol';
 import type { CaptureInput } from '@spectro/types';
 
+import type { CaptureIsolationMetadata } from './isolation.js';
 import type {
   BrowserPerformanceRuntime,
   LongTaskObservation,
@@ -51,7 +52,11 @@ export interface BrowserPerformanceOptions {
 }
 
 export interface PerformanceCaptureHost {
-  capture(input: CaptureInput<'performance'>, navigationUrl?: string): string | undefined;
+  capture(
+    input: CaptureInput<'performance'>,
+    navigationUrl?: string,
+    isolation?: CaptureIsolationMetadata,
+  ): string | undefined;
   report(error: unknown): void;
 }
 
@@ -122,6 +127,63 @@ function webVitalInput(metric: MetricWithAttribution): CaptureInput<'performance
       attribution: webVitalAttribution(metric),
     },
   };
+}
+
+function earliestEntryTime(entries: readonly PerformanceEntry[]): number | undefined {
+  if (entries.length === 0) return undefined;
+  let earliest: number | undefined;
+  for (const entry of entries) {
+    const startTime = finiteTime(entry.startTime);
+    if (startTime === undefined) return undefined;
+    if (earliest === undefined || startTime < earliest) {
+      earliest = startTime;
+    }
+  }
+  return earliest;
+}
+
+function webVitalIsolation(metric: MetricWithAttribution): CaptureIsolationMetadata {
+  const initialNavigation =
+    metric.name === 'TTFB' ||
+    ((metric.name === 'FCP' || metric.name === 'LCP') &&
+      metric.navigationType !== 'soft-navigation');
+  let occurredAt: number | undefined;
+  if (metric.name === 'CLS') {
+    const minEntryTime = earliestEntryTime(metric.entries);
+    if (minEntryTime !== undefined) {
+      const rawLargestShiftTime = readProperty(metric.attribution, 'largestShiftTime');
+      if (rawLargestShiftTime === undefined) {
+        occurredAt = minEntryTime;
+      } else {
+        const largestShiftTime = finiteTime(rawLargestShiftTime);
+        if (largestShiftTime !== undefined) {
+          occurredAt = Math.min(minEntryTime, largestShiftTime);
+        }
+      }
+    }
+  } else if (metric.name === 'INP') {
+    const interactionTime = finiteTime(readProperty(metric.attribution, 'interactionTime'));
+    if (interactionTime !== undefined) {
+      if (metric.entries.length === 0) {
+        occurredAt = interactionTime;
+      } else {
+        const minEntryTime = earliestEntryTime(metric.entries);
+        if (minEntryTime !== undefined) {
+          occurredAt = Math.min(interactionTime, minEntryTime);
+        }
+      }
+    }
+  } else {
+    occurredAt = earliestEntryTime(metric.entries);
+  }
+  return {
+    ...(occurredAt === undefined ? {} : { occurredAt }),
+    ...(initialNavigation ? { initialNavigation: true } : {}),
+  };
+}
+
+function finiteTime(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function navigationAttribution(observation: NavigationTimingObservation): JSONObject {
@@ -204,7 +266,8 @@ export class BrowserPerformanceCapture {
 
   #captureWebVital(metric: MetricWithAttribution): void {
     const input = webVitalInput(metric);
-    if (input !== undefined) this.#host.capture(input, metric.navigationURL);
+    if (input !== undefined)
+      this.#host.capture(input, metric.navigationURL, webVitalIsolation(metric));
   }
 
   #captureLongTask(observation: LongTaskObservation): void {
@@ -223,6 +286,7 @@ export class BrowserPerformanceCapture {
         },
       },
       observation.navigationUrl,
+      { occurredAt: observation.startTime },
     );
   }
 
@@ -241,6 +305,7 @@ export class BrowserPerformanceCapture {
         },
       },
       observation.navigationUrl,
+      { initialNavigation: true },
     );
   }
 
