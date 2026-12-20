@@ -121,6 +121,51 @@ describe('beforeSend', () => {
     expect(errors[2]?.message).toBe('hook failed');
   });
 
+  it('sanitizes every URL namespace before beforeSend and without a hook', async () => {
+    const options: Partial<SpectroClientOptions> = {
+      page: {
+        id: 'page_1',
+        url: 'https://user:secret@app.example/path?token=private#fragment',
+        path: '/path?token=private#fragment',
+        referrer: 'https://user:secret@app.example/login?code=private#fragment',
+      },
+    };
+    const hooked = createClient({
+      ...options,
+      beforeSend(event) {
+        expect(event.context.page).toMatchObject({
+          url: 'https://app.example/path',
+          path: '/path',
+          referrer: 'https://app.example/login',
+        });
+        if (event.type === 'network') {
+          expect(event.payload.request.url).toBe('https://api.example/orders');
+        }
+        if (event.type === 'error') {
+          expect(event.payload.source?.url).toBe('https://app.example/index.js');
+          expect(event.payload.stack?.[0]?.filename).toBe('https://cdn.example/app.js');
+        }
+        expect(JSON.stringify(event)).not.toContain('private');
+        expect(JSON.stringify(event)).not.toContain('secret');
+        return event;
+      },
+    });
+    capturePrivateUrls(hooked.client);
+    await hooked.client.flush();
+    expect(hooked.transport.events()).toHaveLength(3);
+
+    const unhooked = createClient(options);
+    capturePrivateUrls(unhooked.client);
+    await unhooked.client.flush();
+    const events = unhooked.transport.events();
+    expect(events).toHaveLength(3);
+    expect(JSON.stringify(events)).not.toContain('private');
+    expect(JSON.stringify(events)).not.toContain('secret');
+    expect(events.map((event) => event.context.page?.url)).toEqual(
+      Array.from({ length: 3 }, () => 'https://app.example/path'),
+    );
+  });
+
   it('re-scrubs sensitive keys and URLs introduced by the hook', async () => {
     const { client, transport } = createClient({
       user: { anonymousId: 'anon_test', traits: { plan: 'pro' } },
@@ -333,6 +378,40 @@ describe('deterministic sampling', () => {
     expect(errors).toHaveLength(2);
   });
 });
+
+function capturePrivateUrls(client: SpectroClient): void {
+  client.capture({
+    type: 'network',
+    name: 'fetch_request',
+    payload: {
+      request: {
+        method: 'GET',
+        url: 'https://user:secret@api.example/orders?token=private#fragment',
+      },
+      timing: { start: 1, duration: 2 },
+      initiator: 'fetch',
+      success: true,
+    },
+  });
+  client.capture({
+    type: 'error',
+    name: 'manual_error',
+    payload: {
+      mechanism: 'manual',
+      message: 'failed',
+      handled: true,
+      source: { url: 'https://user:secret@app.example/index.js?token=private#fragment' },
+      stack: [
+        {
+          filename: 'https://user:secret@cdn.example/app.js?token=private#fragment',
+          line: 1,
+          column: 2,
+        },
+      ],
+    },
+  });
+  client.track('page_context');
+}
 
 function sessionInput() {
   return {

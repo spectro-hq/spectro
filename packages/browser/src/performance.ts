@@ -3,6 +3,7 @@ import type { MetricWithAttribution } from 'web-vitals/attribution';
 import type { JSONObject, PerformancePayload } from '@spectro/protocol';
 import type { CaptureInput } from '@spectro/types';
 
+import type { CaptureIsolationMetadata } from './isolation.js';
 import type {
   BrowserPerformanceRuntime,
   LongTaskObservation,
@@ -51,7 +52,11 @@ export interface BrowserPerformanceOptions {
 }
 
 export interface PerformanceCaptureHost {
-  capture(input: CaptureInput<'performance'>, navigationUrl?: string): string | undefined;
+  capture(
+    input: CaptureInput<'performance'>,
+    navigationUrl?: string,
+    isolation?: CaptureIsolationMetadata,
+  ): string | undefined;
   report(error: unknown): void;
 }
 
@@ -122,6 +127,34 @@ function webVitalInput(metric: MetricWithAttribution): CaptureInput<'performance
       attribution: webVitalAttribution(metric),
     },
   };
+}
+
+function webVitalIsolation(metric: MetricWithAttribution): CaptureIsolationMetadata {
+  let occurredAt: number | undefined;
+  if (metric.name === 'INP') {
+    occurredAt = finiteTime(readProperty(metric.attribution, 'interactionTime'));
+  } else if (metric.name === 'CLS') {
+    occurredAt = finiteTime(readProperty(metric.attribution, 'largestShiftTime'));
+  } else {
+    for (const entry of metric.entries) {
+      const startTime = finiteTime(entry.startTime);
+      if (startTime !== undefined && (occurredAt === undefined || startTime > occurredAt)) {
+        occurredAt = startTime;
+      }
+    }
+  }
+  return {
+    ...(occurredAt === undefined ? {} : { occurredAt }),
+    ...(metric.name === 'TTFB' ||
+    ((metric.name === 'FCP' || metric.name === 'LCP') &&
+      metric.navigationType !== 'soft-navigation')
+      ? { initialNavigation: true }
+      : {}),
+  };
+}
+
+function finiteTime(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function navigationAttribution(observation: NavigationTimingObservation): JSONObject {
@@ -204,7 +237,8 @@ export class BrowserPerformanceCapture {
 
   #captureWebVital(metric: MetricWithAttribution): void {
     const input = webVitalInput(metric);
-    if (input !== undefined) this.#host.capture(input, metric.navigationURL);
+    if (input !== undefined)
+      this.#host.capture(input, metric.navigationURL, webVitalIsolation(metric));
   }
 
   #captureLongTask(observation: LongTaskObservation): void {
@@ -223,6 +257,7 @@ export class BrowserPerformanceCapture {
         },
       },
       observation.navigationUrl,
+      { occurredAt: observation.startTime },
     );
   }
 
@@ -241,6 +276,7 @@ export class BrowserPerformanceCapture {
         },
       },
       observation.navigationUrl,
+      { initialNavigation: true },
     );
   }
 

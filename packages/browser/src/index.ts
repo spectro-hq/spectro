@@ -18,6 +18,7 @@ import { createBrowserErrorRuntime } from './error-runtime.js';
 import { BrowserInteractionCapture, type BrowserInteractionOptions } from './interaction.js';
 import { createBrowserInteractionRuntime } from './interaction-runtime.js';
 import { BrowserIdentity, type BrowserIdentityOptions } from './identity.js';
+import { CaptureIsolation, type CaptureIsolationMetadata } from './isolation.js';
 import { SessionPageLifecycle, type SessionPageLifecycleOptions } from './lifecycle.js';
 import { BrowserPerformanceCapture, type BrowserPerformanceOptions } from './performance.js';
 import { createBrowserPerformanceRuntime } from './performance-runtime.js';
@@ -62,6 +63,7 @@ function reportSafely(onError: ((error: Error) => void) | undefined, error: unkn
 }
 
 class BrowserClient implements BrowserClientPublic {
+  readonly #isolation = new CaptureIsolation();
   readonly #core: SpectroClient;
   readonly #identity: BrowserIdentity;
   readonly #onError: ((error: Error) => void) | undefined;
@@ -160,7 +162,8 @@ class BrowserClient implements BrowserClientPublic {
     const performanceOptions = options.performance === false ? {} : (options.performance ?? {});
     this.#performanceCapture = new BrowserPerformanceCapture(
       {
-        capture: (input, navigationUrl) => {
+        capture: (input, navigationUrl, isolation?: CaptureIsolationMetadata) => {
+          if (!this.#isolation.accepts(isolation)) return undefined;
           const context = this.#lifecycle?.contextForNavigationUrl(navigationUrl);
           if (
             navigationUrl !== undefined &&
@@ -182,7 +185,13 @@ class BrowserClient implements BrowserClientPublic {
     const networkOptions = options.network === false ? {} : (options.network ?? {});
     this.#networkCapture = new BrowserNetworkCapture(
       {
-        capture: (input, navigationUrl, captureOptions?: CaptureOptions) => {
+        capture: (
+          input,
+          navigationUrl,
+          captureOptions?: CaptureOptions,
+          isolation?: CaptureIsolationMetadata,
+        ) => {
+          if (!this.#isolation.accepts(isolation)) return undefined;
           const context = this.#lifecycle?.contextForNavigationUrl(navigationUrl);
           if (
             navigationUrl !== undefined &&
@@ -199,6 +208,7 @@ class BrowserClient implements BrowserClientPublic {
             captureOptions,
           );
         },
+        generation: () => this.#isolation.generation,
         report: (error) => reportSafely(options.onError, error),
       },
       options.network === false ? undefined : createBrowserNetworkRuntime(),
@@ -242,6 +252,7 @@ class BrowserClient implements BrowserClientPublic {
   resetUser(): void {
     if (this.#destroyed) return;
     try {
+      this.#isolation.reset();
       this.#core.updateContext({ user: this.#identity.reset() });
       this.#lifecycle?.reset();
     } catch (error) {

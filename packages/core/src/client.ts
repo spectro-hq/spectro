@@ -96,7 +96,7 @@ export class SpectroClient implements SpectroClientPublic {
         throw new SpectroValidationError(`Event name must match ${EVENT_NAME_PATTERN.source}`);
       }
 
-      let event = validateCandidate({
+      const candidate = validateCandidate({
         id: uuidv7(),
         type: input.type,
         name: input.name,
@@ -109,6 +109,7 @@ export class SpectroClient implements SpectroClientPublic {
         }),
         payload: sanitizePayload(input),
       });
+      let event = validateCandidate(sanitizeReturnedEvent(candidate));
 
       const priority = options.priority ?? eventPriority(event);
       if (this.#options.beforeSend !== undefined) {

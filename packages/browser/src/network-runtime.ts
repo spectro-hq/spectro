@@ -15,6 +15,7 @@ export interface BrowserNetworkObservation {
   success: boolean;
   failureKind?: 'network' | 'timeout' | 'aborted';
   trace?: TraceContext;
+  generation?: number;
 }
 
 export interface BrowserNetworkSubscriptionOptions {
@@ -23,6 +24,7 @@ export interface BrowserNetworkSubscriptionOptions {
   captureResourceTiming: boolean;
   tracePropagationTargets?: TracePropagationTargets;
   ingestionEndpoint?: string;
+  generation?: () => number;
 }
 
 export interface BrowserNetworkRuntime {
@@ -41,6 +43,7 @@ interface Subscriber {
   captureResourceTiming: boolean;
   tracePropagationTargets?: TracePropagationTargets;
   ingestionEndpoint?: string;
+  generation?: () => number;
 }
 
 interface OpenXhr {
@@ -57,6 +60,7 @@ interface PendingXhr extends OpenXhr {
   failureKind?: 'network' | 'timeout' | 'aborted';
   trace?: TraceContext;
   traceRecipients?: ReadonlySet<Subscriber>;
+  generations?: ReadonlyMap<Subscriber, number>;
   onAbort: () => void;
   onError: () => void;
   onTimeout: () => void;
@@ -191,6 +195,7 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
       ...(options.ingestionEndpoint === undefined
         ? {}
         : { ingestionEndpoint: options.ingestionEndpoint }),
+      ...(options.generation === undefined ? {} : { generation: options.generation }),
     };
     this.#subscribers.add(subscriber);
     this.#syncInstrumentation();
@@ -248,6 +253,25 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
     }
   }
 
+  #generationSnapshot(
+    subscribers: ReadonlySet<Subscriber>,
+  ): ReadonlyMap<Subscriber, number> | undefined {
+    const generations = new Map<Subscriber, number>();
+    for (const subscriber of subscribers) {
+      if (subscriber.generation === undefined) continue;
+      try {
+        generations.set(subscriber, subscriber.generation());
+      } catch (error) {
+        try {
+          subscriber.report(error);
+        } catch {
+          // A generation failure must not affect the host request.
+        }
+      }
+    }
+    return generations.size === 0 ? undefined : generations;
+  }
+
   #prepareTrace(
     requestUrl: string,
     navigationUrl: string | undefined,
@@ -295,6 +319,7 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
       const navigationUrl = currentNavigationUrl();
       const details = requestDetails(input, init, navigationUrl);
       const subscribers = new Set(this.#subscribers);
+      const generations = this.#generationSnapshot(subscribers);
       const headers = details === undefined ? undefined : fetchHeaders(input, init);
       let trace =
         details === undefined
@@ -333,6 +358,7 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
             },
             subscribers,
             trace?.recipients,
+            generations,
           );
         }
         throw error;
@@ -357,6 +383,7 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
                   },
                   subscribers,
                   trace?.recipients,
+                  generations,
                 );
               } catch (error) {
                 this.#report(error, subscribers);
@@ -376,6 +403,7 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
                 },
                 subscribers,
                 trace?.recipients,
+                generations,
               );
             },
           );
@@ -436,6 +464,7 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
 
       const navigationUrl = currentNavigationUrl();
       const subscribers = new Set(this.#subscribers);
+      const generations = this.#generationSnapshot(subscribers);
       let trace = this.#prepareTrace(
         details.requestUrl,
         navigationUrl,
@@ -458,6 +487,7 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
         subscribers,
         ...(trace.context === undefined ? {} : { trace: trace.context }),
         ...(trace.recipients === undefined ? {} : { traceRecipients: trace.recipients }),
+        ...(generations === undefined ? {} : { generations }),
         onAbort: () => {
           pending.failureKind = 'aborted';
         },
@@ -566,6 +596,7 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
         },
         pending.subscribers,
         pending.traceRecipients,
+        pending.generations,
       );
     } catch (error) {
       this.#report(error, pending.subscribers);
@@ -636,6 +667,7 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
     observation: BrowserNetworkObservation,
     recipients?: ReadonlySet<Subscriber>,
     traceRecipients?: ReadonlySet<Subscriber>,
+    generations?: ReadonlyMap<Subscriber, number>,
   ): void {
     for (const subscriber of this.#subscribers) {
       if (recipients !== undefined && !recipients.has(subscriber)) continue;
@@ -643,12 +675,14 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
       if (observation.initiator === 'xhr' && !subscriber.captureXhr) continue;
       if (observation.initiator === 'resource' && !subscriber.captureResourceTiming) continue;
       try {
-        if (observation.trace !== undefined && !traceRecipients?.has(subscriber)) {
-          const withoutTrace = { ...observation };
+        const generation = generations?.get(subscriber);
+        const delivery = generation === undefined ? observation : { ...observation, generation };
+        if (delivery.trace !== undefined && !traceRecipients?.has(subscriber)) {
+          const withoutTrace = { ...delivery };
           delete withoutTrace.trace;
           subscriber.listener(withoutTrace);
         } else {
-          subscriber.listener(observation);
+          subscriber.listener(delivery);
         }
       } catch (error) {
         try {
