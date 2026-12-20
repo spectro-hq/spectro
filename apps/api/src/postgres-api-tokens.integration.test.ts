@@ -634,6 +634,152 @@ describe('Postgres API token integration', () => {
     }
   });
 
+  it('serializes concurrent project_environments deletes across projects', async () => {
+    const concOrgId = `org_conc_env_${suffix}`;
+    const firstProjectId = `prj_conc_env_a_${suffix}`;
+    const secondProjectId = `prj_conc_env_b_${suffix}`;
+    try {
+      await sql`INSERT INTO organizations (id, name) VALUES (${concOrgId}, 'Concurrent env guard')`;
+      await sql`
+        INSERT INTO organization_memberships (organization_id, user_id, role)
+        VALUES (${concOrgId}, ${ownerId}, 'owner')
+      `;
+      await sql`
+        INSERT INTO projects (id, organization_id, name) VALUES
+        (${firstProjectId}, ${concOrgId}, 'Project A'),
+        (${secondProjectId}, ${concOrgId}, 'Project B')
+      `;
+      await sql`
+        INSERT INTO project_environments (project_id, name) VALUES
+        (${firstProjectId}, 'production'),
+        (${secondProjectId}, 'production')
+      `;
+      await store.create({
+        userId: ownerId,
+        organizationId: concOrgId,
+        label: 'Concurrent production token',
+        scopes: ['telemetry:read'],
+        projectIds: [],
+        environments: ['production'],
+        expiresInDays: 30,
+      });
+
+      const results = await Promise.allSettled([
+        sql.begin(async (tx) => {
+          await tx`
+            DELETE FROM project_environments
+            WHERE project_id = ${firstProjectId} AND name = 'production'
+          `;
+          await tx`SET CONSTRAINTS ALL IMMEDIATE`;
+        }),
+        sql.begin(async (tx) => {
+          await tx`
+            DELETE FROM project_environments
+            WHERE project_id = ${secondProjectId} AND name = 'production'
+          `;
+          await tx`SET CONSTRAINTS ALL IMMEDIATE`;
+        }),
+      ]);
+      const fulfilled = results.filter((result) => result.status === 'fulfilled');
+      const rejected = results.filter((result) => result.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0]?.reason).toMatchObject({ code: 'P0001' });
+
+      const remaining = await sql<{ project_id: string }[]>`
+        SELECT project_id FROM project_environments
+        WHERE project_id IN ${sql([firstProjectId, secondProjectId])}
+          AND name = 'production'
+      `;
+      expect(remaining).toHaveLength(1);
+    } finally {
+      await sql`DELETE FROM workspace_audit_log WHERE organization_id = ${concOrgId}`;
+      await sql`DELETE FROM api_tokens WHERE organization_id = ${concOrgId}`;
+      await sql`DELETE FROM project_environments WHERE project_id IN ${sql([firstProjectId, secondProjectId])}`;
+      await sql`DELETE FROM projects WHERE id IN ${sql([firstProjectId, secondProjectId])}`;
+      await sql`DELETE FROM organization_memberships WHERE organization_id = ${concOrgId}`;
+      await sql`DELETE FROM organizations WHERE id = ${concOrgId}`;
+    }
+  });
+
+  it('serializes concurrent api_token_projects deletes for restricted tokens', async () => {
+    const concOrgId = `org_conc_prj_${suffix}`;
+    const firstProjectId = `prj_conc_prj_a_${suffix}`;
+    const secondProjectId = `prj_conc_prj_b_${suffix}`;
+    // Keep a staging-only project restricted on the token so removing both
+    // production projects cannot silently widen the token to org-wide.
+    const stagingOnlyProjectId = `prj_conc_prj_s_${suffix}`;
+    try {
+      await sql`INSERT INTO organizations (id, name) VALUES (${concOrgId}, 'Concurrent project guard')`;
+      await sql`
+        INSERT INTO organization_memberships (organization_id, user_id, role)
+        VALUES (${concOrgId}, ${ownerId}, 'owner')
+      `;
+      await sql`
+        INSERT INTO projects (id, organization_id, name) VALUES
+        (${firstProjectId}, ${concOrgId}, 'Project A'),
+        (${secondProjectId}, ${concOrgId}, 'Project B'),
+        (${stagingOnlyProjectId}, ${concOrgId}, 'Project Staging Only')
+      `;
+      await sql`
+        INSERT INTO project_environments (project_id, name) VALUES
+        (${firstProjectId}, 'production'),
+        (${secondProjectId}, 'production'),
+        (${stagingOnlyProjectId}, 'staging')
+      `;
+      const restrictedToken = await store.create({
+        userId: ownerId,
+        organizationId: concOrgId,
+        label: 'Concurrent restricted token',
+        scopes: ['telemetry:read'],
+        projectIds: [firstProjectId, secondProjectId, stagingOnlyProjectId],
+        environments: ['production'],
+        expiresInDays: 30,
+      });
+
+      const results = await Promise.allSettled([
+        sql.begin(async (tx) => {
+          await tx`
+            DELETE FROM api_token_projects
+            WHERE token_id = ${restrictedToken.metadata.id} AND project_id = ${firstProjectId}
+          `;
+          await tx`SET CONSTRAINTS ALL IMMEDIATE`;
+        }),
+        sql.begin(async (tx) => {
+          await tx`
+            DELETE FROM api_token_projects
+            WHERE token_id = ${restrictedToken.metadata.id} AND project_id = ${secondProjectId}
+          `;
+          await tx`SET CONSTRAINTS ALL IMMEDIATE`;
+        }),
+      ]);
+      const fulfilled = results.filter((result) => result.status === 'fulfilled');
+      const rejected = results.filter((result) => result.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0]?.reason).toMatchObject({ code: 'P0001' });
+
+      const remaining = (
+        await sql<{ project_id: string }[]>`
+          SELECT project_id FROM api_token_projects
+          WHERE token_id = ${restrictedToken.metadata.id}
+        `
+      ).map((row) => row.project_id);
+      expect(remaining).toHaveLength(2);
+      expect(remaining).toContain(stagingOnlyProjectId);
+      expect(
+        remaining.filter((id) => id === firstProjectId || id === secondProjectId),
+      ).toHaveLength(1);
+    } finally {
+      await sql`DELETE FROM workspace_audit_log WHERE organization_id = ${concOrgId}`;
+      await sql`DELETE FROM api_tokens WHERE organization_id = ${concOrgId}`;
+      await sql`DELETE FROM project_environments WHERE project_id IN ${sql([firstProjectId, secondProjectId, stagingOnlyProjectId])}`;
+      await sql`DELETE FROM projects WHERE id IN ${sql([firstProjectId, secondProjectId, stagingOnlyProjectId])}`;
+      await sql`DELETE FROM organization_memberships WHERE organization_id = ${concOrgId}`;
+      await sql`DELETE FROM organizations WHERE id = ${concOrgId}`;
+    }
+  });
+
   it('paginates by token ID and enforces scope integrity in PostgreSQL', async () => {
     await store.create({
       userId: ownerId,

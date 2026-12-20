@@ -53,11 +53,129 @@ CREATE TABLE api_token_environments (
 CREATE INDEX api_token_environments_environment_idx
   ON api_token_environments (environment, token_id);
 
-CREATE FUNCTION assert_api_token_environment_allowlist_valid(target_token_id varchar(128))
+CREATE FUNCTION lock_api_token_allowlist_organization(target_organization_id varchar(128))
 RETURNS void
 LANGUAGE plpgsql
 AS $$
 BEGIN
+  IF target_organization_id IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(
+      hashtext('spectro_api_token_allowlist'),
+      hashtext(target_organization_id)
+    );
+  END IF;
+END;
+$$;
+
+CREATE FUNCTION lock_api_token_allowlist_organizations(
+  first_organization_id varchar(128),
+  second_organization_id varchar(128)
+)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF first_organization_id IS NULL THEN
+    PERFORM lock_api_token_allowlist_organization(second_organization_id);
+  ELSIF second_organization_id IS NULL OR first_organization_id = second_organization_id THEN
+    PERFORM lock_api_token_allowlist_organization(first_organization_id);
+  ELSE
+    PERFORM lock_api_token_allowlist_organization(
+      LEAST(first_organization_id, second_organization_id)
+    );
+    PERFORM lock_api_token_allowlist_organization(
+      GREATEST(first_organization_id, second_organization_id)
+    );
+  END IF;
+END;
+$$;
+
+CREATE FUNCTION lock_api_token_projects_allowlist()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  old_organization_id varchar(128);
+  new_organization_id varchar(128);
+BEGIN
+  IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    old_organization_id := OLD.organization_id;
+  END IF;
+  IF TG_OP IN ('INSERT', 'UPDATE') THEN
+    new_organization_id := NEW.organization_id;
+  END IF;
+  PERFORM lock_api_token_allowlist_organizations(old_organization_id, new_organization_id);
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION lock_api_token_environments_allowlist()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  old_organization_id varchar(128);
+  new_organization_id varchar(128);
+BEGIN
+  IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    SELECT organization_id INTO old_organization_id
+    FROM api_tokens
+    WHERE id = OLD.token_id;
+  END IF;
+  IF TG_OP IN ('INSERT', 'UPDATE') THEN
+    SELECT organization_id INTO new_organization_id
+    FROM api_tokens
+    WHERE id = NEW.token_id;
+  END IF;
+  PERFORM lock_api_token_allowlist_organizations(old_organization_id, new_organization_id);
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION lock_project_environments_allowlist()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  old_organization_id varchar(128);
+  new_organization_id varchar(128);
+BEGIN
+  SELECT organization_id INTO old_organization_id
+  FROM projects
+  WHERE id = OLD.project_id;
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.project_id IS DISTINCT FROM OLD.project_id THEN
+      SELECT organization_id INTO new_organization_id
+      FROM projects
+      WHERE id = NEW.project_id;
+    END IF;
+  END IF;
+  PERFORM lock_api_token_allowlist_organizations(old_organization_id, new_organization_id);
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION assert_api_token_environment_allowlist_valid(target_token_id varchar(128))
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  target_organization_id varchar(128);
+BEGIN
+  SELECT organization_id INTO target_organization_id
+  FROM api_tokens
+  WHERE id = target_token_id;
+  PERFORM lock_api_token_allowlist_organization(target_organization_id);
+
   IF EXISTS (
     SELECT 1
     FROM api_token_environments AS allowed
@@ -111,8 +229,14 @@ RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 DECLARE
+  target_organization_id varchar(128);
   affected_token record;
 BEGIN
+  SELECT organization_id INTO target_organization_id
+  FROM projects
+  WHERE id = OLD.project_id;
+  PERFORM lock_api_token_allowlist_organization(target_organization_id);
+
   FOR affected_token IN
     SELECT DISTINCT token.id
     FROM projects AS project
@@ -126,6 +250,18 @@ BEGIN
   RETURN NULL;
 END;
 $$;
+
+CREATE TRIGGER api_token_projects_allowlist_lock
+  BEFORE INSERT OR UPDATE OR DELETE ON api_token_projects
+  FOR EACH ROW EXECUTE FUNCTION lock_api_token_projects_allowlist();
+
+CREATE TRIGGER api_token_environments_allowlist_lock
+  BEFORE INSERT OR UPDATE OR DELETE ON api_token_environments
+  FOR EACH ROW EXECUTE FUNCTION lock_api_token_environments_allowlist();
+
+CREATE TRIGGER project_environments_allowlist_lock
+  BEFORE UPDATE OR DELETE ON project_environments
+  FOR EACH ROW EXECUTE FUNCTION lock_project_environments_allowlist();
 
 CREATE CONSTRAINT TRIGGER api_token_environments_allowlist_check
   AFTER INSERT OR UPDATE OR DELETE ON api_token_environments
