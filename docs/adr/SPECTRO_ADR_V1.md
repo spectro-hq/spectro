@@ -89,6 +89,28 @@ Detailed records:
 - [ADR-056: Static public landing entry](./ADR-056_PUBLIC_LANDING_ENTRY.md)
 - [ADR-057: Landing page at root, console under /app/](./ADR-057_LANDING_AT_ROOT_CONSOLE_UNDER_APP.md)
 
+## Proposed decisions (pending owner review)
+
+The following drafts are not accepted architecture decisions and do not authorize implementation. ADR-063 also requires Owner Decision D2 in [roadmap epic #14](https://github.com/spectro-hq/spectro/issues/14).
+
+| ID      | Decision                                                                                              | Status                 |
+| ------- | ----------------------------------------------------------------------------------------------------- | ---------------------- |
+| ADR-058 | Add scoped, revocable machine API tokens and activate the Console API Guide.                          | Proposed               |
+| ADR-059 | Add immutable release artifacts, source-map upload, and bounded server-side symbolication.            | Proposed               |
+| ADR-060 | Add browser identity controls, post-privacy `beforeSend`, sampling, and opt-in W3C trace propagation. | Proposed               |
+| ADR-061 | Add bounded time-series queries, enriched event filters, and modular Console ECharts trends.          | Proposed               |
+| ADR-062 | Add issue regressions, deterministic alert rules, and secure outbound notifications.                  | Proposed               |
+| ADR-063 | Add an official deterministic, read-only MCP server and CLI over the public Product API.              | Proposed (gated on D2) |
+
+Proposed detailed records:
+
+- [ADR-058: Scoped machine API tokens and Console API Guide](./ADR-058_SCOPED_MACHINE_API_TOKENS.md)
+- [ADR-059: Release artifacts, source maps, and server-side symbolication](./ADR-059_SOURCE_MAPS_AND_SERVER_SYMBOLICATION.md)
+- [ADR-060: Browser SDK identity, beforeSend, sampling, and W3C traceparent](./ADR-060_SDK_IDENTITY_HOOKS_SAMPLING_AND_TRACE.md)
+- [ADR-061: Time-series queries, enriched search dimensions, and Console ECharts integration](./ADR-061_TIME_SERIES_QUERIES_SEARCH_AND_ECHARTS.md)
+- [ADR-062: Proactive alerting, issue regressions, and outbound notifications](./ADR-062_PROACTIVE_ALERTING_AND_NOTIFICATIONS.md)
+- [ADR-063: Official read-only MCP server and CLI observability bridge](./ADR-063_READ_ONLY_MCP_AND_CLI_BRIDGE.md)
+
 ## Change rule
 
 Changes to accepted decisions require a new dated ADR that names the superseded decision, alternatives considered, compatibility impact, migration plan, and rollback strategy.
