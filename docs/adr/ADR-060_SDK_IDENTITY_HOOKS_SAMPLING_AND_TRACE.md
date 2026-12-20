@@ -1,7 +1,8 @@
 # ADR-060: Browser SDK identity, beforeSend, sampling, and W3C traceparent
 
-Status: proposed  
-Date: 2026-12-20
+Status: accepted  
+Date: 2026-12-20  
+Accepted: 2026-12-20 (Owner approval of PR #24 and Epic #14; D1–D6 approved as Option A)
 
 ## Context
 
@@ -9,7 +10,7 @@ Date: 2026-12-20
 
 `common.schema.json` already defines `context.user` with required `anonymousId`, optional `id` and bounded `traits`, and reserves `context.trace`. ADR-012 requires anonymous and identified users without repeated unbounded traits; ADR-014 requires privacy before sampling and transport; ADR-019 reserves tracing without OpenTelemetry coupling; ADR-039 keeps Resource Timing opt-in until production sampling exists.
 
-The SDK needs these production controls without weakening best-effort capture, tab-scoped lifecycle semantics, or the existing urgent-delivery policy. This proposal implements those accepted boundaries rather than replacing them.
+The SDK needs these production controls without weakening best-effort capture, tab-scoped lifecycle semantics, or the existing urgent-delivery policy. This decision implements those established boundaries rather than replacing them.
 
 ## Decision
 

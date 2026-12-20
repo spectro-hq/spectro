@@ -1,7 +1,8 @@
 # ADR-059: Release artifacts, source maps, and server-side symbolication
 
-Status: proposed  
-Date: 2026-12-20
+Status: accepted  
+Date: 2026-12-20  
+Accepted: 2026-12-20 (Owner approval of PR #24 and Epic #14; D1–D6 approved as Option A)
 
 ## Context
 
@@ -9,7 +10,7 @@ ADR-013 and ADR-037 assign final error normalization and fingerprinting to serve
 
 `SPECTRO_SYSTEM_DESIGN_V1.md` assigns releases and source maps to the PostgreSQL control plane. No upload, artifact metadata, symbolication, or original-frame representation currently exists. The solution must make production stacks useful without weakening payload bounds, introducing public source-map fetches, blocking processing indefinitely, or silently changing historical issue groups.
 
-This proposal extends ADR-013, ADR-017, ADR-035, and ADR-037 and consumes the `releases:write` credential proposed by ADR-058.
+This decision extends ADR-013, ADR-017, ADR-035, and ADR-037 and consumes the `releases:write` credential defined by ADR-058.
 
 ## Decision
 

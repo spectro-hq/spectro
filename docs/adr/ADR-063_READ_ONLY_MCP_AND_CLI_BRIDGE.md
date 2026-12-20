@@ -1,7 +1,8 @@
 # ADR-063: Official read-only MCP server and CLI observability bridge
 
-Status: proposed — additionally gated on Owner Decision D2 in #14  
-Date: 2026-12-20
+Status: accepted  
+Date: 2026-12-20  
+Accepted: 2026-12-20 (Owner approval of PR #24 and Epic #14; D1–D6 approved as Option A)
 
 ## Context
 
@@ -9,7 +10,7 @@ ADR-024 and `AGENTS.md` Invariant 21 defer replay, funnels, retention, experimen
 
 Spectro's JSON Schema protocol, privacy defaults, bounded event sizes, and shared session/page/release context produce structured evidence that coding agents such as Claude Code, Codex, and Cursor can correlate with local source files. This is a different capability from server-side LLM summaries: deterministic retrieval does not generate a root-cause claim, call a model, or add embeddings.
 
-Owner Decision D2 must explicitly approve this milestone. Even with D2 approval, implementation waits for Phase 1 and ADR-058 machine tokens. This proposal clarifies ADR-024's boundary; it does not authorize speculative server-side AI features or supersede any other accepted decision.
+Owner Decision D2 approved this milestone as Option A on 2026-12-20. Implementation still waits for Phase 1 and ADR-058 machine tokens. This decision clarifies ADR-024's boundary; it does not authorize speculative server-side AI features or supersede any other accepted decision.
 
 ## Decision
 
@@ -17,7 +18,7 @@ Owner Decision D2 must explicitly approve this milestone. Even with D2 approval,
 
 Continue deferring server-side LLM "AI insights", automated root-cause summaries, hallucination-prone explanations, embeddings/vector retrieval, and third-party model API dependencies under ADR-024.
 
-Authorize, only after D2 and Phase 1, an external deterministic developer-tool layer:
+Authorize, only after Phase 1 and ADR-058, an external deterministic developer-tool layer:
 
 - A `@spectro/mcp` server that speaks MCP over local stdio by default and can act as an HTTP client bridge to Spectro's public Product API.
 - CLI query subcommands that use the same typed read client, authentication, output bounds, and error contracts.
@@ -63,7 +64,7 @@ Rejected for V1. Issue mutation, token administration, release upload, and remed
 
 ### Add server-side AI summaries or embeddings
 
-Rejected under ADR-024 and Invariant 21. The proposed value comes from deterministic, privacy-filtered structured evidence, not a new inference pipeline or external model dependency.
+Rejected under ADR-024 and Invariant 21. The value comes from deterministic, privacy-filtered structured evidence, not a new inference pipeline or external model dependency.
 
 ### Return complete sessions without output caps
 
@@ -71,11 +72,11 @@ Rejected because session length and model context are finite, and raw dumps incr
 
 ### Wait until V2 for all coding-agent integrations
 
-Considered and left to D2. It reduces package and support surface but delays a natural use of the existing structured protocol. It remains the owner-selectable alternative; this ADR is not self-authorizing.
+Rejected by Owner Decision D2 on 2026-12-20. It would reduce package and support surface but delay a natural use of the existing structured protocol. ADR-063 remains gated on Phase 1 and ADR-058.
 
 ## Compatibility and consequences
 
-- ADR-024 continues to defer server-side AI features. This proposal adds no model dependency, new telemetry event type, or speculative analytics capability.
+- ADR-024 continues to defer server-side AI features. This decision adds no model dependency, new telemetry event type, or speculative analytics capability.
 - ADR-058 becomes a prerequisite and the only credential path. ADR-059 and ADR-061 improve stack evidence and bounded retrieval, but the MCP layer cannot bypass their API limits.
 - The Event Protocol, SDK, ingestion, processor, and storage schemas remain unchanged. The Product API may need additive read DTOs or routes, which retain normal authorization and execution guards.
 - `@spectro/mcp` is not one of the four MIT packages named by ADR-055. Its package license and publication terms require an explicit decision; this ADR does not imply MIT licensing.
@@ -84,7 +85,7 @@ Considered and left to D2. It reduces package and support surface but delays a n
 
 ## Migration and rollback
 
-1. Complete D2 review, Phase 1 evidence surfaces, ADR-058, and the package license decision. Publish tool/API schemas and threat-boundary documentation before implementation.
+1. Complete Phase 1 evidence surfaces, ADR-058, and the package license decision, then publish tool/API schemas and threat-boundary documentation before implementation.
 2. Implement the shared read-only client and CLI, then the stdio MCP adapter. Add token-scope/revocation/isolation tests, output-schema fixtures, byte/token/truncation tests, redaction tests, and stable error/exit contracts.
 3. Verify an end-to-end investigation against known local fixtures: list an issue, retrieve symbolicated evidence, inspect its session, correlate release/performance/network groups, and follow an authorized `/app/...` link. No third-party model call is needed for this acceptance test.
 4. Add optional loopback HTTP transport only behind separate interoperability and origin/authentication tests. Version additive tool changes and require a new review for any mutation or AI capability.

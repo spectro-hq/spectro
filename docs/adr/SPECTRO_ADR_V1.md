@@ -61,6 +61,12 @@ Status: accepted unless marked open.
 | ADR-055 | License the four public SDK/protocol packages under MIT and verify independent-consumer alpha artifacts before npm publication.                        |
 | ADR-056 | Serve a static public landing page at `/landing/` alongside the existing Vite console entry, preserving console routes and authentication.             |
 | ADR-057 | Make the landing page the public root and move the console under `/app/`, re-scoping hosted-auth return paths and Caddy routing.                       |
+| ADR-058 | Add scoped, revocable machine API tokens and activate the Console API Guide.                                                                           |
+| ADR-059 | Add immutable release artifacts, source-map upload, and bounded server-side symbolication.                                                             |
+| ADR-060 | Add browser identity controls, post-privacy `beforeSend`, sampling, and opt-in W3C trace propagation.                                                  |
+| ADR-061 | Add bounded time-series queries, enriched event filters, and modular Console ECharts trends.                                                           |
+| ADR-062 | Add issue regressions, deterministic alert rules, and secure outbound notifications.                                                                   |
+| ADR-063 | Add an official deterministic, read-only MCP server and CLI over the public Product API.                                                               |
 
 Detailed records:
 
@@ -88,22 +94,6 @@ Detailed records:
 - [ADR-055: SDK license and alpha releases](./ADR-055_SDK_LICENSE_AND_ALPHA_RELEASE.md)
 - [ADR-056: Static public landing entry](./ADR-056_PUBLIC_LANDING_ENTRY.md)
 - [ADR-057: Landing page at root, console under /app/](./ADR-057_LANDING_AT_ROOT_CONSOLE_UNDER_APP.md)
-
-## Proposed decisions (pending owner review)
-
-The following drafts are not accepted architecture decisions and do not authorize implementation. ADR-063 also requires Owner Decision D2 in [roadmap epic #14](https://github.com/spectro-hq/spectro/issues/14).
-
-| ID      | Decision                                                                                              | Status                 |
-| ------- | ----------------------------------------------------------------------------------------------------- | ---------------------- |
-| ADR-058 | Add scoped, revocable machine API tokens and activate the Console API Guide.                          | Proposed               |
-| ADR-059 | Add immutable release artifacts, source-map upload, and bounded server-side symbolication.            | Proposed               |
-| ADR-060 | Add browser identity controls, post-privacy `beforeSend`, sampling, and opt-in W3C trace propagation. | Proposed               |
-| ADR-061 | Add bounded time-series queries, enriched event filters, and modular Console ECharts trends.          | Proposed               |
-| ADR-062 | Add issue regressions, deterministic alert rules, and secure outbound notifications.                  | Proposed               |
-| ADR-063 | Add an official deterministic, read-only MCP server and CLI over the public Product API.              | Proposed (gated on D2) |
-
-Proposed detailed records:
-
 - [ADR-058: Scoped machine API tokens and Console API Guide](./ADR-058_SCOPED_MACHINE_API_TOKENS.md)
 - [ADR-059: Release artifacts, source maps, and server-side symbolication](./ADR-059_SOURCE_MAPS_AND_SERVER_SYMBOLICATION.md)
 - [ADR-060: Browser SDK identity, beforeSend, sampling, and W3C traceparent](./ADR-060_SDK_IDENTITY_HOOKS_SAMPLING_AND_TRACE.md)

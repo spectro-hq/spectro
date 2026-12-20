@@ -1,7 +1,8 @@
 # ADR-058: Scoped machine API tokens and Console API Guide
 
-Status: proposed  
-Date: 2026-12-20
+Status: accepted  
+Date: 2026-12-20  
+Accepted: 2026-12-20 (Owner approval of PR #24 and Epic #14; D1–D6 approved as Option A)
 
 ## Context
 
@@ -9,7 +10,7 @@ ADR-050 deliberately limits Console authentication to managed OIDC, server-side 
 
 Two planned consumers now require that boundary: CI source-map uploads in #16 and read-only CLI/MCP investigation in #20. Neither can safely reuse a public browser write key or an interactive human session. The Console `API Guide` is also an `aria-disabled` placeholder in `apps/web/src/console-shell.tsx`, so operators have no supported in-product credential and API guidance surface.
 
-This proposal extends ADR-050; it does not change browser admission, human sessions, organization roles, or the Event Protocol.
+This decision extends ADR-050; it does not change browser admission, human sessions, organization roles, or the Event Protocol.
 
 ## Decision
 

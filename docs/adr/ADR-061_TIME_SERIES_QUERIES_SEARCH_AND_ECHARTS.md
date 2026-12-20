@@ -1,7 +1,8 @@
 # ADR-061: Time-series queries, enriched search dimensions, and Console ECharts integration
 
-Status: proposed  
-Date: 2026-12-20
+Status: accepted  
+Date: 2026-12-20  
+Accepted: 2026-12-20 (Owner approval of PR #24 and Epic #14; D1–D6 approved as Option A)
 
 ## Context
 
@@ -9,7 +10,7 @@ Date: 2026-12-20
 
 ADR-035 stores common typed dimensions and preserved JSON in one `spectro.events_v1` table. `services/processor/src/clickhouse.ts` already writes `user_id`, `anonymous_id`, `page_path`, `trace_id`, and `tags`, but the Product API does not expose filters for them. Browser, OS, and device remain in preserved context JSON, so repeated filtering would parse JSON at query time. ADR-041 requires bounded, authorized, parameterized `FINAL` queries; ADR-051 reinforces bounded observation and explicit failure behavior.
 
-This proposal extends those query and storage decisions without introducing arbitrary analytics, longer unbounded windows, or a second event-plane model.
+This decision extends those query and storage decisions without introducing arbitrary analytics, longer unbounded windows, or a second event-plane model.
 
 ## Decision
 
@@ -70,7 +71,7 @@ Rejected because it increases the initial Console bundle and couples unrelated r
 
 ### Build a general full-text or SQL search API
 
-Rejected because arbitrary search undermines authorization, cost bounds, and the typed event contract. The proposed `query` is deliberately narrow and restricted to two evidence domains.
+Rejected because arbitrary search undermines authorization, cost bounds, and the typed event contract. The `query` filter is deliberately narrow and restricted to two evidence domains.
 
 ## Compatibility and consequences
 

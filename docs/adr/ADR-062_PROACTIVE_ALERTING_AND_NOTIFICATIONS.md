@@ -1,7 +1,8 @@
 # ADR-062: Proactive alerting, issue regressions, and outbound notifications
 
-Status: proposed  
-Date: 2026-12-20
+Status: accepted  
+Date: 2026-12-20  
+Accepted: 2026-12-20 (Owner approval of PR #24 and Epic #14; D1–D6 approved as Option A)
 
 ## Context
 
@@ -9,7 +10,7 @@ Spectro currently requires operators to poll the Console. ADR-043 stores `open`,
 
 A production monitoring workflow needs high-signal notification when new issues appear, resolved issues recur, or a bounded health threshold is breached. The implementation must respect at-least-once processing, keep ingestion independent and non-blocking, avoid alert storms, and treat outbound URLs and channel secrets as security boundaries.
 
-This proposal extends ADR-043, ADR-044, and ADR-053. It does not move workflow state into ClickHouse or make outbound delivery part of event admission.
+This decision extends ADR-043, ADR-044, and ADR-053. It does not move workflow state into ClickHouse or make outbound delivery part of event admission.
 
 ## Decision
 
