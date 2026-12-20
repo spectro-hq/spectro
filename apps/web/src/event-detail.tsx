@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router';
+import { useState, type ReactNode } from 'react';
 import type { EventListItem, ExplorerSearch } from './event-query.js';
 
 import { formatSessionMetric } from './session-timeline.js';
@@ -62,6 +63,152 @@ export function eventSummary(item: EventListItem): string {
     return [request.method, request.url].filter((part) => typeof part === 'string').join(' ');
   }
   return eventTypeLabels[item.event.type];
+}
+
+interface RawStackFrame {
+  readonly filename?: string;
+  readonly function?: string;
+  readonly line?: number;
+  readonly column?: number;
+  readonly inApp?: boolean;
+}
+
+function readRawStack(payload: Record<string, unknown>): readonly RawStackFrame[] {
+  if (!Array.isArray(payload.stack)) return [];
+  const frames: RawStackFrame[] = [];
+  for (const item of payload.stack) {
+    if (!isUnknownRecord(item)) continue;
+    frames.push({
+      ...(typeof item.filename === 'string' ? { filename: item.filename } : {}),
+      ...(typeof item.function === 'string' ? { function: item.function } : {}),
+      ...(typeof item.line === 'number' ? { line: item.line } : {}),
+      ...(typeof item.column === 'number' ? { column: item.column } : {}),
+      ...(typeof item.inApp === 'boolean' ? { inApp: item.inApp } : {}),
+    });
+  }
+  return frames;
+}
+
+function symbolicationStatusLabel(
+  status: NonNullable<EventListItem['processing']['symbolication']>['status'],
+): string | undefined {
+  switch (status) {
+    case 'symbolicated':
+      return 'Symbolicated';
+    case 'partial':
+      return 'Partial source map';
+    case 'missing_artifact':
+      return 'Missing source map';
+    case 'not_applicable':
+      return undefined;
+  }
+}
+
+function formatLocation(
+  filename: string | undefined,
+  line: number | undefined,
+  column: number | undefined,
+): string {
+  const base = filename ?? '<unknown>';
+  if (line === undefined) return base;
+  return column === undefined ? `${base}:${line}` : `${base}:${line}:${column}`;
+}
+
+export function ErrorStackTrace({ event }: { readonly event: EventListItem }): ReactNode {
+  const rawFrames = readRawStack(event.event.payload);
+  const symbolication = event.processing.symbolication;
+  const originalFrames = symbolication?.frames;
+  const hasOriginalFrames = Array.isArray(originalFrames) && originalFrames.length > 0;
+  const [viewMode, setViewMode] = useState<'original' | 'minified'>(
+    hasOriginalFrames ? 'original' : 'minified',
+  );
+  const activeMode = hasOriginalFrames ? viewMode : 'minified';
+  const badgeLabel =
+    symbolication === undefined ? undefined : symbolicationStatusLabel(symbolication.status);
+
+  if (rawFrames.length === 0 && !hasOriginalFrames && badgeLabel === undefined) {
+    return null;
+  }
+
+  return (
+    <section className="stack-trace-section" aria-label="Error stack trace">
+      <header className="stack-trace-header">
+        <div className="stack-trace-heading">
+          <h3>Stack trace</h3>
+          {badgeLabel !== undefined && symbolication !== undefined ? (
+            <span className={`symbolication-badge status-${symbolication.status}`}>
+              {badgeLabel}
+            </span>
+          ) : null}
+        </div>
+        {hasOriginalFrames ? (
+          <fieldset className="stack-mode-toggle" aria-label="Stack trace mode">
+            <button
+              aria-pressed={activeMode === 'original'}
+              className={activeMode === 'original' ? 'active' : undefined}
+              onClick={() => setViewMode('original')}
+              type="button"
+            >
+              Original
+            </button>
+            <button
+              aria-pressed={activeMode === 'minified'}
+              className={activeMode === 'minified' ? 'active' : undefined}
+              onClick={() => setViewMode('minified')}
+              type="button"
+            >
+              Minified
+            </button>
+          </fieldset>
+        ) : null}
+      </header>
+      <ol className="stack-frame-list">
+        {activeMode === 'original' && originalFrames !== undefined
+          ? originalFrames.map((frame, index) => {
+              const rawFallback = rawFrames[index];
+              const key = `${index}-${frame.originalFilename ?? rawFallback?.filename ?? 'frame'}-${frame.originalLineno ?? rawFallback?.line ?? 0}`;
+              if (frame.mapped) {
+                return (
+                  <li className="stack-frame-item mapped" key={key}>
+                    <span className="stack-frame-fn">
+                      {frame.originalFunction ?? '<anonymous>'}
+                    </span>
+                    <code className="stack-frame-location">
+                      {formatLocation(
+                        frame.originalFilename,
+                        frame.originalLineno,
+                        frame.originalColno,
+                      )}
+                    </code>
+                  </li>
+                );
+              }
+              return (
+                <li className="stack-frame-item unmapped" key={key}>
+                  <span className="stack-frame-fn">
+                    {rawFallback?.function ?? '<anonymous>'}
+                    <span className="stack-frame-unmapped-tag">Unmapped</span>
+                  </span>
+                  <code className="stack-frame-location">
+                    {formatLocation(rawFallback?.filename, rawFallback?.line, rawFallback?.column)}
+                  </code>
+                </li>
+              );
+            })
+          : rawFrames.map((frame, index) => {
+              const key = `raw-${index}-${frame.filename ?? 'frame'}-${frame.line ?? 0}`;
+              return (
+                <li className="stack-frame-item minified" key={key}>
+                  <span className="stack-frame-fn">{frame.function ?? '<anonymous>'}</span>
+                  <code className="stack-frame-location">
+                    {formatLocation(frame.filename, frame.line, frame.column)}
+                  </code>
+                </li>
+              );
+            })}
+      </ol>
+    </section>
+  );
 }
 
 export function EventDetail({
@@ -204,9 +351,18 @@ export function EventDetail({
               </div>
               <div>
                 <dt>Fingerprint</dt>
-                <dd>{event.processing.errorFingerprint ?? 'Not applicable'}</dd>
+                <dd>
+                  {event.processing.errorFingerprint
+                    ? `${event.processing.errorFingerprint}${
+                        event.processing.fingerprintVersion === undefined
+                          ? ''
+                          : ` (v${event.processing.fingerprintVersion})`
+                      }`
+                    : 'Not applicable'}
+                </dd>
               </div>
             </dl>
+            {event.event.type === 'error' ? <ErrorStackTrace event={event} /> : null}
             <PayloadViewer value={event.event.payload} />
           </>
         ) : null}
@@ -242,6 +398,12 @@ export function EventDetail({
               <dt>Envelope sent</dt>
               <dd>{formatDateTime(event.processing.envelopeSentAt)}</dd>
             </div>
+            {event.processing.admittedAt !== undefined ? (
+              <div>
+                <dt>Admitted</dt>
+                <dd>{formatDateTime(event.processing.admittedAt)}</dd>
+              </div>
+            ) : null}
             <div>
               <dt>Processed</dt>
               <dd>{formatDateTime(event.processing.processedAt)}</dd>

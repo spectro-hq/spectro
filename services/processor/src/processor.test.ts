@@ -94,18 +94,23 @@ describe('EventProcessor', () => {
     const processor = new EventProcessor(writer, () => 1_789_368_130_000);
 
     await expect(
-      processor.process(envelopeOf(customEvent, errorEvent('Checkout failed'))),
+      processor.process(envelopeOf(customEvent, errorEvent('Checkout failed')), {
+        admittedAt: 1_789_368_125_000,
+      }),
     ).resolves.toEqual({ processed: 2 });
     expect(written).toHaveLength(1);
     expect(written[0]?.[0]).toEqual({
       event: customEvent,
       processing: {
-        version: 1,
+        version: 2,
         envelopeSentAt: 1_789_368_123_456,
+        admittedAt: 1_789_368_125_000,
         processedAt: 1_789_368_130_000,
       },
     });
     expect(written[0]?.[1]?.processing.errorFingerprint).toMatch(/^[0-9a-f]{32}$/u);
+    expect(written[0]?.[1]?.processing.fingerprintVersion).toBe(1);
+    expect(written[0]?.[1]?.processing.symbolication).toEqual({ status: 'missing_artifact' });
   });
 
   it('does not report success when the durable writer rejects the batch', async () => {

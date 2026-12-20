@@ -69,21 +69,25 @@ query() {
 }
 [[ $(query "SELECT arrayStringConcat(arraySort(groupArray(name)), ',') FROM system.tables WHERE database='spectro' FORMAT TSVRaw") == events_v1 ]] || exit 1
 query 'SHOW CREATE TABLE spectro.events_v1 FORMAT TSVRaw' > "$destination/clickhouse-schema.sql"
-query 'SELECT event_id,event_version,event_type,event_name,timestamp_ms,envelope_sent_at_ms,processed_at_ms,processing_version,project_id,environment,sdk_name,sdk_version,session_id,user_id,anonymous_id,page_id,page_url,page_path,release_version,trace_id,tags,error_fingerprint,context_json,payload_json FROM spectro.events_v1 FORMAT Native' > "$destination/events.native"
+query 'SELECT event_id,event_version,event_type,event_name,timestamp_ms,envelope_sent_at_ms,admitted_at_ms,processed_at_ms,processing_version,project_id,environment,sdk_name,sdk_version,session_id,user_id,anonymous_id,page_id,page_url,page_path,release_version,trace_id,tags,error_fingerprint,fingerprint_version,symbolication_status,selected_artifact_id,symbolicated_frames_json,context_json,payload_json FROM spectro.events_v1 FORMAT Native' > "$destination/events.native"
 query 'SELECT count() FROM spectro.events_v1 FINAL FORMAT TSVRaw' > "$destination/clickhouse-final-count.txt"
 nats_id=$(dc ps -a -q nats)
 [[ $(docker inspect --format '{{.State.Running}}' "$nats_id") == false ]] || exit 1
-# Cold broker data only: never archive a changing live JetStream directory.
+api_id=$(dc ps -a -q api)
+[[ $(docker inspect --format '{{.State.Running}}' "$api_id") == false ]] || exit 1
+# Cold broker and artifact data only: never archive changing live directories.
 timeout 30 docker run --rm --network none --volumes-from "$nats_id:ro" \
   --entrypoint tar nats:2.14.6-alpine -C /data -cf - . > "$destination/nats-cold-data.tar"
+timeout 60 docker run --rm --network none --volumes-from "$api_id:ro" \
+  --entrypoint tar nats:2.14.6-alpine -C /var/lib/spectro/artifacts -cf - . > "$destination/artifacts-cold-data.tar"
 tar -cf "$destination/deployment-config.tar" infra/staging infra/docker/clickhouse/init
 dc images --format json > "$destination/images.json"
 printf '%s\n' \
   'Quiesced staging component checkpoint; off-host encryption/transfer and restore verification pending.' \
   'Includes credentials in globals/config archives: protect the directory and encrypted recipient identity.' \
-  'Broker archive was taken stopped, after an empty-queue assertion; cold restore is NOT yet verified.' \
+  'Broker and artifact archives were taken stopped, after an empty-queue assertion; cold restore is NOT yet verified.' \
   'No complete disaster-recovery guarantee; certificates and external Auth0 configuration excluded.' \
   > "$destination/MANIFEST.txt"
-(cd "$destination"; sha256sum postgres.dump postgres-globals.sql clickhouse-schema.sql events.native clickhouse-final-count.txt nats-cold-data.tar deployment-config.tar images.json pipeline.json quiesced-at.txt MANIFEST.txt > SHA256SUMS; sha256sum -c SHA256SUMS >/dev/null)
+(cd "$destination"; sha256sum postgres.dump postgres-globals.sql clickhouse-schema.sql events.native clickhouse-final-count.txt nats-cold-data.tar artifacts-cold-data.tar deployment-config.tar images.json pipeline.json quiesced-at.txt MANIFEST.txt > SHA256SUMS; sha256sum -c SHA256SUMS >/dev/null)
 printf '%s\n' 'COMPLETE server export; off-host encryption and restore PENDING' > "$destination/STATUS"
 printf '%s\n' "$destination"

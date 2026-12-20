@@ -7,6 +7,7 @@ RUN pnpm --filter @spectro/api... --filter @spectro/ingest... --filter @spectro/
 
 FROM build AS runtime
 ENV NODE_ENV=production
+RUN mkdir -p /var/lib/spectro/artifacts && chown node:node /var/lib/spectro/artifacts
 USER node
 CMD ["node", "apps/api/dist/server.js"]
 

@@ -145,4 +145,63 @@ describe('ClickHouseEventQueryStore', () => {
       StoredEventValidationError,
     );
   });
+
+  it('parses additive symbolication metadata and rejects injected sourcesContent', async () => {
+    const validFrames = [
+      {
+        originalFilename: 'src/checkout.ts',
+        originalFunction: 'submitOrder',
+        originalLineno: 42,
+        originalColno: 5,
+        inApp: true,
+        mapped: true,
+      },
+    ];
+    const validClient: ClickHouseQueryClient = {
+      query: async () => ({
+        json: async () => [
+          {
+            ...row({ id: '01994f36-017a-78db-82af-8d463d754f1e', timestamp: 1_789_368_070_000 }),
+            processing_version: 2,
+            admitted_at_ms: '1789368070500',
+            error_fingerprint: 'a'.repeat(32),
+            fingerprint_version: 2,
+            symbolication_status: 'symbolicated',
+            selected_artifact_id: 'art_123',
+            symbolicated_frames_json: JSON.stringify(validFrames),
+          },
+        ],
+      }),
+    };
+
+    const page = await new ClickHouseEventQueryStore(validClient).list(query());
+    expect(page.data[0]?.processing).toMatchObject({
+      version: 2,
+      admittedAt: 1_789_368_070_500,
+      fingerprintVersion: 2,
+      errorFingerprint: 'a'.repeat(32),
+      symbolication: {
+        status: 'symbolicated',
+        artifactId: 'art_123',
+        frames: validFrames,
+      },
+    });
+
+    const leakingClient: ClickHouseQueryClient = {
+      query: async () => ({
+        json: async () => [
+          {
+            ...row({ id: '01994f36-017a-78db-82af-8d463d754f1e', timestamp: 1_789_368_070_000 }),
+            symbolication_status: 'symbolicated',
+            symbolicated_frames_json: JSON.stringify([
+              { ...validFrames[0], sourcesContent: 'secret' },
+            ]),
+          },
+        ],
+      }),
+    };
+    await expect(new ClickHouseEventQueryStore(leakingClient).list(query())).rejects.toBeInstanceOf(
+      StoredEventValidationError,
+    );
+  });
 });

@@ -1,5 +1,7 @@
+import { createArtifactBlobStoreFromEnv } from '@spectro/artifacts';
 import { createClient } from '@clickhouse/client';
 import { connect } from '@nats-io/transport-node';
+import postgres from 'postgres';
 
 import {
   JetStreamAdmissionSource,
@@ -9,6 +11,7 @@ import {
 
 import { ClickHouseProcessedEventWriter } from './clickhouse.js';
 import { EventProcessor } from './processor.js';
+import { PostgresSymbolicationStore, SymbolicationService } from './symbolication.js';
 import { ProcessorWorker } from './worker.js';
 
 const abortController = new AbortController();
@@ -23,6 +26,16 @@ const clickhouse = createClient({
   password: process.env.SPECTRO_CLICKHOUSE_PASSWORD ?? 'spectro_local',
   database: process.env.SPECTRO_CLICKHOUSE_DATABASE ?? 'spectro',
 });
+const postgresUrl = process.env.SPECTRO_POSTGRES_URL;
+const blobStore = createArtifactBlobStoreFromEnv(process.env);
+const controlPlaneSql = postgresUrl && blobStore ? postgres(postgresUrl, { max: 5 }) : undefined;
+const symbolication =
+  controlPlaneSql && blobStore
+    ? new SymbolicationService({
+        store: new PostgresSymbolicationStore(controlPlaneSql),
+        blobStore,
+      })
+    : undefined;
 
 try {
   const connection = await connect({
@@ -35,7 +48,11 @@ try {
   });
   await ensureJetStreamPipeline(connection);
   const source = await JetStreamAdmissionSource.create(connection);
-  const processor = new EventProcessor(new ClickHouseProcessedEventWriter(clickhouse));
+  const processor = new EventProcessor(
+    new ClickHouseProcessedEventWriter(clickhouse),
+    Date.now,
+    symbolication,
+  );
   const worker = new ProcessorWorker(source, processor, 1_000, (notice) => {
     process.stderr.write(
       `${JSON.stringify({ service: 'spectro-processor', code: 'processing_retry_scheduled', ...notice })}\n`,
@@ -71,5 +88,5 @@ try {
   );
   process.exitCode = 1;
 } finally {
-  await clickhouse.close();
+  await Promise.all([clickhouse.close(), controlPlaneSql?.end()]);
 }

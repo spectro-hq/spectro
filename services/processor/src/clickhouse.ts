@@ -9,6 +9,7 @@ export interface ClickHouseEventRow {
   event_name: string;
   timestamp_ms: string;
   envelope_sent_at_ms: string;
+  admitted_at_ms: string;
   processed_at_ms: string;
   processing_version: number;
   project_id: string;
@@ -25,6 +26,10 @@ export interface ClickHouseEventRow {
   trace_id: string;
   tags: Record<string, string>;
   error_fingerprint: string;
+  fingerprint_version: number;
+  symbolication_status: string;
+  selected_artifact_id: string;
+  symbolicated_frames_json: string;
   context_json: string;
   payload_json: string;
 }
@@ -49,6 +54,7 @@ function eventErrorFingerprint(event: ProcessedEvent): string {
 export function toClickHouseEventRow(processed: ProcessedEvent): ClickHouseEventRow {
   const { event, processing } = processed;
   const context = event.context;
+  const isError = event.type === 'error';
 
   return {
     event_id: event.id,
@@ -57,6 +63,7 @@ export function toClickHouseEventRow(processed: ProcessedEvent): ClickHouseEvent
     event_name: event.name,
     timestamp_ms: String(event.timestamp),
     envelope_sent_at_ms: String(processing.envelopeSentAt),
+    admitted_at_ms: String(processing.admittedAt ?? 0),
     processed_at_ms: String(processing.processedAt),
     processing_version: processing.version,
     project_id: context.project.id,
@@ -73,6 +80,13 @@ export function toClickHouseEventRow(processed: ProcessedEvent): ClickHouseEvent
     trace_id: optional(context.trace?.traceId),
     tags: context.tags ?? {},
     error_fingerprint: eventErrorFingerprint(processed),
+    fingerprint_version: isError ? (processing.fingerprintVersion ?? 1) : 1,
+    symbolication_status: isError ? optional(processing.symbolication?.status) : '',
+    selected_artifact_id: isError ? optional(processing.symbolication?.artifactId) : '',
+    symbolicated_frames_json:
+      isError && processing.symbolication?.frames !== undefined
+        ? JSON.stringify(processing.symbolication.frames)
+        : '',
     context_json: JSON.stringify(context),
     payload_json: JSON.stringify(event.payload),
   };

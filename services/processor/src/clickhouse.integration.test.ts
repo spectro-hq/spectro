@@ -37,8 +37,9 @@ describeWithClickHouse('ClickHouseProcessedEventWriter integration', () => {
     const processed: ProcessedEvent = {
       event,
       processing: {
-        version: 1,
+        version: 2,
         envelopeSentAt: 1_789_368_124_000,
+        admittedAt: 1_789_368_124_500,
         processedAt: 1_789_368_130_000,
       },
     };

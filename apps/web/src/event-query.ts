@@ -46,6 +46,21 @@ const contextSchema = z
   })
   .passthrough();
 
+const symbolicatedFrameSchema = z.object({
+  originalFilename: z.string().optional(),
+  originalFunction: z.string().optional(),
+  originalLineno: z.number().int().nonnegative().optional(),
+  originalColno: z.number().int().nonnegative().optional(),
+  inApp: z.boolean().optional(),
+  mapped: z.boolean(),
+});
+
+const eventSymbolicationSchema = z.object({
+  status: z.enum(['symbolicated', 'partial', 'missing_artifact', 'not_applicable']),
+  artifactId: z.string().optional(),
+  frames: z.array(symbolicatedFrameSchema).optional(),
+});
+
 const eventListItemSchema = z.object({
   event: z.object({
     id: z.string(),
@@ -59,8 +74,11 @@ const eventListItemSchema = z.object({
   processing: z.object({
     version: z.number(),
     envelopeSentAt: z.number(),
+    admittedAt: z.number().optional(),
     processedAt: z.number(),
     errorFingerprint: z.string().optional(),
+    fingerprintVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+    symbolication: eventSymbolicationSchema.optional(),
   }),
 });
 
