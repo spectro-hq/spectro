@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
 import {
+  enrichedDimensionFilterPartials,
+  enrichedDimensionFilterShape,
+  validateTagFilterPair,
+  type EnrichedDimensionFilters,
+} from './query-filters.js';
+import {
   decodeBase64UrlCursor,
   encodeBase64UrlCursor,
   integerInputSchema,
@@ -24,14 +30,22 @@ export const performanceListQuerySchema = z
     from: integerInputSchema,
     to: integerInputSchema,
     metric: performanceMetricSchema,
-    pagePath: z.string().min(1).max(2_048),
     release: z.string().min(1).max(128),
+    ...enrichedDimensionFilterShape,
     limit: integerInputSchema.pipe(z.number().min(1).max(100)).default(50),
     cursor: z.string().min(1).max(4_096),
   })
-  .partial({ metric: true, pagePath: true, release: true, cursor: true })
+  .partial({
+    metric: true,
+    release: true,
+    ...enrichedDimensionFilterPartials,
+    cursor: true,
+  })
   .strict()
-  .superRefine(validateQueryTimeRange);
+  .superRefine((value, context) => {
+    validateQueryTimeRange(value, context);
+    validateTagFilterPair(value, context);
+  });
 
 const performanceCursorSchema = z
   .object({
@@ -49,13 +63,12 @@ export interface PerformanceCursor {
   readonly pagePath: string;
 }
 
-export interface PerformanceListQuery {
+export interface PerformanceListQuery extends EnrichedDimensionFilters {
   readonly projectId: string;
   readonly environment: string;
   readonly from: number;
   readonly to: number;
   readonly metric?: PerformanceMetric;
-  readonly pagePath?: string;
   readonly release?: string;
   readonly limit: number;
   readonly cursor?: PerformanceCursor;

@@ -9,6 +9,7 @@ import {
   type PerformanceQueryStore,
 } from './performance.js';
 import {
+  appendDimensionFilterClauses,
   baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
   nonNegativeFiniteNumberSchema,
@@ -80,14 +81,11 @@ export class ClickHousePerformanceQueryStore implements PerformanceQueryStore {
       conditions.push("JSONExtractString(payload_json, 'metric') = {metric:String}");
       parameters.metric = query.metric;
     }
-    if (query.pagePath !== undefined) {
-      conditions.push('page_path = {pagePath:String}');
-      parameters.pagePath = query.pagePath;
-    }
     if (query.release !== undefined) {
       conditions.push('release_version = {releaseVersion:String}');
       parameters.releaseVersion = query.release;
     }
+    appendDimensionFilterClauses(conditions, parameters, query);
     const cursorClause = query.cursor
       ? `HAVING last_seen_ms < {cursorLastSeen:UInt64}
           OR (last_seen_ms = {cursorLastSeen:UInt64} AND metric < {cursorMetric:String})

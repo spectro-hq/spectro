@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
 import {
+  enrichedDimensionFilterPartials,
+  enrichedDimensionFilterShape,
+  validateTagFilterPair,
+  type EnrichedDimensionFilters,
+} from './query-filters.js';
+import {
   decodeBase64UrlCursor,
   encodeBase64UrlCursor,
   integerInputSchema,
@@ -21,8 +27,8 @@ export const networkListQuerySchema = z
     initiator: networkInitiatorSchema,
     method: methodSchema,
     success: booleanInputSchema,
-    pagePath: z.string().min(1).max(2_048),
     release: z.string().min(1).max(128),
+    ...enrichedDimensionFilterShape,
     limit: integerInputSchema.pipe(z.number().min(1).max(100)).default(50),
     cursor: z.string().min(1).max(8_192),
   })
@@ -30,12 +36,15 @@ export const networkListQuerySchema = z
     initiator: true,
     method: true,
     success: true,
-    pagePath: true,
     release: true,
+    ...enrichedDimensionFilterPartials,
     cursor: true,
   })
   .strict()
-  .superRefine(validateQueryTimeRange);
+  .superRefine((value, context) => {
+    validateQueryTimeRange(value, context);
+    validateTagFilterPair(value, context);
+  });
 
 const networkCursorSchema = z
   .object({
@@ -57,7 +66,7 @@ export interface NetworkCursor {
   readonly pagePath: string;
 }
 
-export interface NetworkListQuery {
+export interface NetworkListQuery extends EnrichedDimensionFilters {
   readonly projectId: string;
   readonly environment: string;
   readonly from: number;
@@ -65,7 +74,6 @@ export interface NetworkListQuery {
   readonly initiator?: NetworkInitiator;
   readonly method?: string;
   readonly success?: boolean;
-  readonly pagePath?: string;
   readonly release?: string;
   readonly limit: number;
   readonly cursor?: NetworkCursor;

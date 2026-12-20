@@ -10,9 +10,14 @@ import {
   type EventQueryStore,
 } from './events.js';
 import {
+  appendDimensionFilterClauses,
+  appendSubstringSearchClause,
   baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
+  clickHouseExecutionSettingsClause,
   paginateClickHouseRows,
+  resolveClickHouseExecutionGuards,
+  type ClickHouseExecutionGuards,
   type ClickHouseJsonEachRowClient,
 } from './clickhouse-shared.js';
 
@@ -139,6 +144,13 @@ function filterClause(query: EventListQuery): {
     conditions.push('error_fingerprint = {errorFingerprint:String}');
     parameters.errorFingerprint = query.fingerprint;
   }
+  appendDimensionFilterClauses(conditions, parameters, query);
+  if (query.query !== undefined) {
+    if (query.type !== 'error' && query.type !== 'interaction') {
+      throw new Error('Substring search is only permitted for error or interaction events');
+    }
+    appendSubstringSearchClause(conditions, parameters, query.type, query.query);
+  }
   if (query.cursor !== undefined) {
     conditions.push(
       '(timestamp_ms < {cursorTimestamp:UInt64} OR (timestamp_ms = {cursorTimestamp:UInt64} AND event_id < {cursorEventId:UUID}))',
@@ -152,13 +164,19 @@ function filterClause(query: EventListQuery): {
 
 export class ClickHouseEventQueryStore implements EventQueryStore {
   readonly #client: ClickHouseQueryClient;
+  readonly #guards: ClickHouseExecutionGuards;
 
-  constructor(client: ClickHouseQueryClient) {
+  constructor(client: ClickHouseQueryClient, guards: Partial<ClickHouseExecutionGuards> = {}) {
     this.#client = client;
+    this.#guards = resolveClickHouseExecutionGuards(guards);
   }
 
   async list(query: EventListQuery): Promise<EventListPage> {
     const filter = filterClause(query);
+    const settingsClause =
+      query.query === undefined
+        ? ''
+        : `\n        ${clickHouseExecutionSettingsClause(this.#guards)}`;
     const result = await this.#client.query({
       query: `
         SELECT
@@ -178,7 +196,7 @@ export class ClickHouseEventQueryStore implements EventQueryStore {
         FROM ${CLICKHOUSE_EVENTS_TABLE} FINAL
         WHERE ${filter.sql}
         ORDER BY timestamp_ms DESC, event_id DESC
-        LIMIT {rowLimit:UInt16}
+        LIMIT {rowLimit:UInt16}${settingsClause}
       `,
       query_params: filter.parameters,
       format: 'JSONEachRow',
