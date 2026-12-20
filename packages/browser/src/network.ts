@@ -4,11 +4,15 @@ import type { CaptureInput, CaptureOptions } from '@spectro/types';
 import { sanitizePageUrl } from './lifecycle.js';
 import type { BrowserNetworkObservation, BrowserNetworkRuntime } from './network-runtime.js';
 import { sanitizeNetworkMethod, sanitizeNetworkUrl } from './network-url.js';
+import type { TracePropagationTargets } from './trace.js';
+
+export type { TracePropagationTargets } from './trace.js';
 
 export interface BrowserNetworkOptions {
   captureFetch?: boolean;
   captureXhr?: boolean;
   captureResourceTiming?: boolean;
+  tracePropagationTargets?: TracePropagationTargets;
 }
 
 export interface NetworkCaptureHost {
@@ -57,6 +61,7 @@ export class BrowserNetworkCapture {
 
   start(): void {
     if (this.#cleanup !== undefined || this.#runtime === undefined) return;
+    const traceTargets = this.#options.tracePropagationTargets;
     this.#cleanup = this.#runtime.subscribe(
       (observation) => this.#runSafely(() => this.#capture(observation)),
       (error) => this.#report(error),
@@ -64,6 +69,12 @@ export class BrowserNetworkCapture {
         captureFetch: this.#options.captureFetch !== false,
         captureXhr: this.#options.captureXhr !== false,
         captureResourceTiming: this.#options.captureResourceTiming === true,
+        ...(traceTargets === undefined || traceTargets === false
+          ? {}
+          : {
+              tracePropagationTargets: traceTargets,
+              ingestionEndpoint: this.#ingestionEndpoint,
+            }),
       },
     );
   }
@@ -105,6 +116,7 @@ export class BrowserNetworkCapture {
           initiator: observation.initiator,
           success: observation.success,
         },
+        ...(observation.trace === undefined ? {} : { context: { trace: observation.trace } }),
       },
       navigationUrl,
       immediate ? { priority: 'immediate' } : undefined,

@@ -11,7 +11,7 @@ npm install @spectro/browser@0.1.0-alpha.0
 Initialize once in your browser application entry point (after the browser is available for SSR frameworks):
 
 ```ts
-import { init, track, captureException } from '@spectro/browser';
+import { init, identify, resetUser, track, captureException } from '@spectro/browser';
 
 init({
   projectId: 'YOUR_PROJECT_ID',
@@ -36,6 +36,66 @@ Automatic error, performance, Fetch/XHR and lifecycle capture are enabled by def
 ```
 
 The SDK excludes passwords, input values, authorization, cookies, request/response bodies, and element text by default. Sensitive property keys are filtered recursively, but custom properties still require review: avoid putting personal or sensitive content in arbitrary fields.
+
+## Identity and logout
+
+Every captured event receives a high-entropy `context.user.anonymousId`. By default only that anonymous ID is persisted in `sessionStorage`, scoped by project and environment. Set `identity: { storage: 'memory' }` to disable Web Storage persistence. Storage failures fall back to memory, and the SDK never writes identity cookies. User IDs and traits are not persisted.
+
+```ts
+const eventId = identify('user_123', { plan: 'pro', company: { size: 42 } });
+// Later, when the application logs the user out:
+resetUser();
+```
+
+`identify()` trims and validates the user ID (1–256 characters), recursively scrubs and bounds traits, and rejects a normalized trait snapshot larger than 4,096 serialized bytes. The first changed user ID/trait snapshot emits one `user_identified` custom event containing the full normalized traits. Repeating an identical snapshot does not emit a duplicate. The return value is that event's ID when a changed identification is accepted, and `undefined` for an unchanged snapshot, invalid input, an intentional hook/sampling drop, an uninitialized client, or a destroyed client.
+
+Routine events contain only `anonymousId` and `id`. To include a minimal trait subset on routine context, explicitly configure `identity: { userTraitAllowlist: ['plan'] }`. Minimize identity data even when keys are not sensitive: key-based filtering is not secret detection.
+
+`resetUser()` clears the user ID and traits, rotates `anonymousId`, and starts a fresh session and page lifecycle (`session_start` plus `page_view`) so pre-logout and post-logout activity is not merged. It does not emit a raw logout payload or log out a Console user. Both methods are available on the initialized client and as module-level functions.
+
+## Post-privacy `beforeSend`
+
+```ts
+init({
+  // ...project options
+  beforeSend(event, hint) {
+    if (event.type === 'custom' && event.name === 'noisy_event') return null;
+    if (event.type === 'custom') event.payload.properties.reviewed = true;
+    console.debug(hint.category, hint.priority);
+    return event;
+  },
+});
+```
+
+The hook runs after context construction, built-in privacy filtering, and initial schema/size validation, but before sampling and queueing. It receives a deep-cloned event and only `{ category, priority }` as capture metadata. Return the event to accept a bounded mutation or `null` to drop it intentionally. Returning `undefined`, another type, or throwing reports through `onError` and drops the event.
+
+Returned events are untrusted: event ID/type/name/version/timestamp, SDK identity, project ID, and environment cannot change; custom properties, performance attribution, user traits, and tags are scrubbed again; page, network, and error source URLs are stripped of credentials, queries, and unsafe fragments; and schema plus the 64 KiB event limit are enforced again. A failed check drops the candidate instead of sending an unreviewed mutation. Do not place secrets in allowed free-text fields.
+
+## Deterministic sampling
+
+`sampleRate` and `errorSampleRate` default to `1`. Category rates under `sampling` support `performance`, `network`, `resourceTiming`, `interactions`, and `custom`; each must be a finite number from 0 through 1. Invalid rates report through `onError` and make browser `init()` return `undefined`.
+
+Decisions are deterministic from the session ID (or anonymous/event ID fallback) and category, keeping a retained session's category timeline coherent across retries. Category rates fall back to `network` for Resource Timing when applicable, then to `sampleRate`. Lifecycle events remain coherent unless `sampleRate` is `0`. Unhandled errors use `errorSampleRate` instead of routine `sampleRate`. Urgent non-aborted transport failures, HTTP 408, and HTTP 5xx network events are always retained and bypass routine network/global buckets. Sampling runs after `beforeSend` and before memory queues, IndexedDB, or transport.
+
+Resource Timing remains opt-in. High-volume applications enabling `network: { captureResourceTiming: true }` should choose an explicit measured `sampling.resourceTiming` rate; enabling capture alone leaves its rate at `1`.
+
+## Opt-in W3C trace propagation
+
+```ts
+init({
+  // ...project options
+  network: {
+    // true means same-origin HTTP(S) only. This is the safest default when enabled.
+    tracePropagationTargets: true,
+    // Or narrowly allow trusted origins / URL prefixes / regular expressions:
+    // tracePropagationTargets: ['https://api.example.com', /\/v1\/orders$/],
+  },
+});
+```
+
+Propagation is disabled by default. For eligible Fetch and XHR operations Spectro generates a random W3C v00 `traceparent` and adds matching `context.trace.traceId` and `spanId` to the network event. Existing caller `traceparent` headers are never overwritten; valid v00 values are used for correlation. Spectro ingestion, non-HTTP(S) requests, and non-matching third-party requests are excluded, and credentials mode is unchanged. Cryptographic randomness or instrumentation failures degrade without crashing the host application.
+
+Adding `traceparent` can trigger a CORS preflight. The destination must accept the header; only allow trusted targets that need correlation. Spectro does not add OpenTelemetry dependencies or become a distributed-tracing backend.
 
 Routine events flush every five seconds, while high-priority failures use a short coalescing window. Page exit delivery is best-effort. A bounded IndexedDB outbox retries urgent events after reload/reconnect; set `persistence: false` to disable it. Delivery is at least once across ambiguous failures. `flush()` requests delivery, and `destroy()` removes instrumentation without implicitly flushing.
 

@@ -8,6 +8,7 @@ import {
   type Envelope,
   type EventContext,
   type JSONObject,
+  type SpectroEvent,
 } from '@spectro/protocol';
 import { MAX_KEEPALIVE_ENVELOPE_BYTES } from '@spectro/types';
 import type {
@@ -28,6 +29,8 @@ import { createEventContext } from './context.js';
 import { SpectroValidationError } from './errors.js';
 import { normalizeProperties } from './normalize.js';
 import { EventQueue } from './queue.js';
+import { samplingCategory, shouldSample, validateSamplingOptions } from './sampling.js';
+import { sanitizeReturnedEvent } from './sanitize-event.js';
 import type { Transport } from './transport.js';
 
 export interface SpectroClientRuntimeOptions {
@@ -66,6 +69,12 @@ export class SpectroClient implements SpectroClientPublic {
     transport: Transport,
     runtime: SpectroClientRuntimeOptions = {},
   ) {
+    try {
+      validateSamplingOptions(options);
+    } catch (error) {
+      reportOptionError(options, error);
+      throw error;
+    }
     this.#options = options;
     this.#transport = transport;
     this.#runtime = runtime;
@@ -87,7 +96,7 @@ export class SpectroClient implements SpectroClientPublic {
         throw new SpectroValidationError(`Event name must match ${EVENT_NAME_PATTERN.source}`);
       }
 
-      const candidate: unknown = {
+      let event = validateCandidate({
         id: uuidv7(),
         type: input.type,
         name: input.name,
@@ -99,21 +108,26 @@ export class SpectroClient implements SpectroClientPublic {
           ...input.context,
         }),
         payload: sanitizePayload(input),
-      };
+      });
 
-      const validation = validateEvent(candidate);
-      if (!validation.success) {
-        throw new SpectroValidationError(
-          validation.issues.map((issue) => `${issue.path} ${issue.message}`).join('; '),
-        );
+      const priority = options.priority ?? eventPriority(event);
+      if (this.#options.beforeSend !== undefined) {
+        const hookInput = cloneEvent(event);
+        const returned: unknown = this.#options.beforeSend(hookInput, {
+          category: samplingCategory(event),
+          priority,
+        });
+        if (returned === null) return undefined;
+        if (typeof returned !== 'object' || Array.isArray(returned)) {
+          throw new SpectroValidationError('beforeSend must return an event object or null');
+        }
+        assertEventInvariants(returned, event);
+        event = validateCandidate(sanitizeReturnedEvent(validateEventSchema(returned)));
       }
 
-      if (serializedByteLength(validation.data) > MAX_EVENT_BYTES) {
-        throw new SpectroValidationError(`Event exceeds the ${MAX_EVENT_BYTES}-byte limit`);
-      }
+      if (!shouldSample(event, this.#options, priority)) return undefined;
 
-      const priority = options.priority ?? eventPriority(validation.data);
-      const enqueued = this.#queue.enqueue(validation.data, priority);
+      const enqueued = this.#queue.enqueue(event, priority);
       if (enqueued.dropped > 0) {
         this.#report(
           new Error(`Spectro event queue dropped ${enqueued.dropped} event(s) at capacity`),
@@ -122,19 +136,19 @@ export class SpectroClient implements SpectroClientPublic {
       this.#removePersisted(
         enqueued.droppedRecords
           .filter(({ priority: droppedPriority }) => droppedPriority === 'immediate')
-          .map(({ event }) => event.id),
+          .map(({ event: droppedEvent }) => droppedEvent.id),
       );
       if (!enqueued.accepted) {
         this.#report(new Error('Spectro event queue is full; the captured event was dropped'));
         return undefined;
       }
       if (priority === 'immediate') {
-        this.#persist([{ event: validation.data, priority, attempts: 0 }]);
+        this.#persist([{ event, priority, attempts: 0 }]);
         this.#runtime.onImmediateEvent?.();
       } else if (this.#queue.size >= BATCH_FLUSH_THRESHOLD) {
         this.#runtime.onBatchReady?.();
       }
-      return validation.data.id;
+      return event.id;
     } catch (error) {
       this.#report(error);
       return undefined;
@@ -280,7 +294,69 @@ export class SpectroClient implements SpectroClientPublic {
   }
 }
 
-function eventPriority(event: import('@spectro/protocol').SpectroEvent): 'immediate' | 'batch' {
+function validateEventSchema(candidate: unknown): SpectroEvent {
+  const validation = validateEvent(candidate);
+  if (!validation.success) {
+    throw new SpectroValidationError(
+      validation.issues.map((issue) => `${issue.path} ${issue.message}`).join('; '),
+    );
+  }
+  return validation.data;
+}
+
+function validateCandidate(candidate: unknown): SpectroEvent {
+  const event = validateEventSchema(candidate);
+  if (serializedByteLength(event) > MAX_EVENT_BYTES) {
+    throw new SpectroValidationError(`Event exceeds the ${MAX_EVENT_BYTES}-byte limit`);
+  }
+  return event;
+}
+
+function cloneEvent(event: SpectroEvent): SpectroEvent {
+  return validateCandidate(JSON.parse(JSON.stringify(event)) as unknown);
+}
+
+function assertEventInvariants(returned: object, original: SpectroEvent): void {
+  for (const key of ['id', 'type', 'name', 'version', 'timestamp'] as const) {
+    if (Reflect.get(returned, key) !== original[key]) {
+      throw new SpectroValidationError(`beforeSend cannot change event ${key}`);
+    }
+  }
+  const context = readReturnedObject(returned, 'context');
+  if (Reflect.get(context, 'environment') !== original.context.environment) {
+    throw new SpectroValidationError('beforeSend cannot change event context.environment');
+  }
+  const sdk = readReturnedObject(context, 'sdk');
+  if (
+    Reflect.get(sdk, 'name') !== original.context.sdk.name ||
+    Reflect.get(sdk, 'version') !== original.context.sdk.version
+  ) {
+    throw new SpectroValidationError('beforeSend cannot change event context.sdk');
+  }
+  const project = readReturnedObject(context, 'project');
+  if (Reflect.get(project, 'id') !== original.context.project.id) {
+    throw new SpectroValidationError('beforeSend cannot change event context.project.id');
+  }
+}
+
+function readReturnedObject(value: object, key: string): object {
+  const nested: unknown = Reflect.get(value, key);
+  if (typeof nested !== 'object' || nested === null || Array.isArray(nested)) {
+    throw new SpectroValidationError(`beforeSend returned invalid event ${key}`);
+  }
+  return nested;
+}
+
+function reportOptionError(options: SpectroClientOptions, error: unknown): void {
+  const normalized = error instanceof Error ? error : new Error('Unknown Spectro SDK error');
+  try {
+    options.onError?.(normalized);
+  } catch {
+    // Invalid options and customer error hooks must not escape through browser init().
+  }
+}
+
+function eventPriority(event: SpectroEvent): 'immediate' | 'batch' {
   if (event.type === 'error') {
     const { mechanism, handled } = event.payload;
     if (

@@ -63,6 +63,8 @@ interface FlushOptions {
 
 interface BrowserClient extends SpectroClient {
   captureException(value: unknown, options?: CaptureExceptionOptions): string | undefined;
+  identify(userId: string, traits?: JSONObject): string | undefined;
+  resetUser(): void;
   destroy(): void;
 }
 
@@ -78,6 +80,41 @@ The in-memory browser queue is limited to 500 events and 4 MiB. Browser clients 
 `init()` follows the same containment rule: malformed runtime options or missing platform capabilities are reported through `onError` when available and return `undefined` rather than throwing into the host application.
 
 Browser fetch transport does not set `keepalive` for ordinary envelopes because browser keepalive quotas are smaller than the protocol's 1 MiB envelope limit. The bounded keepalive policy is specified in [ADR-048](../adr/ADR-048_BROWSER_BATCH_DELIVERY.md).
+
+## Browser identity and post-privacy capture controls
+
+Browser clients generate an `anon_<uuid-v7>` anonymous ID and attach it as `context.user.anonymousId` without changing the event envelope version. Only the anonymous ID is stored by default, in `sessionStorage` under a project/environment-scoped key. `identity.storage` can be `'session'` or `'memory'`; unavailable Web Storage falls back to memory. No identity cookies, persistent user IDs, or persisted traits are used.
+
+`identify(userId, traits?)` validates a trimmed 1–256-character user ID, applies the same recursive JSON and sensitive-key normalization as custom properties, and enforces an aggregate 4,096-byte normalized trait ceiling. A changed user ID or normalized full trait snapshot emits one `user_identified` custom event whose `payload.properties` contains the full normalized snapshot. An identical repeated call emits nothing. The method returns the accepted `user_identified` event ID, or `undefined` for an unchanged snapshot, invalid input, a hook/sampling drop, or no active client.
+
+Routine event user context contains only `anonymousId`, optional `id`, and an explicitly configured `identity.userTraitAllowlist` subset. Full traits are never copied onto every event. `resetUser()` clears identification, rotates the anonymous ID, resets the ADR-036 session storage, and captures a new `session_start` and `page_view`. Late request observations from the prior page/session context are not rebound to the new identity. No raw logout payload is emitted. Both methods also exist as module-level singleton functions. Applications must minimize identity data; recursive key filtering does not detect secrets stored under allowed names.
+
+The core capture order is:
+
+```text
+Context -> built-in privacy normalization -> initial schema/size check
+  -> beforeSend(clonedEvent, { category, priority })
+  -> returned-event re-scrub and schema/size revalidation
+  -> deterministic sampling -> queue/outbox
+```
+
+`beforeSend` is optional and returns `SpectroEvent | null`. `null` intentionally drops without an error; `undefined`, non-object results, callback exceptions, identity/version mutations, and failed post-hook validation report through `onError` and drop. The callback never receives API keys, raw headers/cookies/bodies, DOM nodes, request objects, or thrown values. Returned custom properties, performance attribution, user traits, and tags are scrubbed again. Page/referrer/route, network request, and error source/stack URLs cannot retain or introduce credentials, queries, or unsafe fragments. Event ID, type, name, version, timestamp, SDK identity, project ID, and environment are immutable, and the returned event must still satisfy `validateEvent()` and `MAX_EVENT_BYTES`.
+
+## Deterministic SDK sampling
+
+`sampleRate` and `errorSampleRate` default to `1.0`. `sampling.performance`, `network`, `resourceTiming`, `interactions`, and `custom` provide category overrides; all rates must be finite numbers in `[0, 1]`. Invalid rates are reported through `onError`, and browser `init()` returns `undefined`.
+
+A stable hash of `session.id ?? user.anonymousId ?? event.id` plus the sampling category determines acceptance, so a session's retained category is coherent and a retry cannot flip its decision. `session` and `page` lifecycle events are retained unless `sampleRate` is `0`; they are not subjected to custom or interaction rates. Errors use `errorSampleRate`, including unhandled runtime/promise/manual errors, independently of routine `sampleRate`. Unsuccessful network events assigned immediate priority, including non-aborted transport failures, HTTP 408, and HTTP 5xx, bypass routine network and global rates at full retention.
+
+Routine Fetch/XHR uses `sampling.network ?? sampleRate`; Resource Timing uses `sampling.resourceTiming ?? sampling.network ?? sampleRate`; performance, interactions, and custom events use their respective category override or `sampleRate`. Sampling occurs only after privacy and `beforeSend`, so rejected events never enter memory, IndexedDB, or transport. Resource Timing remains opt-in, and enabling it does not change its default rate from `1.0`; high-volume applications should set an explicit measured `resourceTiming` rate.
+
+## Browser W3C trace propagation
+
+`network.tracePropagationTargets` accepts `false`/`undefined` (disabled, the default), `true` (same-origin HTTP(S) only), or a readonly array of trusted string origins/URL prefixes and regular expressions matched against the sanitized request URL. Empty arrays match nothing. Spectro's ingestion envelope URL, non-HTTP(S) schemes, and disallowed cross-origin requests never receive propagation headers.
+
+For eligible Fetch and XMLHttpRequest operations, browser cryptographic randomness generates nonzero 16-byte trace IDs and 8-byte span IDs formatted as `00-<32-lowercase-hex>-<16-lowercase-hex>-01`. Existing caller `traceparent` headers are preserved; valid W3C v00 values supply the event's trace identifiers instead of being overwritten. The corresponding `fetch_request` or `xhr_request` includes `context.trace.traceId` and `spanId`. Fetch header forms and XHR multi-subscriber cleanup preserve host behavior, and credentials mode is never changed. Missing cryptographic randomness or propagation failures degrade safely.
+
+This header is not CORS-safelisted and may cause preflight; destinations must explicitly accept it. The implementation uses local formatting only, with no OpenTelemetry dependency, OTLP exporter, span processor, or backend tracing engine.
 
 ## Browser session and page lifecycle
 

@@ -1,7 +1,8 @@
-import type { NetworkPayload } from '@spectro/protocol';
+import type { NetworkPayload, TraceContext } from '@spectro/protocol';
 
 import { sanitizePageUrl } from './lifecycle.js';
 import { sanitizeNetworkMethod, sanitizeNetworkUrl } from './network-url.js';
+import { prepareTraceparent, shouldPropagateTrace, type TracePropagationTargets } from './trace.js';
 
 export interface BrowserNetworkObservation {
   requestUrl: string;
@@ -13,12 +14,15 @@ export interface BrowserNetworkObservation {
   status?: number;
   success: boolean;
   failureKind?: 'network' | 'timeout' | 'aborted';
+  trace?: TraceContext;
 }
 
 export interface BrowserNetworkSubscriptionOptions {
   captureFetch: boolean;
   captureXhr: boolean;
   captureResourceTiming: boolean;
+  tracePropagationTargets?: TracePropagationTargets;
+  ingestionEndpoint?: string;
 }
 
 export interface BrowserNetworkRuntime {
@@ -35,11 +39,15 @@ interface Subscriber {
   captureFetch: boolean;
   captureXhr: boolean;
   captureResourceTiming: boolean;
+  tracePropagationTargets?: TracePropagationTargets;
+  ingestionEndpoint?: string;
 }
 
 interface OpenXhr {
   method: string;
   requestUrl: string;
+  callerTraceparent?: string;
+  hasCallerTraceparent?: boolean;
 }
 
 interface PendingXhr extends OpenXhr {
@@ -47,6 +55,8 @@ interface PendingXhr extends OpenXhr {
   start: number;
   subscribers: ReadonlySet<Subscriber>;
   failureKind?: 'network' | 'timeout' | 'aborted';
+  trace?: TraceContext;
+  traceRecipients?: ReadonlySet<Subscriber>;
   onAbort: () => void;
   onError: () => void;
   onTimeout: () => void;
@@ -125,6 +135,36 @@ function boundedStatus(value: unknown): number | undefined {
     : undefined;
 }
 
+function fetchHeaders(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+): Headers | undefined {
+  try {
+    if (init?.headers !== undefined) return new Headers(init.headers);
+    if (typeof Request !== 'undefined' && input instanceof Request) {
+      return new Headers(input.headers);
+    }
+    return new Headers();
+  } catch {
+    return undefined;
+  }
+}
+
+function callerFetchTraceparent(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  headers: Headers | undefined,
+): string | null | undefined {
+  if (headers === undefined) return undefined;
+  try {
+    const hasCallerHeaders =
+      init?.headers !== undefined || (typeof Request !== 'undefined' && input instanceof Request);
+    return hasCallerHeaders ? headers.get('traceparent') : null;
+  } catch {
+    return undefined;
+  }
+}
+
 export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
   readonly #subscribers = new Set<Subscriber>();
   readonly #openXhrs = new WeakMap<XMLHttpRequest, OpenXhr>();
@@ -145,6 +185,12 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
       captureFetch: options.captureFetch,
       captureXhr: options.captureXhr,
       captureResourceTiming: options.captureResourceTiming,
+      ...(options.tracePropagationTargets === undefined
+        ? {}
+        : { tracePropagationTargets: options.tracePropagationTargets }),
+      ...(options.ingestionEndpoint === undefined
+        ? {}
+        : { ingestionEndpoint: options.ingestionEndpoint }),
     };
     this.#subscribers.add(subscriber);
     this.#syncInstrumentation();
@@ -202,6 +248,45 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
     }
   }
 
+  #prepareTrace(
+    requestUrl: string,
+    navigationUrl: string | undefined,
+    subscribers: ReadonlySet<Subscriber>,
+    callerTraceparent: string | null | undefined,
+    initiator: 'fetch' | 'xhr',
+  ): {
+    header?: string;
+    context?: TraceContext;
+    recipients?: ReadonlySet<Subscriber>;
+  } {
+    const recipients = new Set<Subscriber>();
+    for (const subscriber of subscribers) {
+      if (initiator === 'fetch' && !subscriber.captureFetch) continue;
+      if (initiator === 'xhr' && !subscriber.captureXhr) continue;
+      const ingestionUrl =
+        subscriber.ingestionEndpoint === undefined
+          ? undefined
+          : sanitizeNetworkUrl(subscriber.ingestionEndpoint, navigationUrl);
+      if (
+        shouldPropagateTrace(
+          subscriber.tracePropagationTargets,
+          requestUrl,
+          navigationUrl,
+          ingestionUrl,
+        )
+      ) {
+        recipients.add(subscriber);
+      }
+    }
+    if (recipients.size === 0) return {};
+    const prepared = prepareTraceparent(callerTraceparent);
+    return {
+      ...(prepared.header === undefined ? {} : { header: prepared.header }),
+      ...(prepared.context === undefined ? {} : { context: prepared.context }),
+      recipients,
+    };
+  }
+
   #installFetch(): void {
     if (this.#restoreFetch !== undefined || typeof globalThis.fetch !== 'function') return;
     const original = globalThis.fetch;
@@ -210,9 +295,30 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
       const navigationUrl = currentNavigationUrl();
       const details = requestDetails(input, init, navigationUrl);
       const subscribers = new Set(this.#subscribers);
+      const headers = details === undefined ? undefined : fetchHeaders(input, init);
+      let trace =
+        details === undefined
+          ? undefined
+          : this.#prepareTrace(
+              details.requestUrl,
+              navigationUrl,
+              subscribers,
+              callerFetchTraceparent(input, init, headers),
+              'fetch',
+            );
+      let requestInit = init;
+      if (trace?.header !== undefined && headers !== undefined) {
+        try {
+          headers.set('traceparent', trace.header);
+          requestInit = { ...init, headers };
+        } catch (error) {
+          trace = undefined;
+          this.#report(error, subscribers);
+        }
+      }
       let request: Promise<Response>;
       try {
-        request = original(input, init);
+        request = original(input, requestInit);
       } catch (error) {
         if (details !== undefined) {
           this.#dispatch(
@@ -223,8 +329,10 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
               duration: Math.max(0, now() - start),
               initiator: 'fetch',
               success: false,
+              ...(trace?.context === undefined ? {} : { trace: trace.context }),
             },
             subscribers,
+            trace?.recipients,
           );
         }
         throw error;
@@ -245,8 +353,10 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
                     initiator: 'fetch',
                     ...(status === undefined ? {} : { status }),
                     success: response.ok,
+                    ...(trace?.context === undefined ? {} : { trace: trace.context }),
                   },
                   subscribers,
+                  trace?.recipients,
                 );
               } catch (error) {
                 this.#report(error, subscribers);
@@ -262,8 +372,10 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
                   initiator: 'fetch',
                   success: false,
                   failureKind: failureKindFromError(error),
+                  ...(trace?.context === undefined ? {} : { trace: trace.context }),
                 },
                 subscribers,
+                trace?.recipients,
               );
             },
           );
@@ -285,6 +397,7 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
     const prototype = XMLHttpRequest.prototype;
     const originalOpen = prototype.open;
     const originalSend = prototype.send;
+    const originalSetRequestHeader = prototype.setRequestHeader;
     const rememberOpen = (request: XMLHttpRequest, method: string, url: string | URL): void => {
       try {
         const navigationUrl = currentNavigationUrl();
@@ -300,6 +413,17 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
         this.#report(error);
       }
     };
+    const rememberSetRequestHeader = (
+      request: XMLHttpRequest,
+      name: string,
+      value: string,
+    ): void => {
+      if (name.toLowerCase() !== 'traceparent') return;
+      const details = this.#openXhrs.get(request);
+      if (details === undefined) return;
+      details.hasCallerTraceparent = true;
+      details.callerTraceparent = value;
+    };
     const sendWithInstrumentation = (
       request: XMLHttpRequest,
       body: Document | XMLHttpRequestBodyInit | null | undefined,
@@ -311,11 +435,29 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
       }
 
       const navigationUrl = currentNavigationUrl();
+      const subscribers = new Set(this.#subscribers);
+      let trace = this.#prepareTrace(
+        details.requestUrl,
+        navigationUrl,
+        subscribers,
+        details.hasCallerTraceparent === true ? (details.callerTraceparent ?? '') : null,
+        'xhr',
+      );
+      if (trace.header !== undefined) {
+        try {
+          originalSetRequestHeader.call(request, 'traceparent', trace.header);
+        } catch (error) {
+          trace = {};
+          this.#report(error, subscribers);
+        }
+      }
       const pending: PendingXhr = {
         ...details,
         ...(navigationUrl === undefined ? {} : { navigationUrl }),
         start: now(),
-        subscribers: new Set(this.#subscribers),
+        subscribers,
+        ...(trace.context === undefined ? {} : { trace: trace.context }),
+        ...(trace.recipients === undefined ? {} : { traceRecipients: trace.recipients }),
         onAbort: () => {
           pending.failureKind = 'aborted';
         },
@@ -374,16 +516,29 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
       sendWithInstrumentation(this, body);
     }
 
+    function wrappedSetRequestHeader(this: XMLHttpRequest, name: string, value: string): void {
+      originalSetRequestHeader.call(this, name, value);
+      rememberSetRequestHeader(this, name, value);
+    }
+
     prototype.open = wrappedOpen;
     try {
       prototype.send = wrappedSend;
+      prototype.setRequestHeader = wrappedSetRequestHeader;
     } catch (error) {
       if (prototype.open === wrappedOpen) prototype.open = originalOpen;
+      if (prototype.send === wrappedSend) prototype.send = originalSend;
+      if (prototype.setRequestHeader === wrappedSetRequestHeader) {
+        prototype.setRequestHeader = originalSetRequestHeader;
+      }
       throw error;
     }
     this.#restoreXhr = () => {
       if (prototype.open === wrappedOpen) prototype.open = originalOpen;
       if (prototype.send === wrappedSend) prototype.send = originalSend;
+      if (prototype.setRequestHeader === wrappedSetRequestHeader) {
+        prototype.setRequestHeader = originalSetRequestHeader;
+      }
     };
   }
 
@@ -407,8 +562,10 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
           ...(status === undefined ? {} : { status }),
           success: status !== undefined && status >= 200 && status < 300,
           ...(pending.failureKind === undefined ? {} : { failureKind: pending.failureKind }),
+          ...(pending.trace === undefined ? {} : { trace: pending.trace }),
         },
         pending.subscribers,
+        pending.traceRecipients,
       );
     } catch (error) {
       this.#report(error, pending.subscribers);
@@ -475,14 +632,24 @@ export class NetworkInstrumentationBridge implements BrowserNetworkRuntime {
     }
   }
 
-  #dispatch(observation: BrowserNetworkObservation, recipients?: ReadonlySet<Subscriber>): void {
+  #dispatch(
+    observation: BrowserNetworkObservation,
+    recipients?: ReadonlySet<Subscriber>,
+    traceRecipients?: ReadonlySet<Subscriber>,
+  ): void {
     for (const subscriber of this.#subscribers) {
       if (recipients !== undefined && !recipients.has(subscriber)) continue;
       if (observation.initiator === 'fetch' && !subscriber.captureFetch) continue;
       if (observation.initiator === 'xhr' && !subscriber.captureXhr) continue;
       if (observation.initiator === 'resource' && !subscriber.captureResourceTiming) continue;
       try {
-        subscriber.listener(observation);
+        if (observation.trace !== undefined && !traceRecipients?.has(subscriber)) {
+          const withoutTrace = { ...observation };
+          delete withoutTrace.trace;
+          subscriber.listener(withoutTrace);
+        } else {
+          subscriber.listener(observation);
+        }
       } catch (error) {
         try {
           subscriber.report(error);

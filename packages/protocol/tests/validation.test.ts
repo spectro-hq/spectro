@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import invalidUserIdentified from './fixtures/user-identified.invalid.json' with { type: 'json' };
+import validUserIdentified from './fixtures/user-identified.valid.json' with { type: 'json' };
+
 import {
   ENVELOPE_VERSION,
   EVENT_VERSION,
@@ -38,6 +41,14 @@ describe('protocol validation', () => {
 
     expect(validateEvent(event)).toEqual({ success: true, data: event });
     expect(validateEnvelope(envelope)).toEqual({ success: true, data: envelope });
+  });
+
+  it('accepts the documented user_identified fixture and rejects an invalid identity', () => {
+    expect(validateEvent(validUserIdentified).success).toBe(true);
+    expect(validateEvent(invalidUserIdentified)).toMatchObject({
+      success: false,
+      issues: [{ path: '/context/user/anonymousId' }],
+    });
   });
 
   it('rejects non-snake-case event names', () => {

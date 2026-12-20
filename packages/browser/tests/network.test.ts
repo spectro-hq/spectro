@@ -170,6 +170,27 @@ describe('BrowserNetworkCapture', () => {
     expect(harness.captured[1]?.input.payload).not.toHaveProperty('response');
   });
 
+  it('passes trace context to the matching network event and configures opt-in propagation', () => {
+    const harness = createHarness({ tracePropagationTargets: true });
+    harness.plugin.start();
+    expect(harness.runtime.options).toEqual({
+      captureFetch: true,
+      captureXhr: true,
+      captureResourceTiming: false,
+      tracePropagationTargets: true,
+      ingestionEndpoint: 'https://ingest.spectro.dev/v1/envelope',
+    });
+
+    harness.runtime.emit(
+      observation({
+        trace: { traceId: '1'.repeat(32), spanId: '2'.repeat(16) },
+      }),
+    );
+    expect(harness.captured[0]?.input.context).toEqual({
+      trace: { traceId: '1'.repeat(32), spanId: '2'.repeat(16) },
+    });
+  });
+
   it('starts once and cleans the runtime subscription', () => {
     const harness = createHarness();
     harness.plugin.start();

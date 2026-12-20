@@ -1,0 +1,23 @@
+{
+  "id": "01994f34-b106-79a3-9865-d835ac0347a9",
+  "type": "custom",
+  "name": "user_identified",
+  "version": 1,
+  "timestamp": 1789368123456,
+  "context": {
+    "sdk": { "name": "@spectro/browser", "version": "0.1.0-alpha.0" },
+    "project": { "id": "prj_checkout" },
+    "environment": "production",
+    "session": { "id": "ses_01" },
+    "user": {
+      "anonymousId": "anon_01994f34-b106-79a3-9865-d835ac0347a9",
+      "id": "user_123"
+    }
+  },
+  "payload": {
+    "properties": {
+      "plan": "pro",
+      "company": { "size": 42 }
+    }
+  }
+}
