@@ -190,7 +190,7 @@ describeIntegration('symbolication ACK-loss and MVCC race matrix (ADR-059)', () 
     });
     const rows = (await result.json()) as Array<{
       event_id: string;
-      admitted_at_ms: string;
+      admitted_at_ms: number | string;
       error_fingerprint: string;
       fingerprint_version: number;
       symbolication_status: string;
@@ -266,7 +266,7 @@ describeIntegration('symbolication ACK-loss and MVCC race matrix (ADR-059)', () 
     expect(firstRow.symbolication_status).toBe('symbolicated');
     expect(firstRow.fingerprint_version).toBe(2);
     expect(firstRow.selected_artifact_id).toBe(finalized.artifact.id);
-    expect(firstRow.admitted_at_ms).toBe(String(admittedAt));
+    expect(Number(firstRow.admitted_at_ms)).toBe(admittedAt);
 
     // Clear LRU cache and inject transient storage failure -> MUST retry, no ACK, no fallback!
     symService.clearCache();
@@ -370,42 +370,48 @@ describeIntegration('symbolication ACK-loss and MVCC race matrix (ADR-059)', () 
     });
     await insideTx.promise;
 
-    const symService = new SymbolicationService({
-      store: new PostgresSymbolicationStore(sql),
-      blobStore: realBlobStore,
-    });
-    let clockMs = 1_789_368_300_000;
-    const processor = new EventProcessor(
-      new ClickHouseProcessedEventWriter(clickhouse),
-      () => (clockMs += 1_000),
-      symService,
-    );
+    let firstRow;
+    try {
+      const symService = new SymbolicationService({
+        store: new PostgresSymbolicationStore(sql),
+        blobStore: realBlobStore,
+      });
+      let clockMs = 1_789_368_300_000;
+      const processor = new EventProcessor(
+        new ClickHouseProcessedEventWriter(clickhouse),
+        () => (clockMs += 1_000),
+        symService,
+      );
 
-    const eventId = uuidv7();
-    const envelope = makeErrorEnvelope({
-      eventId,
-      projectId,
-      releaseVersion: '1.0.0-s3',
-      sentAt: admittedAt - 1_000,
-    });
+      const eventId = uuidv7();
+      const envelope = makeErrorEnvelope({
+        eventId,
+        projectId,
+        releaseVersion: '1.0.0-s3',
+        sentAt: admittedAt - 1_000,
+      });
 
-    // While finalization tx is uncommitted, processor sees no eligible artifact and freezes v1.
-    const firstDelivery = makeDelivery(envelope, admittedAt);
-    await new ProcessorWorker({ next: async () => firstDelivery }, processor).runOnce();
-    const firstRow = await queryFinalRow(eventId);
-    expect(firstRow.symbolication_status).toBe('missing_artifact');
-    expect(firstRow.fingerprint_version).toBe(1);
-    expect(firstRow.admitted_at_ms).toBe(String(admittedAt));
+      // While finalization tx is uncommitted, processor sees no eligible artifact and freezes v1.
+      const firstDelivery = makeDelivery(envelope, admittedAt);
+      await new ProcessorWorker({ next: async () => firstDelivery }, processor).runOnce();
+      firstRow = await queryFinalRow(eventId);
+      expect(firstRow.symbolication_status).toBe('missing_artifact');
+      expect(firstRow.fingerprint_version).toBe(1);
+      expect(Number(firstRow.admitted_at_ms)).toBe(admittedAt);
 
-    // NOW commit the finalization transaction so the artifact becomes eligible.
-    releaseCommit.resolve();
-    const finalized = await finalizePromise;
-    expect(finalized.artifact.status).toBe('eligible');
+      // NOW commit the finalization transaction so the artifact becomes eligible.
+      releaseCommit.resolve();
+      const finalized = await finalizePromise;
+      expect(finalized.artifact.status).toBe('eligible');
 
-    // Replay after lost ACK MUST STILL reuse the frozen v1 decision (zero v1 -> v2 drift!).
-    const replayDelivery = makeDelivery(envelope, admittedAt);
-    await new ProcessorWorker({ next: async () => replayDelivery }, processor).runOnce();
-    expect(await queryFinalRow(eventId)).toEqual(firstRow);
+      // Replay after lost ACK MUST STILL reuse the frozen v1 decision (zero v1 -> v2 drift!).
+      const replayDelivery = makeDelivery(envelope, admittedAt);
+      await new ProcessorWorker({ next: async () => replayDelivery }, processor).runOnce();
+      expect(await queryFinalRow(eventId)).toEqual(firstRow);
+    } finally {
+      releaseCommit.resolve();
+      await finalizePromise.catch(() => undefined);
+    }
   });
 
   it('Scenario 4: mixed-bundle stack leaves unrelated bundle frames unmapped and freezes partial/v1', async () => {

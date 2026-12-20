@@ -94,7 +94,13 @@ function isUniqueViolation(error: unknown): boolean {
   );
 }
 
-function matchesExactly(existing: ArtifactRow, input: FinalizeArtifactInput): boolean {
+function matchesExactly(
+  existing: ArtifactRow,
+  input: Pick<
+    FinalizeArtifactInput,
+    'releaseVersion' | 'artifactPath' | 'debugId' | 'sha256Checksum'
+  >,
+): boolean {
   return (
     existing.release_version === input.releaseVersion &&
     existing.artifact_path === input.artifactPath &&
@@ -133,6 +139,40 @@ export class PostgresReleaseArtifactStore implements ReleaseArtifactStore {
   }
 
   async precheckQuota(input: ArtifactQuotaPrecheckInput, limits: ArtifactLimits): Promise<void> {
+    const existingByPath = await this.#sql<ArtifactRow[]>`
+      SELECT id, project_id, release_version, artifact_path, debug_id, sha256_checksum,
+        compressed_bytes, uncompressed_bytes, source_count, mapping_token_count,
+        uploaded_by_token_id, created_at, finalized_at
+      FROM release_artifacts
+      WHERE project_id = ${input.projectId}
+        AND release_version = ${input.releaseVersion}
+        AND artifact_path = ${input.artifactPath}
+        AND status = 'eligible'
+    `;
+    const existingByDebugId =
+      input.debugId === null
+        ? []
+        : await this.#sql<ArtifactRow[]>`
+            SELECT id, project_id, release_version, artifact_path, debug_id, sha256_checksum,
+              compressed_bytes, uncompressed_bytes, source_count, mapping_token_count,
+              uploaded_by_token_id, created_at, finalized_at
+            FROM release_artifacts
+            WHERE project_id = ${input.projectId}
+              AND debug_id = ${input.debugId}
+              AND status = 'eligible'
+          `;
+    const conflicts = [...existingByPath, ...existingByDebugId];
+    if (conflicts.length > 0) {
+      const uniqueIds = new Set(conflicts.map((row) => row.id));
+      const first = conflicts[0];
+      if (uniqueIds.size === 1 && first !== undefined && matchesExactly(first, input)) {
+        // Already committed identically; skip net-new quota check so idempotent
+        // stage -> finalize retries succeed even at exact quota capacity.
+        return;
+      }
+      throw new ArtifactConflictError();
+    }
+
     const [counts] = await this.#sql<QuotaRow[]>`
       SELECT
         count(*)::int AS project_count,

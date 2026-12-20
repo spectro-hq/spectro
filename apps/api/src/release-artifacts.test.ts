@@ -52,12 +52,51 @@ function createInMemoryStore(): ReleaseArtifactStore & { items: ReleaseArtifactM
   return {
     items,
     async precheckQuota(input, limits) {
+      const existingByPath = items.find(
+        (item) =>
+          item.projectId === input.projectId &&
+          item.releaseVersion === input.releaseVersion &&
+          item.artifactPath === input.artifactPath,
+      );
+      const existingByDebug =
+        input.debugId === null
+          ? undefined
+          : items.find(
+              (item) => item.projectId === input.projectId && item.debugId === input.debugId,
+            );
+      const conflict = existingByPath ?? existingByDebug;
+      if (conflict !== undefined) {
+        if (
+          existingByPath !== undefined &&
+          existingByDebug !== undefined &&
+          existingByPath.id !== existingByDebug.id
+        ) {
+          throw new ArtifactConflictError();
+        }
+        if (
+          conflict.releaseVersion === input.releaseVersion &&
+          conflict.artifactPath === input.artifactPath &&
+          conflict.debugId === input.debugId &&
+          conflict.sha256Checksum === input.sha256Checksum
+        ) {
+          return;
+        }
+        throw new ArtifactConflictError();
+      }
       const releaseItems = items.filter((item) => item.releaseVersion === input.releaseVersion);
       if (releaseItems.length + 1 > limits.maxArtifactsPerRelease) {
         throw new ArtifactQuotaExceededError('Release artifact count quota exceeded.');
       }
       if (items.length + 1 > limits.maxArtifactsPerProject) {
         throw new ArtifactQuotaExceededError('Project artifact count quota exceeded.');
+      }
+      const releaseBytes = releaseItems.reduce((sum, item) => sum + item.compressedBytes, 0);
+      if (releaseBytes + input.additionalCompressedBytes > limits.maxBytesPerRelease) {
+        throw new ArtifactQuotaExceededError('Release artifact byte quota exceeded.');
+      }
+      const projectBytes = items.reduce((sum, item) => sum + item.compressedBytes, 0);
+      if (projectBytes + input.additionalCompressedBytes > limits.maxBytesPerProject) {
+        throw new ArtifactQuotaExceededError('Project artifact byte quota exceeded.');
       }
     },
     async finalize(input: FinalizeArtifactInput) {
@@ -119,7 +158,14 @@ function createInMemoryStore(): ReleaseArtifactStore & { items: ReleaseArtifactM
   };
 }
 
-function buildTestApp(limits?: { maxCompressedBytes?: number; maxUncompressedBytes?: number }) {
+function buildTestApp(limits?: {
+  maxCompressedBytes?: number;
+  maxUncompressedBytes?: number;
+  maxArtifactsPerRelease?: number;
+  maxArtifactsPerProject?: number;
+  maxBytesPerRelease?: number;
+  maxBytesPerProject?: number;
+}) {
   const dir = makeTempDir();
   const blobStore = new LocalArtifactBlobStore({ rootDir: dir });
   const store = createInMemoryStore();
@@ -369,27 +415,19 @@ describe('release artifact two-phase upload routes', () => {
       ).statusCode,
     ).toBe(200);
 
-    // Different bytes behind the same path/debugId return 409 artifact_conflict.
+    // Different bytes behind the same path/debugId fail closed with 409 artifact_conflict at stage precheck.
     const modifiedMap = gzipSync(
       Buffer.from(JSON.stringify({ ...JSON.parse(validMap), names: ['changedName'] }), 'utf8'),
     );
-    const stage2 = (
-      await app.inject({
-        method: 'POST',
-        url: '/v1/projects/prj_checkout/releases/1.2.3/artifacts/stage?environment=production',
-        headers: {
-          authorization: `Bearer ${WRITE_TOKEN}`,
-          'content-type': 'application/gzip',
-          'x-spectro-artifact-path': '/assets/app.js',
-        },
-        payload: modifiedMap,
-      })
-    ).json();
     const conflictRes = await app.inject({
       method: 'POST',
-      url: `/v1/projects/prj_checkout/releases/1.2.3/artifacts/${stage2.stagingId}/finalize`,
-      headers: { authorization: `Bearer ${WRITE_TOKEN}`, 'content-type': 'application/json' },
-      payload: { environment: 'production' },
+      url: '/v1/projects/prj_checkout/releases/1.2.3/artifacts/stage?environment=production',
+      headers: {
+        authorization: `Bearer ${WRITE_TOKEN}`,
+        'content-type': 'application/gzip',
+        'x-spectro-artifact-path': '/assets/app.js',
+      },
+      payload: modifiedMap,
     });
     expect(conflictRes.statusCode).toBe(409);
     expect(conflictRes.json().error.code).toBe('artifact_conflict');
@@ -508,6 +546,118 @@ describe('release artifact two-phase upload routes', () => {
       ),
     });
     expect(trailingSemiStage.statusCode).toBe(201);
+
+    await app.close();
+  });
+
+  it('keeps /finalize and stage -> finalize retries idempotent after staging cleanup and at exact quota capacity', async () => {
+    const compressed = gzipSync(Buffer.from(validMap, 'utf8'));
+    const checksum = sha256Hex(compressed);
+    const { app, blobStore } = buildTestApp({
+      maxArtifactsPerRelease: 1,
+      maxArtifactsPerProject: 1,
+      maxBytesPerRelease: compressed.byteLength,
+      maxBytesPerProject: compressed.byteLength,
+    });
+
+    const stageRes = await app.inject({
+      method: 'POST',
+      url: '/v1/projects/prj_checkout/releases/1.2.3/artifacts/stage?environment=production',
+      headers: {
+        authorization: `Bearer ${WRITE_TOKEN}`,
+        'content-type': 'application/gzip',
+        'x-spectro-artifact-path': '/assets/app.js',
+        'x-spectro-checksum-sha256': checksum,
+      },
+      payload: compressed,
+    });
+    expect(stageRes.statusCode).toBe(201);
+    const stagingId = stageRes.json<{ stagingId: string }>().stagingId;
+
+    const firstFinalize = await app.inject({
+      method: 'POST',
+      url: `/v1/projects/prj_checkout/releases/1.2.3/artifacts/${stagingId}/finalize`,
+      headers: { authorization: `Bearer ${WRITE_TOKEN}`, 'content-type': 'application/json' },
+      payload: { environment: 'production', sha256Checksum: checksum },
+    });
+    expect(firstFinalize.statusCode).toBe(201);
+    const firstArtifact = firstFinalize.json<{ artifact: ReleaseArtifactMetadata }>().artifact;
+
+    // Large staged .map.gz payload was removed immediately after commit.
+    await expect(blobStore.readStaging(`staging/${stagingId}.map.gz`)).rejects.toThrow(
+      /not found/i,
+    );
+
+    // Repeated POST /finalize returns 200 with the exact same artifact metadata.
+    const retryFinalize = await app.inject({
+      method: 'POST',
+      url: `/v1/projects/prj_checkout/releases/1.2.3/artifacts/${stagingId}/finalize`,
+      headers: { authorization: `Bearer ${WRITE_TOKEN}`, 'content-type': 'application/json' },
+      payload: { environment: 'production', sha256Checksum: checksum },
+    });
+    expect(retryFinalize.statusCode).toBe(200);
+    expect(retryFinalize.json()).toEqual({ artifact: firstArtifact });
+
+    // Retry with wrong checksum returns 400 checksum_mismatch.
+    const badChecksumRetry = await app.inject({
+      method: 'POST',
+      url: `/v1/projects/prj_checkout/releases/1.2.3/artifacts/${stagingId}/finalize`,
+      headers: { authorization: `Bearer ${WRITE_TOKEN}`, 'content-type': 'application/json' },
+      payload: { environment: 'production', sha256Checksum: '0'.repeat(64) },
+    });
+    expect(badChecksumRetry.statusCode).toBe(400);
+    expect(badChecksumRetry.json().error.code).toBe('checksum_mismatch');
+
+    // Retry with wrong release returns 403 forbidden.
+    const badReleaseRetry = await app.inject({
+      method: 'POST',
+      url: `/v1/projects/prj_checkout/releases/9.9.9/artifacts/${stagingId}/finalize`,
+      headers: { authorization: `Bearer ${WRITE_TOKEN}`, 'content-type': 'application/json' },
+      payload: { environment: 'production', sha256Checksum: checksum },
+    });
+    expect(badReleaseRetry.statusCode).toBe(403);
+
+    // Retrying stage -> finalize from scratch for the identical artifact succeeds at exact quota capacity.
+    const restageSame = await app.inject({
+      method: 'POST',
+      url: '/v1/projects/prj_checkout/releases/1.2.3/artifacts/stage?environment=production',
+      headers: {
+        authorization: `Bearer ${WRITE_TOKEN}`,
+        'content-type': 'application/gzip',
+        'x-spectro-artifact-path': '/assets/app.js',
+        'x-spectro-checksum-sha256': checksum,
+      },
+      payload: compressed,
+    });
+    expect(restageSame.statusCode).toBe(201);
+    const refinalizeSame = await app.inject({
+      method: 'POST',
+      url: `/v1/projects/prj_checkout/releases/1.2.3/artifacts/${restageSame.json<{ stagingId: string }>().stagingId}/finalize`,
+      headers: { authorization: `Bearer ${WRITE_TOKEN}`, 'content-type': 'application/json' },
+      payload: { environment: 'production', sha256Checksum: checksum },
+    });
+    expect(refinalizeSame.statusCode).toBe(200);
+    expect(refinalizeSame.json()).toEqual({ artifact: firstArtifact });
+
+    // A different extra artifact at exact quota capacity is still rejected with 409 quota_exceeded.
+    const differentMap = gzipSync(
+      Buffer.from(
+        JSON.stringify({ version: 3, sources: ['other.ts'], names: ['fn'], mappings: 'AAAA' }),
+        'utf8',
+      ),
+    );
+    const overQuota = await app.inject({
+      method: 'POST',
+      url: '/v1/projects/prj_checkout/releases/1.2.3/artifacts/stage?environment=production',
+      headers: {
+        authorization: `Bearer ${WRITE_TOKEN}`,
+        'content-type': 'application/gzip',
+        'x-spectro-artifact-path': '/assets/other.js',
+      },
+      payload: differentMap,
+    });
+    expect(overQuota.statusCode).toBe(409);
+    expect(overQuota.json().error.code).toBe('quota_exceeded');
 
     await app.close();
   });

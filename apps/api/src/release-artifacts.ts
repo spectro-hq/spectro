@@ -65,11 +65,16 @@ export interface StagedArtifactManifest {
   readonly tokenId: string;
   readonly stagedAt: string;
   readonly expiresAt: string;
+  readonly status?: 'staged' | 'finalized';
+  readonly artifact?: ReleaseArtifactMetadata;
 }
 
 export interface ArtifactQuotaPrecheckInput {
   readonly projectId: string;
   readonly releaseVersion: string;
+  readonly artifactPath: string;
+  readonly debugId: string | null;
+  readonly sha256Checksum: string;
   readonly additionalCompressedBytes: number;
 }
 
@@ -189,6 +194,25 @@ const finalizeBodySchema = z
   })
   .strict();
 
+const artifactMetadataSchema = z
+  .object({
+    id: z.string().regex(/^art_[A-Za-z0-9_-]{1,120}$/),
+    projectId: z.string().regex(PROJECT_ID_PATTERN),
+    releaseVersion: z.string().min(1).max(128),
+    artifactPath: z.string().min(1).max(1_024),
+    debugId: z.string().min(1).max(128).nullable(),
+    sha256Checksum: z.string().regex(SHA256_HEX_PATTERN),
+    compressedBytes: z.number().int().positive(),
+    uncompressedBytes: z.number().int().positive(),
+    sourceCount: z.number().int().nonnegative(),
+    mappingTokenCount: z.number().int().nonnegative(),
+    status: z.literal('eligible'),
+    uploadedByTokenId: z.string().min(1).max(128).nullable(),
+    createdAt: z.string().datetime(),
+    finalizedAt: z.string().datetime(),
+  })
+  .strict();
+
 const stagedManifestSchema = z
   .object({
     stagingId: z.string().regex(STAGING_ID_PATTERN),
@@ -205,6 +229,8 @@ const stagedManifestSchema = z
     tokenId: z.string().min(1).max(128),
     stagedAt: z.string().datetime(),
     expiresAt: z.string().datetime(),
+    status: z.enum(['staged', 'finalized']).optional(),
+    artifact: artifactMetadataSchema.optional(),
   })
   .strict();
 
@@ -655,6 +681,9 @@ export function registerReleaseArtifactRoutes(
             {
               projectId: params.data.projectId,
               releaseVersion,
+              artifactPath: parsedInput.artifactPath,
+              debugId,
+              sha256Checksum: actualChecksum,
               additionalCompressedBytes: parsedInput.compressed.byteLength,
             },
             limits,
@@ -806,15 +835,20 @@ export function registerReleaseArtifactRoutes(
             throw new BlobChecksumMismatchError();
           }
 
-          // Promote content-addressed immutable blob OUTSIDE the PostgreSQL transaction.
+          // Promote content-addressed immutable blob OUTSIDE the PostgreSQL transaction
+          // unless this staging ID already recorded successful promotion & finalization.
           const targetBlobKey = immutableBlobKey(manifest.projectId, manifest.sha256Checksum);
-          await options.blobStore.promoteToImmutable(
-            stagedKey,
-            targetBlobKey,
-            manifest.sha256Checksum,
-          );
+          const alreadyFinalized = manifest.status === 'finalized';
+          if (!alreadyFinalized) {
+            await options.blobStore.promoteToImmutable(
+              stagedKey,
+              targetBlobKey,
+              manifest.sha256Checksum,
+            );
+          }
 
-          // Phase 2: short PostgreSQL transaction inserts/finalizes eligible metadata.
+          // Phase 2: short PostgreSQL transaction inserts/finalizes eligible metadata
+          // (idempotent when the exact same identity & checksum are already committed).
           const finalized = await options.store.finalize({
             projectId: manifest.projectId,
             releaseVersion: manifest.releaseVersion,
@@ -831,14 +865,36 @@ export function registerReleaseArtifactRoutes(
             limits,
           });
 
-          // Best-effort staging cleanup after durable metadata commit.
-          await Promise.all([
-            options.blobStore.deleteStaging(stagedKey).catch(() => undefined),
-            options.blobStore.deleteStaging(metaKey).catch(() => undefined),
-          ]);
+          // Retain a tiny bounded finalized receipt at metaKey until expiresAt so
+          // retries after a lost HTTP 201 response still return 200 { artifact },
+          // while reclaiming the large compressed .map.gz staging blob immediately.
+          if (!alreadyFinalized) {
+            const finalizedReceipt: StagedArtifactManifest = {
+              stagingId: manifest.stagingId,
+              projectId: manifest.projectId,
+              releaseVersion: manifest.releaseVersion,
+              environment: manifest.environment,
+              artifactPath: manifest.artifactPath,
+              debugId: manifest.debugId,
+              sha256Checksum: manifest.sha256Checksum,
+              compressedBytes: manifest.compressedBytes,
+              uncompressedBytes: manifest.uncompressedBytes,
+              sourceCount: manifest.sourceCount,
+              mappingTokenCount: manifest.mappingTokenCount,
+              tokenId: manifest.tokenId,
+              stagedAt: manifest.stagedAt,
+              expiresAt: manifest.expiresAt,
+              status: 'finalized',
+              artifact: finalized.artifact,
+            };
+            await options.blobStore
+              .putStaging(metaKey, Buffer.from(JSON.stringify(finalizedReceipt), 'utf8'))
+              .catch(() => undefined);
+            await options.blobStore.deleteStaging(stagedKey).catch(() => undefined);
+          }
 
           return reply
-            .code(finalized.outcome === 'created' ? 201 : 200)
+            .code(alreadyFinalized || finalized.outcome === 'existing' ? 200 : 201)
             .send({ artifact: finalized.artifact });
         } catch (error) {
           return sendArtifactError(reply, error);
