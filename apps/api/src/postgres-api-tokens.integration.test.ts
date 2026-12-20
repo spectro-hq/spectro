@@ -514,6 +514,126 @@ describe('Postgres API token integration', () => {
     ).toEqual([{ environment: 'production' }]);
   });
 
+  it('protects environment allowlists on project-restriction delete/reassign and environment mutations', async () => {
+    const restricted = await store.create({
+      userId: ownerId,
+      organizationId,
+      label: 'Restricted delete guard',
+      scopes: ['telemetry:read'],
+      projectIds: [projectId, stagingProjectId],
+      environments: ['production'],
+      expiresInDays: 30,
+    });
+    const otherToken = await store.create({
+      userId: ownerId,
+      organizationId,
+      label: 'Reassign target',
+      scopes: ['telemetry:read'],
+      projectIds: [],
+      environments: [],
+      expiresInDays: 30,
+    });
+
+    await expect(
+      sql.begin(async (tx) => {
+        await tx`
+          DELETE FROM api_token_projects
+          WHERE token_id = ${restricted.metadata.id} AND project_id = ${projectId}
+        `;
+      }),
+    ).rejects.toMatchObject({ code: 'P0001' });
+
+    await expect(
+      sql.begin(async (tx) => {
+        await tx`
+          UPDATE api_token_projects
+          SET token_id = ${otherToken.metadata.id}
+          WHERE token_id = ${restricted.metadata.id} AND project_id = ${projectId}
+        `;
+      }),
+    ).rejects.toMatchObject({ code: 'P0001' });
+
+    const remainingProjectIds = (
+      await sql<{ project_id: string }[]>`
+        SELECT project_id FROM api_token_projects
+        WHERE token_id = ${restricted.metadata.id}
+        ORDER BY project_id
+      `
+    ).map((row) => row.project_id);
+    expect(remainingProjectIds).toHaveLength(2);
+    expect(remainingProjectIds).toEqual(expect.arrayContaining([projectId, stagingProjectId]));
+
+    const envOrgId = `org_env_${suffix}`;
+    const envProjectId = `prj_env_${suffix}`;
+    try {
+      await sql`INSERT INTO organizations (id, name) VALUES (${envOrgId}, 'Env Guard')`;
+      await sql`
+        INSERT INTO organization_memberships (organization_id, user_id, role)
+        VALUES (${envOrgId}, ${ownerId}, 'owner')
+      `;
+      await sql`
+        INSERT INTO projects (id, organization_id, name)
+        VALUES (${envProjectId}, ${envOrgId}, 'Sole production project')
+      `;
+      await sql`
+        INSERT INTO project_environments (project_id, name)
+        VALUES (${envProjectId}, 'production')
+      `;
+      const liveToken = await store.create({
+        userId: ownerId,
+        organizationId: envOrgId,
+        label: 'Live production token',
+        scopes: ['telemetry:read'],
+        projectIds: [],
+        environments: ['production'],
+        expiresInDays: 30,
+      });
+
+      await expect(
+        sql.begin(async (tx) => {
+          await tx`
+            DELETE FROM project_environments
+            WHERE project_id = ${envProjectId} AND name = 'production'
+          `;
+        }),
+      ).rejects.toMatchObject({ code: 'P0001' });
+
+      await expect(
+        sql.begin(async (tx) => {
+          await tx`
+            UPDATE project_environments
+            SET name = 'prod'
+            WHERE project_id = ${envProjectId} AND name = 'production'
+          `;
+        }),
+      ).rejects.toMatchObject({ code: 'P0001' });
+
+      expect(
+        await sql<{ name: string }[]>`
+          SELECT name FROM project_environments WHERE project_id = ${envProjectId}
+        `,
+      ).toEqual([{ name: 'production' }]);
+
+      await sql`DELETE FROM api_tokens WHERE id = ${liveToken.metadata.id}`;
+      await sql`
+        DELETE FROM project_environments
+        WHERE project_id = ${envProjectId} AND name = 'production'
+      `;
+      expect(
+        await sql<{ name: string }[]>`
+          SELECT name FROM project_environments WHERE project_id = ${envProjectId}
+        `,
+      ).toEqual([]);
+    } finally {
+      await sql`DELETE FROM workspace_audit_log WHERE organization_id = ${envOrgId}`;
+      await sql`DELETE FROM api_tokens WHERE organization_id = ${envOrgId}`;
+      await sql`DELETE FROM project_environments WHERE project_id = ${envProjectId}`;
+      await sql`DELETE FROM projects WHERE id = ${envProjectId}`;
+      await sql`DELETE FROM organization_memberships WHERE organization_id = ${envOrgId}`;
+      await sql`DELETE FROM organizations WHERE id = ${envOrgId}`;
+    }
+  });
+
   it('paginates by token ID and enforces scope integrity in PostgreSQL', async () => {
     await store.create({
       userId: ownerId,

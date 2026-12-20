@@ -53,14 +53,11 @@ CREATE TABLE api_token_environments (
 CREATE INDEX api_token_environments_environment_idx
   ON api_token_environments (environment, token_id);
 
-CREATE FUNCTION validate_api_token_environment_allowlist()
-RETURNS trigger
+CREATE FUNCTION assert_api_token_environment_allowlist_valid(target_token_id varchar(128))
+RETURNS void
 LANGUAGE plpgsql
 AS $$
-DECLARE
-  target_token_id varchar(128);
 BEGIN
-  target_token_id := NEW.token_id;
   IF EXISTS (
     SELECT 1
     FROM api_token_environments AS allowed
@@ -87,19 +84,63 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'API token environment allowlist does not match its organization and projects';
   END IF;
+END;
+$$;
+
+CREATE FUNCTION validate_api_token_environment_allowlist()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    PERFORM assert_api_token_environment_allowlist_valid(OLD.token_id);
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    PERFORM assert_api_token_environment_allowlist_valid(NEW.token_id);
+  ELSIF TG_OP = 'UPDATE' THEN
+    IF NEW.token_id IS DISTINCT FROM OLD.token_id THEN
+      PERFORM assert_api_token_environment_allowlist_valid(NEW.token_id);
+    END IF;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION validate_project_environment_token_allowlists()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  affected_token record;
+BEGIN
+  FOR affected_token IN
+    SELECT DISTINCT token.id
+    FROM projects AS project
+    JOIN api_tokens AS token ON token.organization_id = project.organization_id
+    JOIN api_token_environments AS allowed ON allowed.token_id = token.id
+    WHERE project.id = OLD.project_id
+      AND allowed.environment = OLD.name
+  LOOP
+    PERFORM assert_api_token_environment_allowlist_valid(affected_token.id);
+  END LOOP;
   RETURN NULL;
 END;
 $$;
 
 CREATE CONSTRAINT TRIGGER api_token_environments_allowlist_check
-  AFTER INSERT OR UPDATE ON api_token_environments
+  AFTER INSERT OR UPDATE OR DELETE ON api_token_environments
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION validate_api_token_environment_allowlist();
 
 CREATE CONSTRAINT TRIGGER api_token_projects_allowlist_check
-  AFTER INSERT OR UPDATE ON api_token_projects
+  AFTER INSERT OR UPDATE OR DELETE ON api_token_projects
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION validate_api_token_environment_allowlist();
+
+CREATE CONSTRAINT TRIGGER project_environments_token_allowlist_check
+  AFTER UPDATE OR DELETE ON project_environments
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION validate_project_environment_token_allowlists();
 
 ALTER TABLE workspace_audit_log DROP CONSTRAINT workspace_audit_log_action_check;
 ALTER TABLE workspace_audit_log ADD CONSTRAINT workspace_audit_log_action_check
