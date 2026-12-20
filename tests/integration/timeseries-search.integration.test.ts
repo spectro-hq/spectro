@@ -495,16 +495,26 @@ describeIntegration('ADR-061 time-series and enriched search with real ClickHous
         await client.command({ query: statement });
       }
 
-      // Pre-backfill query succeeds (unmaterialized part defaults to '').
+      // Pre-backfill: ClickHouse evaluates MATERIALIZED expressions at read time for old parts,
+      // so logical filtering returns 1 immediately even though no physical column file exists yet.
       const beforeRes = await client.query({
         query: `SELECT count() AS total FROM ${upgradeDb}.events_v1 FINAL WHERE browser_name = 'Firefox'`,
         format: 'JSONEachRow',
       });
       const beforeRows = await beforeRes.json<{ total: string }>();
-      expect(Number(beforeRows[0]?.total)).toBe(0);
+      expect(Number(beforeRows[0]?.total)).toBe(1);
+
+      const beforePartColsRes = await client.query({
+        query:
+          'SELECT count() AS part_col_count FROM system.parts_columns WHERE database = {db:String} AND table = {table:String} AND column = {column:String} AND active = 1',
+        query_params: { db: upgradeDb, table: 'events_v1', column: 'browser_name' },
+        format: 'JSONEachRow',
+      });
+      const beforePartCols = await beforePartColsRes.json<{ part_col_count: string }>();
+      expect(Number(beforePartCols[0]?.part_col_count)).toBe(0);
 
       await client.command({
-        query: `ALTER TABLE ${upgradeDb}.events_v1 MATERIALIZE COLUMN browser_name IN PARTITION '202612', MATERIALIZE COLUMN os_name IN PARTITION '202612', MATERIALIZE COLUMN device_type IN PARTITION '202612' SETTINGS mutations_sync = 1`,
+        query: `ALTER TABLE ${upgradeDb}.events_v1 MATERIALIZE COLUMN browser_name IN PARTITION '202612', MATERIALIZE COLUMN os_name IN PARTITION '202612', MATERIALIZE COLUMN device_type IN PARTITION '202612' SETTINGS mutations_sync = 2`,
       });
 
       const afterRes = await client.query({
@@ -513,6 +523,15 @@ describeIntegration('ADR-061 time-series and enriched search with real ClickHous
       });
       const afterRows = await afterRes.json<{ total: string }>();
       expect(Number(afterRows[0]?.total)).toBe(1);
+
+      const afterPartColsRes = await client.query({
+        query:
+          'SELECT count() AS part_col_count FROM system.parts_columns WHERE database = {db:String} AND table = {table:String} AND column = {column:String} AND active = 1',
+        query_params: { db: upgradeDb, table: 'events_v1', column: 'browser_name' },
+        format: 'JSONEachRow',
+      });
+      const afterPartCols = await afterPartColsRes.json<{ part_col_count: string }>();
+      expect(Number(afterPartCols[0]?.part_col_count)).toBeGreaterThanOrEqual(1);
 
       const spectroTablesRes = await client.query({
         query:

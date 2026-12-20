@@ -20,8 +20,12 @@
 
 ## Backfilling historical partitions (`002_events_v1_environment_dimensions.sql`)
 
-ClickHouse evaluates `MATERIALIZED` columns automatically on newly inserted rows. Existing data
-parts written before the `ALTER TABLE` return `''` until explicitly materialized.
+ClickHouse evaluates and persists `MATERIALIZED` columns automatically on newly inserted rows. For
+existing data parts written before `ALTER TABLE`, ClickHouse computes the `JSONExtractString(...)`
+expression dynamically at read time — preserving immediate filter correctness at higher
+CPU/JSON-parse cost. Run the bounded partition-by-partition `MATERIALIZE COLUMN` backfill below to
+persist those low-cardinality columns physically into historical parts and eliminate read-time JSON
+parsing.
 
 Run the migration, then materialize partitions one at a time in bounded batches:
 

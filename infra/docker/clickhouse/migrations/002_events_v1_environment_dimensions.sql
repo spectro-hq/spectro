@@ -5,9 +5,12 @@
 -- `scripts/staging-checkpoint-remote.sh` requires `system.tables WHERE database = 'spectro'`
 -- to contain ONLY `events_v1`.
 --
--- Newly inserted rows automatically populate these MATERIALIZED columns from `context_json`.
--- Existing parts written before this migration return '' until an explicit bounded
--- partition-by-partition backfill is run:
+-- Newly inserted rows automatically persist these MATERIALIZED columns from `context_json`.
+-- For existing parts written before this migration, ClickHouse evaluates the MATERIALIZED
+-- `JSONExtractString(...)` expression dynamically at read time (preserving filter correctness
+-- immediately at higher CPU/JSON-parse cost). Run an explicit bounded partition-by-partition
+-- `MATERIALIZE COLUMN` backfill to persist the low-cardinality columns physically into old parts
+-- and eliminate read-time JSON parsing:
 --
 --   1. List partitions:
 --      SELECT partition FROM system.parts
