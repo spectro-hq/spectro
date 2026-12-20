@@ -129,27 +129,56 @@ function webVitalInput(metric: MetricWithAttribution): CaptureInput<'performance
   };
 }
 
+function earliestEntryTime(entries: readonly PerformanceEntry[]): number | undefined {
+  if (entries.length === 0) return undefined;
+  let earliest: number | undefined;
+  for (const entry of entries) {
+    const startTime = finiteTime(entry.startTime);
+    if (startTime === undefined) return undefined;
+    if (earliest === undefined || startTime < earliest) {
+      earliest = startTime;
+    }
+  }
+  return earliest;
+}
+
 function webVitalIsolation(metric: MetricWithAttribution): CaptureIsolationMetadata {
+  const initialNavigation =
+    metric.name === 'TTFB' ||
+    ((metric.name === 'FCP' || metric.name === 'LCP') &&
+      metric.navigationType !== 'soft-navigation');
   let occurredAt: number | undefined;
-  if (metric.name === 'INP') {
-    occurredAt = finiteTime(readProperty(metric.attribution, 'interactionTime'));
-  } else if (metric.name === 'CLS') {
-    occurredAt = finiteTime(readProperty(metric.attribution, 'largestShiftTime'));
-  } else {
-    for (const entry of metric.entries) {
-      const startTime = finiteTime(entry.startTime);
-      if (startTime !== undefined && (occurredAt === undefined || startTime > occurredAt)) {
-        occurredAt = startTime;
+  if (metric.name === 'CLS') {
+    const minEntryTime = earliestEntryTime(metric.entries);
+    if (minEntryTime !== undefined) {
+      const rawLargestShiftTime = readProperty(metric.attribution, 'largestShiftTime');
+      if (rawLargestShiftTime === undefined) {
+        occurredAt = minEntryTime;
+      } else {
+        const largestShiftTime = finiteTime(rawLargestShiftTime);
+        if (largestShiftTime !== undefined) {
+          occurredAt = Math.min(minEntryTime, largestShiftTime);
+        }
       }
     }
+  } else if (metric.name === 'INP') {
+    const interactionTime = finiteTime(readProperty(metric.attribution, 'interactionTime'));
+    if (interactionTime !== undefined) {
+      if (metric.entries.length === 0) {
+        occurredAt = interactionTime;
+      } else {
+        const minEntryTime = earliestEntryTime(metric.entries);
+        if (minEntryTime !== undefined) {
+          occurredAt = Math.min(interactionTime, minEntryTime);
+        }
+      }
+    }
+  } else {
+    occurredAt = earliestEntryTime(metric.entries);
   }
   return {
     ...(occurredAt === undefined ? {} : { occurredAt }),
-    ...(metric.name === 'TTFB' ||
-    ((metric.name === 'FCP' || metric.name === 'LCP') &&
-      metric.navigationType !== 'soft-navigation')
-      ? { initialNavigation: true }
-      : {}),
+    ...(initialNavigation ? { initialNavigation: true } : {}),
   };
 }
 

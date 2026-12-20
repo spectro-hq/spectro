@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type {
   CLSMetricWithAttribution,
+  INPMetricWithAttribution,
   LCPMetricWithAttribution,
   MetricWithAttribution,
 } from 'web-vitals/attribution';
 
 import type { CaptureInput } from '@spectro/types';
+
+import type { CaptureIsolationMetadata } from '../src/isolation.js';
 
 import { BrowserPerformanceCapture } from '../src/performance.js';
 import type {
@@ -78,12 +81,17 @@ function createHarness(runtime = new FakePerformanceRuntime()) {
   const captured: Array<{
     input: CaptureInput<'performance'>;
     navigationUrl?: string;
+    isolation?: CaptureIsolationMetadata;
   }> = [];
   const errors: Error[] = [];
   const plugin = new BrowserPerformanceCapture(
     {
-      capture(input, navigationUrl) {
-        captured.push({ input, ...(navigationUrl === undefined ? {} : { navigationUrl }) });
+      capture(input, navigationUrl, isolation) {
+        captured.push({
+          input,
+          ...(navigationUrl === undefined ? {} : { navigationUrl }),
+          ...(isolation === undefined ? {} : { isolation }),
+        });
         return `event_${captured.length}`;
       },
       report(error) {
@@ -95,6 +103,53 @@ function createHarness(runtime = new FakePerformanceRuntime()) {
   return { captured, errors, plugin, runtime };
 }
 
+function layoutShiftFixture(startTime: number, value: number): LayoutShift {
+  return {
+    name: '',
+    entryType: 'layout-shift',
+    startTime,
+    duration: 0,
+    value,
+    hadRecentInput: false,
+    sources: [],
+    toJSON: () => ({}),
+  };
+}
+
+function eventTimingFixture(startTime: number): PerformanceEventTiming {
+  return {
+    name: 'click',
+    entryType: 'event',
+    startTime,
+    duration: 40,
+    processingStart: startTime + 5,
+    processingEnd: startTime + 20,
+    cancelable: true,
+    interactionId: 1,
+    target: null,
+    targetSelector: '',
+    toJSON: () => ({}),
+  };
+}
+
+function lcpEntryFixture(startTime: number): LargestContentfulPaint {
+  return {
+    name: 'largest-contentful-paint',
+    entryType: 'largest-contentful-paint',
+    startTime,
+    duration: 0,
+    renderTime: startTime,
+    loadTime: startTime,
+    size: 100,
+    id: '',
+    url: '',
+    element: null,
+    presentationTime: startTime,
+    paintTime: startTime,
+    toJSON: () => ({}),
+  };
+}
+
 describe('BrowserPerformanceCapture', () => {
   it('maps Web Vitals and keeps only allowlisted primitive attribution', () => {
     const harness = createHarness();
@@ -104,6 +159,7 @@ describe('BrowserPerformanceCapture', () => {
     expect(harness.captured).toEqual([
       {
         navigationUrl: 'https://app.example/checkout?token=private',
+        isolation: { initialNavigation: true },
         input: {
           type: 'performance',
           name: 'web_vital_lcp',
@@ -227,5 +283,81 @@ describe('BrowserPerformanceCapture', () => {
     expect(runtime.subscriptions).toEqual({ webVitals: 0, longTasks: 1, navigation: 0 });
     plugin.stop();
     expect(runtime.cleanups).toBe(1);
+  });
+
+  it('uses earliest entry timestamps for multi-entry web-vital isolation and fails closed on invalid data', () => {
+    const harness = createHarness();
+    harness.plugin.start();
+
+    const clsSpanning: CLSMetricWithAttribution = {
+      name: 'CLS',
+      value: 0.3,
+      rating: 'poor',
+      delta: 0.2,
+      id: 'cls-span',
+      entries: [layoutShiftFixture(40, 0.1), layoutShiftFixture(260, 0.2)],
+      navigationType: 'navigate',
+      navigationId: 1,
+      navigationURL: 'https://app.example/account',
+      attribution: { largestShiftTime: 260 },
+    };
+    const clsEmpty: CLSMetricWithAttribution = {
+      ...clsSpanning,
+      id: 'cls-empty',
+      entries: [],
+    };
+    const clsBadLargest: CLSMetricWithAttribution = {
+      ...clsSpanning,
+      id: 'cls-bad-largest',
+      entries: [layoutShiftFixture(260, 0.2)],
+      attribution: { largestShiftTime: Number.NaN },
+    };
+    const clsBadEntry: CLSMetricWithAttribution = {
+      ...clsSpanning,
+      id: 'cls-bad-entry',
+      entries: [layoutShiftFixture(Number.NaN, 0.1), layoutShiftFixture(260, 0.2)],
+    };
+    const inpSpanning: INPMetricWithAttribution = {
+      name: 'INP',
+      value: 120,
+      rating: 'good',
+      delta: 120,
+      id: 'inp-span',
+      entries: [eventTimingFixture(50), eventTimingFixture(240)],
+      navigationType: 'navigate',
+      navigationId: 1,
+      navigationURL: 'https://app.example/account',
+      attribution: {
+        interactionTime: 240,
+        processedEventEntries: [],
+        inputDelay: 1,
+        processingDuration: 1,
+        presentationDelay: 1,
+        loadState: 'complete',
+        longAnimationFrameEntries: [],
+      },
+    };
+    const softLcpSpanning: LCPMetricWithAttribution = {
+      ...lcpMetric(),
+      id: 'soft-lcp-span',
+      navigationType: 'soft-navigation',
+      entries: [lcpEntryFixture(60), lcpEntryFixture(300)],
+    };
+
+    harness.runtime.webVitalsListener?.(clsSpanning);
+    harness.runtime.webVitalsListener?.(clsEmpty);
+    harness.runtime.webVitalsListener?.(clsBadLargest);
+    harness.runtime.webVitalsListener?.(clsBadEntry);
+    harness.runtime.webVitalsListener?.(inpSpanning);
+    harness.runtime.webVitalsListener?.(softLcpSpanning);
+
+    expect(harness.captured.map((item) => item.isolation)).toEqual([
+      { occurredAt: 40 },
+      {},
+      {},
+      {},
+      { occurredAt: 50 },
+      { occurredAt: 60 },
+    ]);
   });
 });

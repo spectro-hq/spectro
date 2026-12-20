@@ -270,6 +270,19 @@ function paintEntry(name: string, startTime: number): PerformancePaintTiming {
   };
 }
 
+function layoutShiftEntry(startTime: number, value: number): LayoutShift {
+  return {
+    name: '',
+    entryType: 'layout-shift',
+    startTime,
+    duration: 0,
+    value,
+    hadRecentInput: false,
+    sources: [],
+    toJSON: () => ({}),
+  };
+}
+
 function lcpEntry(startTime: number): LargestContentfulPaint {
   return {
     name: 'largest-contentful-paint',
@@ -308,6 +321,7 @@ function webVital(name: MetricWithAttribution['name'], occurredAt: number): Metr
       const metric: CLSMetricWithAttribution = {
         ...baseMetric(name, occurredAt),
         name,
+        entries: [layoutShiftEntry(occurredAt, 0.1)],
         attribution: { largestShiftTime: occurredAt },
       };
       return metric;
@@ -548,5 +562,72 @@ describe('resetUser delayed-capture isolation', () => {
     expect(result.interactionTimes).toEqual([10]);
     expect(result.largestShiftTimes).toEqual([10]);
     expect(result.longTaskTimes).toEqual([10]);
+  });
+
+  it('rejects cumulative CLS windows spanning resetUser while keeping post-reset windows', async () => {
+    const harness = installBrowser(true);
+    if (harness.client === undefined) {
+      throw new Error('Expected browser client to initialize');
+    }
+    identify('user_a');
+
+    harness.setMonotonic(100);
+    resetUser();
+    identify('user_b');
+
+    const spanningWindow: CLSMetricWithAttribution = {
+      ...baseMetric('CLS', 260),
+      name: 'CLS',
+      value: 0.3,
+      delta: 0.2,
+      rating: 'poor',
+      id: 'metric-cls-spanning',
+      entries: [layoutShiftEntry(40, 0.1), layoutShiftEntry(260, 0.2)],
+      attribution: { largestShiftTime: 260, largestShiftValue: 0.2 },
+    };
+    const emptyEntriesCls: CLSMetricWithAttribution = {
+      ...baseMetric('CLS', 265),
+      name: 'CLS',
+      value: 0.15,
+      delta: 0.15,
+      rating: 'needs-improvement',
+      id: 'metric-cls-empty-entries',
+      entries: [],
+      attribution: { largestShiftTime: 265, largestShiftValue: 0.15 },
+    };
+    const postResetWindow: CLSMetricWithAttribution = {
+      ...baseMetric('CLS', 290),
+      name: 'CLS',
+      value: 0.25,
+      delta: 0.25,
+      rating: 'needs-improvement',
+      id: 'metric-cls-post-reset',
+      entries: [layoutShiftEntry(270, 0.1), layoutShiftEntry(290, 0.15)],
+      attribution: { largestShiftTime: 290, largestShiftValue: 0.15 },
+    };
+
+    harness.setMonotonic(300);
+    webVitalCallbacks.get('CLS')?.(spanningWindow);
+    webVitalCallbacks.get('CLS')?.(emptyEntriesCls);
+    webVitalCallbacks.get('CLS')?.(postResetWindow);
+    await flush();
+
+    const clsEvents = harness.envelopes
+      .flatMap((envelope) => envelope.items.map((item) => item.payload))
+      .filter(
+        (event): event is Extract<SpectroEvent, { type: 'performance' }> =>
+          event.type === 'performance' && event.payload.metric === 'cls',
+      );
+
+    expect(clsEvents).toHaveLength(1);
+    expect(clsEvents[0]?.payload.value).toBe(0.25);
+    expect(clsEvents[0]?.payload.attribution?.metricId).toBe('metric-cls-post-reset');
+    expect(clsEvents[0]?.payload.attribution?.largestShiftTime).toBe(290);
+    expect(clsEvents[0]?.context.user).toMatchObject({
+      anonymousId: harness.client.getContext().user?.anonymousId,
+      id: 'user_b',
+    });
+    expect(clsEvents[0]?.context.session?.id).toBe(harness.client.getContext().session?.id);
+    expect(JSON.stringify(clsEvents)).not.toContain('user_a');
   });
 });
