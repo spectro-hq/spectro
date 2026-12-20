@@ -8,6 +8,7 @@ import { PostgresAuthControlPlane } from './postgres-auth-control-plane.js';
 import { PostgresOrganizationMemberStore } from './postgres-organization-members.js';
 import { PostgresWorkspaceStore } from './postgres-workspaces.js';
 import { PostgresProjectWriteKeyStore } from './postgres-project-write-keys.js';
+import { PostgresApiTokenStore } from './postgres-api-tokens.js';
 import { ClickHouseEventQueryStore } from './clickhouse-events.js';
 import { ClickHouseLiveEventStore } from './clickhouse-live.js';
 import { ClickHouseIssueQueryStore } from './clickhouse-issues.js';
@@ -71,6 +72,8 @@ if (ingestionEndpoint !== undefined) {
 }
 const controlPlane =
   controlPlaneSql === undefined ? undefined : new PostgresAuthControlPlane(controlPlaneSql);
+const apiTokens =
+  controlPlaneSql === undefined ? undefined : new PostgresApiTokenStore(controlPlaneSql);
 const hostedAuth: HostedAuthOptions | undefined =
   controlPlane === undefined
     ? undefined
@@ -106,6 +109,9 @@ const app = createApiApp({
   ...(controlPlaneSql === undefined
     ? {}
     : { projectWriteKeyStore: new PostgresProjectWriteKeyStore(controlPlaneSql) }),
+  ...(apiTokens === undefined
+    ? {}
+    : { apiTokenStore: apiTokens, machineTokenAuthorizer: apiTokens }),
   ...(ingestionEndpoint === undefined ? {} : { ingestionEndpoint }),
   ...(hostedAuth === undefined
     ? { authorizer: createLocalProjectAuthorizer(authMode === 'local' ? process.env : {}) }

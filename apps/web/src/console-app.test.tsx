@@ -129,11 +129,16 @@ describe('console router navigation', () => {
     });
     expect(router.history.length).toBe(initialLength + 1);
 
-    await router.navigate({ href: `/settings?${liveScope}&section=members` });
+    await router.navigate({ href: `/settings?${liveScope}&section=tokens` });
     expect(router.state.location.pathname).toBe('/settings');
+    expect(router.state.location.search).toMatchObject({ section: 'tokens' });
+
+    await router.navigate({ href: `/api-guide?${liveScope}` });
+    expect(router.state.location.pathname).toBe('/api-guide');
     expect(router.state.location.search).toMatchObject({
       project: 'prj_one',
-      section: 'members',
+      environment: 'production',
+      source: 'live',
     });
   });
 
@@ -202,6 +207,16 @@ describe('console router navigation', () => {
     const mounted = await mountHostedConsole('/settings?section=members&organization=org_one', []);
 
     expect(mounted.container.textContent).toContain('Members');
+    expect(mounted.container.querySelector('.workspace-setup-panel')).toBeNull();
+    expect(mounted.router.state.location.pathname).toBe('/settings');
+
+    await mounted.teardown();
+  });
+
+  it('reaches organization token settings from a deep link when no project exists', async () => {
+    const mounted = await mountHostedConsole('/settings?section=tokens&organization=org_one', []);
+
+    expect(mounted.container.textContent).toContain('Machine API tokens');
     expect(mounted.container.querySelector('.workspace-setup-panel')).toBeNull();
     expect(mounted.router.state.location.pathname).toBe('/settings');
 

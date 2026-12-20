@@ -1,0 +1,425 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+
+import postgres from 'postgres';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { createApiApp } from './app.js';
+import { ApiTokenRequestError } from './api-tokens.js';
+import type { HostedAuthOptions } from './hosted-auth.js';
+import { PostgresApiTokenStore } from './postgres-api-tokens.js';
+
+const sql = postgres(
+  process.env.SPECTRO_POSTGRES_URL ?? 'postgres://spectro:spectro_local@127.0.0.1:5432/spectro',
+  { max: 3 },
+);
+const store = new PostgresApiTokenStore(sql);
+const suffix = randomUUID().replaceAll('-', '');
+const ownerId = `usr_owner_${suffix}`;
+const memberId = `usr_member_${suffix}`;
+const organizationId = `org_${suffix}`;
+const otherOrganizationId = `org_other_${suffix}`;
+const projectId = `prj_${suffix}`;
+const otherProjectId = `prj_two_${suffix}`;
+const foreignProjectId = `prj_foreign_${suffix}`;
+const origin = 'https://console.spectro.example';
+
+function sessionCookie(user: 'owner' | 'member'): string {
+  return `__Host-spectro-session=${user}-session`;
+}
+
+const hostedAuth: HostedAuthOptions = {
+  publicOrigin: origin,
+  csrfSecret: 'a-secret-with-at-least-thirty-two-bytes',
+  oidc: {
+    authorizationUrl: async () => new URL('https://issuer.example.test/authorize'),
+    exchange: async () => ({ issuer: 'https://issuer.example.test', subject: 'subject' }),
+  },
+  controlPlane: {
+    createLoginAttempt: async () => {},
+    consumeLoginAttempt: async () => undefined,
+    findOrCreateUser: async () => ownerId,
+    createSession: async () => 'owner-session',
+    resolveSession: async (token) =>
+      token === 'owner-session'
+        ? { userId: ownerId }
+        : token === 'member-session'
+          ? { userId: memberId }
+          : undefined,
+    authorizeProject: async () => undefined,
+    revokeSession: async () => {},
+  },
+};
+
+const app = createApiApp({
+  hostedAuth,
+  apiTokenStore: store,
+  machineTokenAuthorizer: store,
+  eventStore: { list: async () => ({ data: [] }) },
+});
+
+async function ownerHeaders(): Promise<Record<string, string>> {
+  const response = await app.inject({
+    method: 'GET',
+    url: '/v1/auth/session',
+    headers: { cookie: sessionCookie('owner') },
+  });
+  return {
+    cookie: sessionCookie('owner'),
+    origin,
+    'x-csrf-token': response.json<{ csrfToken: string }>().csrfToken,
+  };
+}
+
+function eventUrl(project: string, environment = 'production'): string {
+  return `/v1/projects/${project}/events?environment=${environment}&from=100&to=200`;
+}
+
+describe('Postgres API token integration', () => {
+  beforeAll(async () => {
+    await sql`
+      INSERT INTO console_users (id, email) VALUES
+      (${ownerId}, 'owner@example.test'), (${memberId}, 'member@example.test')
+    `;
+    await sql`
+      INSERT INTO organizations (id, name) VALUES
+      (${organizationId}, 'One'), (${otherOrganizationId}, 'Two')
+    `;
+    await sql`
+      INSERT INTO organization_memberships (organization_id, user_id, role) VALUES
+      (${organizationId}, ${ownerId}, 'owner'),
+      (${organizationId}, ${memberId}, 'member'),
+      (${otherOrganizationId}, ${ownerId}, 'owner')
+    `;
+    await sql`
+      INSERT INTO projects (id, organization_id, name) VALUES
+      (${projectId}, ${organizationId}, 'First'),
+      (${otherProjectId}, ${organizationId}, 'Second'),
+      (${foreignProjectId}, ${otherOrganizationId}, 'Foreign')
+    `;
+    await sql`
+      INSERT INTO project_environments (project_id, name) VALUES
+      (${projectId}, 'production'), (${projectId}, 'staging'),
+      (${otherProjectId}, 'production'), (${foreignProjectId}, 'production')
+    `;
+  });
+
+  afterAll(async () => {
+    await app.close();
+    await sql`DELETE FROM workspace_audit_log WHERE organization_id IN ${sql([organizationId, otherOrganizationId])}`;
+    await sql`
+      DELETE FROM api_token_environments WHERE token_id IN (
+        SELECT id FROM api_tokens WHERE organization_id IN ${sql([organizationId, otherOrganizationId])}
+      )
+    `;
+    await sql`
+      DELETE FROM api_token_projects WHERE token_id IN (
+        SELECT id FROM api_tokens WHERE organization_id IN ${sql([organizationId, otherOrganizationId])}
+      )
+    `;
+    await sql`DELETE FROM api_tokens WHERE organization_id IN ${sql([organizationId, otherOrganizationId])}`;
+    await sql`DELETE FROM project_environments WHERE project_id IN ${sql([projectId, otherProjectId, foreignProjectId])}`;
+    await sql`DELETE FROM projects WHERE id IN ${sql([projectId, otherProjectId, foreignProjectId])}`;
+    await sql`DELETE FROM organization_memberships WHERE organization_id IN ${sql([organizationId, otherOrganizationId])}`;
+    await sql`DELETE FROM organizations WHERE id IN ${sql([organizationId, otherOrganizationId])}`;
+    await sql`DELETE FROM console_users WHERE id IN ${sql([ownerId, memberId])}`;
+    await sql.end();
+  });
+
+  it('stores only a verifier, audits transactionally, enforces allowlists, and revokes', async () => {
+    const headers = await ownerHeaders();
+    const path = `/v1/organizations/${organizationId}/api-tokens`;
+    const created = await app.inject({
+      method: 'POST',
+      url: path,
+      headers,
+      payload: {
+        label: 'CI read',
+        scopes: ['telemetry:read'],
+        projectIds: [projectId],
+        environments: ['production'],
+        expiresInDays: 90,
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.headers['cache-control']).toBe('no-store');
+    const body = created.json<{ token: string; metadata: { id: string } }>();
+    expect(body.token).toMatch(/^spk_[A-Za-z0-9_-]{43}$/);
+    const [stored] = await sql<{ verifier: Buffer; token_hint: string; scopes: string[] }[]>`
+      SELECT verifier, token_hint, scopes FROM api_tokens WHERE id = ${body.metadata.id}
+    `;
+    expect(stored?.verifier).toEqual(createHash('sha256').update(body.token).digest());
+    expect(stored?.verifier.toString()).not.toContain(body.token);
+    expect(stored?.scopes).toEqual(['telemetry:read']);
+
+    const listed = await app.inject({
+      method: 'GET',
+      url: path,
+      headers: { cookie: sessionCookie('owner') },
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.body).not.toContain(body.token);
+    expect(listed.body).not.toContain('verifier');
+    expect(
+      listed.json<{ data: { projectIds: string[]; environments: string[] }[] }>().data[0],
+    ).toMatchObject({
+      projectIds: [projectId],
+      environments: ['production'],
+    });
+
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: eventUrl(projectId),
+          headers: { authorization: `Bearer ${body.token}` },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const deniedResponses = await Promise.all(
+      [eventUrl(otherProjectId), eventUrl(projectId, 'staging'), eventUrl(foreignProjectId)].map(
+        (url) =>
+          app.inject({
+            method: 'GET',
+            url,
+            headers: { authorization: `Bearer ${body.token}` },
+          }),
+      ),
+    );
+    expect(deniedResponses.map((response) => response.statusCode)).toEqual([403, 403, 403]);
+    await vi.waitFor(async () => {
+      const [used] = await sql<{ last_used_at: Date | null }[]>`
+        SELECT last_used_at FROM api_tokens WHERE id = ${body.metadata.id}
+      `;
+      expect(used?.last_used_at).not.toBeNull();
+    });
+
+    const memberDenied = await app.inject({
+      method: 'GET',
+      url: path,
+      headers: { cookie: sessionCookie('member') },
+    });
+    expect(memberDenied.statusCode).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `${path}/tok_missing`,
+          headers,
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/v1/organizations/${otherOrganizationId}/api-tokens/${body.metadata.id}`,
+          headers,
+        })
+      ).statusCode,
+    ).toBe(404);
+    const firstRevoke = await app.inject({
+      method: 'DELETE',
+      url: `${path}/${body.metadata.id}`,
+      headers,
+    });
+    const repeatedRevoke = await app.inject({
+      method: 'DELETE',
+      url: `${path}/${body.metadata.id}`,
+      headers,
+    });
+    expect(firstRevoke.statusCode).toBe(204);
+    expect(repeatedRevoke.statusCode).toBe(204);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: eventUrl(projectId),
+          headers: { authorization: `Bearer ${body.token}` },
+        })
+      ).statusCode,
+    ).toBe(401);
+    const audit = await sql<{ action: string; api_token_scopes: string[] }[]>`
+      SELECT action, api_token_scopes FROM workspace_audit_log
+      WHERE organization_id = ${organizationId} AND resource_id = ${body.metadata.id}
+      ORDER BY id
+    `;
+    expect(audit).toEqual([
+      { action: 'api_token.created', api_token_scopes: ['telemetry:read'] },
+      { action: 'api_token.revoked', api_token_scopes: ['telemetry:read'] },
+    ]);
+  });
+
+  it('keeps releases:write separate and supports explicit organization-wide eligibility', async () => {
+    const releaseOnly = await store.create({
+      userId: ownerId,
+      organizationId,
+      label: 'Release CI',
+      scopes: ['releases:write'],
+      projectIds: [],
+      environments: [],
+      expiresInDays: 30,
+    });
+    expect(
+      await store.authorize({
+        token: releaseOnly.token,
+        projectId,
+        environment: 'production',
+        scope: 'releases:write',
+      }),
+    ).toMatchObject({ status: 'authorized' });
+    expect(
+      await store.authorize({
+        token: releaseOnly.token,
+        projectId,
+        environment: 'production',
+        scope: 'telemetry:read',
+      }),
+    ).toEqual({ status: 'forbidden' });
+
+    const organizationWide = await store.create({
+      userId: ownerId,
+      organizationId,
+      label: 'Organization read',
+      scopes: ['telemetry:read'],
+      projectIds: [],
+      environments: [],
+      expiresInDays: 30,
+    });
+    const organizationAccess = await Promise.all(
+      [projectId, otherProjectId].map((project) =>
+        store.authorize({
+          token: organizationWide.token,
+          projectId: project,
+          environment: 'production',
+          scope: 'telemetry:read',
+        }),
+      ),
+    );
+    expect(organizationAccess).toEqual([
+      expect.objectContaining({ status: 'authorized' }),
+      expect.objectContaining({ status: 'authorized' }),
+    ]);
+    expect(
+      await store.authorize({
+        token: organizationWide.token,
+        projectId: foreignProjectId,
+        environment: 'production',
+        scope: 'telemetry:read',
+      }),
+    ).toEqual({ status: 'forbidden' });
+  });
+
+  it('rejects foreign allowlists, invalid lifetimes, expired tokens, and unknown browser keys', async () => {
+    await expect(
+      store.create({
+        userId: ownerId,
+        organizationId,
+        label: 'Foreign project',
+        scopes: ['telemetry:read'],
+        projectIds: [foreignProjectId],
+        environments: [],
+        expiresInDays: 90,
+      }),
+    ).rejects.toBeInstanceOf(ApiTokenRequestError);
+    await expect(
+      store.create({
+        userId: ownerId,
+        organizationId,
+        label: 'Missing environment',
+        scopes: ['telemetry:read'],
+        projectIds: [projectId],
+        environments: ['missing'],
+        expiresInDays: 90,
+      }),
+    ).rejects.toBeInstanceOf(ApiTokenRequestError);
+    await expect(
+      store.create({
+        userId: ownerId,
+        organizationId,
+        label: 'Too short',
+        scopes: ['telemetry:read'],
+        projectIds: [],
+        environments: [],
+        expiresAt: new Date(Date.now() + 60_000),
+      }),
+    ).rejects.toBeInstanceOf(ApiTokenRequestError);
+
+    const expired = await store.create({
+      userId: ownerId,
+      organizationId,
+      label: 'Expired',
+      scopes: ['telemetry:read'],
+      projectIds: [],
+      environments: [],
+      expiresInDays: 30,
+    });
+    await sql`
+      UPDATE api_tokens SET created_at = now() - interval '2 days',
+        expires_at = now() - interval '1 day'
+      WHERE id = ${expired.metadata.id}
+    `;
+    expect(
+      await store.authorize({
+        token: expired.token,
+        projectId,
+        environment: 'production',
+        scope: 'telemetry:read',
+      }),
+    ).toEqual({ status: 'unauthorized' });
+    expect(
+      await store.authorize({
+        token: `spk_${randomBytes(32).toString('base64url')}`,
+        projectId,
+        environment: 'production',
+        scope: 'telemetry:read',
+      }),
+    ).toEqual({ status: 'unauthorized' });
+  });
+
+  it('paginates by token ID and enforces scope integrity in PostgreSQL', async () => {
+    await store.create({
+      userId: ownerId,
+      organizationId,
+      label: 'Page one',
+      scopes: ['telemetry:read'],
+      projectIds: [],
+      environments: [],
+      expiresInDays: 30,
+    });
+    await store.create({
+      userId: ownerId,
+      organizationId,
+      label: 'Page two',
+      scopes: ['releases:write'],
+      projectIds: [],
+      environments: [],
+      expiresInDays: 30,
+    });
+    const first = await store.list({ userId: ownerId, organizationId, limit: 1 });
+    expect(first.data).toHaveLength(1);
+    expect(first.nextCursor).toBeDefined();
+    const second = await store.list({
+      userId: ownerId,
+      organizationId,
+      limit: 100,
+      ...(first.nextCursor === undefined ? {} : { cursor: first.nextCursor }),
+    });
+    expect(second.data.length).toBeGreaterThan(0);
+    expect(second.data.some((token) => token.id === first.data[0]?.id)).toBe(false);
+
+    await Promise.all(
+      [[], ['telemetry:read', 'telemetry:read'], ['telemetry:write']].map((scopes) =>
+        expect(
+          sql`
+            INSERT INTO api_tokens (
+              id, organization_id, label, verifier, token_hint, scopes, created_by
+            ) VALUES (
+              ${`tok_invalid_${randomBytes(8).toString('base64url')}`}, ${organizationId},
+              'Invalid', ${randomBytes(32)}, 'spk_…invalid', ${sql.array(scopes)}::text[], ${ownerId}
+            )
+          `,
+        ).rejects.toMatchObject({ code: '23514' }),
+      ),
+    );
+  });
+});

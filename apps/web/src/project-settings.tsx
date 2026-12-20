@@ -3,6 +3,7 @@ import { Link, useSearch } from '@tanstack/react-router';
 import { useState, type FormEvent, type ReactNode } from 'react';
 
 import { hostedConsole } from './auth-client.js';
+import { ApiTokensSettings } from './api-tokens-settings.js';
 import { ConsoleShell } from './console-shell.js';
 import type { ExplorerSearch } from './event-query.js';
 import { WorkspaceMembers } from './workspace-members.js';
@@ -37,9 +38,18 @@ export function ProjectSettings(): ReactNode {
           >
             Members
           </Link>
+          <Link
+            to="/settings"
+            search={{ ...scopeSearch, section: 'tokens' }}
+            aria-current={search.section === 'tokens' ? 'page' : undefined}
+          >
+            API tokens
+          </Link>
         </nav>
         {search.section === 'members' ? (
           <WorkspaceMembers search={search} />
+        ) : search.section === 'tokens' ? (
+          <ApiTokensSettings search={search} />
         ) : (
           <ProjectSettingsContent search={search} />
         )}

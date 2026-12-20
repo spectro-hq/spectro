@@ -9,6 +9,7 @@ PATCH /v1/projects/:projectId/issues/:fingerprint
 GET /v1/projects/:projectId/issues/:fingerprint/history
 GET /v1/projects/:projectId/performance
 GET /v1/projects/:projectId/network
+GET /v1/projects/:projectId/releases
 GET /v1/projects/:projectId/live
 ```
 
@@ -121,6 +122,34 @@ No email delivery is implemented: creators copy and send links themselves.
 Login accepts only `returnTo=/` or `/invite`; the path is bound to OIDC state.
 Optional `prompt=login` supports reauthentication without accepting arbitrary
 provider parameters. See [membership acceptance](../../docs/operations/organization-membership.md).
+
+## Scoped machine API tokens
+
+Migration `009_machine_api_tokens.sql` adds independently revocable Product API credentials for automation. Owners and Admins manage them through the hosted, cookie-authenticated control plane:
+
+| Method | Path                                           | Behavior                                                                                                          |
+| ------ | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| GET    | `/v1/organizations/:organizationId/api-tokens` | Lists metadata without verifiers or plaintext; `limit=1..100` (default 50) and an ID cursor                       |
+| POST   | same path                                      | Creates a token and returns `{ "token": "spk_…", "metadata": … }` once, with status 201                           |
+| DELETE | `.../api-tokens/:tokenId`                      | Revokes an organization token; repeated revocation returns 204 and only the first writes a revocation audit entry |
+
+POST and DELETE require the exact Console `Origin` and session-bound `X-CSRF-Token`; all management responses are `Cache-Control: no-store` and request bodies are capped at 8 KiB. Unknown organizations, nonmembers, Members, and Viewers receive 403. A token ID outside the path organization returns 404. Creation accepts a trimmed `label` (1–120 characters), at least one distinct scope, optional unique `projectIds` and `environments` allowlists, and either `expiresInDays` or an ISO `expiresAt`. Lifetime is bounded to 1–365 days and defaults to 90 days. Empty/omitted allowlists mean organization-wide eligibility for the granted scope; otherwise every project and environment must belong to the organization and selected projects. Creation/revocation, membership checks, and bounded scope audit metadata commit in one PostgreSQL transaction. Only a SHA-256 verifier and non-secret hint are stored.
+
+Automation sends `Authorization: Bearer spk_<secret>`. The initial scopes are exactly:
+
+- `telemetry:read`: read-only GET access to `/events`, `/issues`, `/issues/:fingerprint/history`, `/performance`, `/network`, `/releases`, and `/live` under a project, subject to the token allowlists and the existing query bounds.
+- `releases:write`: reserved for the release artifact registration/upload routes in the follow-up release workstream. It grants no telemetry read access and has no active upload route in this slice.
+
+Machine credentials are accepted only on routes that explicitly declare a capability. Issue PATCH, organization/token/member administration, invitations, write keys, and auth routes remain human-session-only. In hosted mode, any `Authorization` header on a machine-capable route takes precedence over the Console cookie: malformed, unknown, expired, or revoked credentials return 401 rather than falling back to the cookie. Scope, project, environment, or organization mismatch returns 403. Missing configuration and lookup failures fail closed with 503. Browser `project_write_keys` remain ingestion-only and cannot query the Product API.
+
+Each successfully authenticated machine token has an in-memory token-bucket limit of 120 requests per 60 seconds per API process. Excess requests return 429 `rate_limited` with `Retry-After`. `last_used_at` updates are best-effort, throttled to at most one write per five minutes, and never awaited by a valid query. Credentials, verifiers, raw authorization headers, and private storage errors are never echoed. The Console API Guide documents the implemented routes and examples without storing tokens in URLs or browser storage.
+
+Run the real PostgreSQL acceptance against a migrated database when Docker/PostgreSQL is available:
+
+```sh
+pnpm --filter @spectro/api migrate
+pnpm --filter @spectro/api exec vitest run src/postgres-api-tokens.integration.test.ts
+```
 
 ## Browser write keys
 

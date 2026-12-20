@@ -84,5 +84,8 @@ describe('ConsoleShell', () => {
     expect(markup).toContain(
       'href="/settings?organization=org_test&amp;project=prj_test&amp;environment=test&amp;range=30m&amp;source=live&amp;section=project"',
     );
+    expect(markup).toContain(
+      'href="/api-guide?organization=org_test&amp;project=prj_test&amp;environment=test&amp;range=30m&amp;source=live"',
+    );
   });
 });
