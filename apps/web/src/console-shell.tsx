@@ -91,10 +91,17 @@ export function ConsoleShell({
           <SpectroIcon name="settings" />
           <span>Settings</span>
         </Link>
-        <span className="rail-link" aria-disabled="true" title="API Guide">
+        <Link
+          className={`rail-link${title === 'API Guide' ? ' active' : ''}`}
+          to="/api-guide"
+          search={scopeSearch}
+          aria-current={title === 'API Guide' ? 'page' : undefined}
+          title="API Guide"
+          onClick={onNavigate}
+        >
           <SpectroIcon name="book" />
           <span>API Guide</span>
-        </span>
+        </Link>
       </nav>
     </>
   );

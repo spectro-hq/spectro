@@ -220,6 +220,20 @@ export function requireSameOriginCsrf(
   return true;
 }
 
+export function rejectAuthorizationOnHumanRoute(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): boolean {
+  if (request.headers.authorization === undefined) return false;
+  reply.code(403).send({
+    error: {
+      code: 'forbidden',
+      message: 'Machine credentials are not accepted on this endpoint.',
+    },
+  });
+  return true;
+}
+
 export async function requireConsoleSession(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -227,6 +241,7 @@ export async function requireConsoleSession(
   verifyCsrf = false,
 ): Promise<{ readonly userId: string } | undefined> {
   reply.header('cache-control', 'no-store');
+  if (rejectAuthorizationOnHumanRoute(request, reply)) return undefined;
   const token = sessionToken(request);
   try {
     const principal =
@@ -421,6 +436,7 @@ export function registerHostedAuth(app: FastifyInstance, options: HostedAuthOpti
 
   app.get('/v1/auth/session', async (request, reply) => {
     reply.header('cache-control', 'no-store');
+    if (rejectAuthorizationOnHumanRoute(request, reply)) return;
     const token = sessionToken(request);
     if (token === undefined) {
       return reply
@@ -447,6 +463,7 @@ export function registerHostedAuth(app: FastifyInstance, options: HostedAuthOpti
 
   app.post('/v1/auth/logout', async (request, reply) => {
     reply.header('cache-control', 'no-store');
+    if (rejectAuthorizationOnHumanRoute(request, reply)) return;
     const token = sessionToken(request);
     if (token === undefined) {
       return reply

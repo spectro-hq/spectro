@@ -210,7 +210,10 @@ function WorkspaceGate() {
 
   const projects = projectQueries.flatMap((query) => query.data ?? []);
   // Membership is organization-scoped and remains usable before a project exists.
-  if (pathname === '/settings' && searchParam('section') === 'members') {
+  if (
+    pathname === '/settings' &&
+    (searchParam('section') === 'members' || searchParam('section') === 'tokens')
+  ) {
     const requestedOrganization = searchParam('organization');
     if (organizations.some((item) => item.id === requestedOrganization))
       return <WorkspaceContent organizations={organizations} projects={projects} />;
@@ -268,11 +271,10 @@ export function buildWorkspaceSelectionHref(input: {
   const parameters = input.resetRouteState
     ? new URLSearchParams({ range: input.range })
     : new URLSearchParams(input.searchStr);
-  if (
-    input.pathname === '/settings' &&
-    new URLSearchParams(input.searchStr).get('section') === 'members'
-  )
-    parameters.set('section', 'members');
+  if (input.pathname === '/settings') {
+    const section = new URLSearchParams(input.searchStr).get('section');
+    if (section === 'members' || section === 'tokens') parameters.set('section', section);
+  }
   parameters.set('organization', input.project.organizationId);
   parameters.set('project', input.project.id);
   parameters.set('environment', input.environment);
@@ -525,6 +527,12 @@ const projectSettingsRoute = createRoute({
   validateSearch: parseSettingsSearch,
   component: ProjectSettings,
 });
+const apiGuideRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/api-guide',
+  validateSearch: parseExplorerSearch,
+  component: lazyRouteComponent(() => import('./api-guide.js'), 'ApiGuide'),
+});
 const liveRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/live',
@@ -550,6 +558,7 @@ const routeTree = rootRoute.addChildren([
   networkRoute,
   releaseRoute,
   projectSettingsRoute,
+  apiGuideRoute,
   liveRoute,
   schemaRoute,
   invitationRoute,

@@ -1,5 +1,14 @@
 import cors from '@fastify/cors';
 import {
+  createMachineRateLimiter,
+  parseMachineTokenAuthorization,
+  registerApiTokenRoutes,
+  type ApiTokenStore,
+  type MachineRateLimitOptions,
+  type MachineTokenAuthorizer,
+  type MachineTokenScope,
+} from './api-tokens.js';
+import {
   registerOrganizationMemberRoutes,
   type OrganizationMemberStore,
 } from './organization-members.js';
@@ -54,6 +63,7 @@ import {
 } from './releases.js';
 import {
   registerHostedAuth,
+  rejectAuthorizationOnHumanRoute,
   requireSameOriginCsrf,
   sessionToken,
   type HostedAuthOptions,
@@ -88,6 +98,10 @@ export interface ApiAppOptions {
   readonly workspaceStore?: WorkspaceStore;
   readonly organizationMemberStore?: OrganizationMemberStore;
   readonly projectWriteKeyStore?: ProjectWriteKeyStore;
+  readonly apiTokenStore?: ApiTokenStore;
+  readonly machineTokenAuthorizer?: MachineTokenAuthorizer;
+  readonly machineRateLimit?: MachineRateLimitOptions;
+  readonly machineLastUsedTouchIntervalMs?: number;
   readonly ingestionEndpoint?: string;
   readonly eventStore?: EventQueryStore;
   readonly liveStore?: LiveEventStore;
@@ -108,6 +122,13 @@ function validationIssues(issues: readonly { path: readonly PropertyKey[]; messa
   }));
 }
 
+interface MachineAccessContext {
+  readonly authorizer: MachineTokenAuthorizer | undefined;
+  readonly scope: MachineTokenScope;
+  readonly checkRateLimit: ReturnType<typeof createMachineRateLimiter>;
+  readonly lastUsedTouchIntervalMs: number;
+}
+
 async function authorizeProjectAccess(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -115,9 +136,94 @@ async function authorizeProjectAccess(
   projectId: string,
   hostedAuth?: HostedAuthOptions,
   action: 'project:read' | 'issue:write' = 'project:read',
-): Promise<{ readonly userId?: string } | undefined> {
+  machine?: MachineAccessContext,
+): Promise<{ readonly userId?: string; readonly tokenId?: string } | undefined> {
   if (hostedAuth !== undefined) {
     reply.header('cache-control', 'no-store');
+    const authorization = request.headers.authorization;
+    if (machine !== undefined && authorization !== undefined) {
+      const environment = z
+        .object({ environment: z.string().min(1).max(64) })
+        .safeParse(request.query);
+      if (!environment.success) {
+        reply.code(400).send({
+          error: { code: 'invalid_request', message: 'A valid environment is required.' },
+        });
+        return undefined;
+      }
+      const token = parseMachineTokenAuthorization(authorization);
+      const machineAuthorizer = machine.authorizer;
+      if (token === undefined) {
+        reply.code(401).send({
+          error: {
+            code: 'invalid_token',
+            message: 'The machine token is invalid, expired, or revoked.',
+          },
+        });
+        return undefined;
+      }
+      if (machineAuthorizer === undefined) {
+        reply.code(503).send({
+          error: {
+            code: 'authorization_unavailable',
+            message: 'Authorization is temporarily unavailable.',
+          },
+        });
+        return undefined;
+      }
+      try {
+        const result = await machineAuthorizer.authorize({
+          token,
+          projectId,
+          environment: environment.data.environment,
+          scope: machine.scope,
+        });
+        if (result.status === 'unauthorized') {
+          reply.code(401).send({
+            error: {
+              code: 'invalid_token',
+              message: 'The machine token is invalid, expired, or revoked.',
+            },
+          });
+          return undefined;
+        }
+        if (result.status === 'forbidden') {
+          reply.code(403).send({
+            error: { code: 'forbidden', message: 'Access to this project is denied.' },
+          });
+          return undefined;
+        }
+        const rateLimit = machine.checkRateLimit(result.tokenId);
+        if (!rateLimit.allowed) {
+          reply.header('retry-after', String(rateLimit.retryAfterSeconds));
+          reply.code(429).send({
+            error: {
+              code: 'rate_limited',
+              message: 'Machine token rate limit exceeded. Retry later.',
+            },
+          });
+          return undefined;
+        }
+        if (
+          result.lastUsedAt === null ||
+          Date.now() - result.lastUsedAt.getTime() >= machine.lastUsedTouchIntervalMs
+        ) {
+          void Promise.resolve()
+            .then(() => machineAuthorizer.touchLastUsed(result.tokenId))
+            .catch(() => undefined);
+        }
+        return { tokenId: result.tokenId };
+      } catch {
+        reply.code(503).send({
+          error: {
+            code: 'authorization_unavailable',
+            message: 'Authorization is temporarily unavailable.',
+          },
+        });
+        return undefined;
+      }
+    }
+    if (rejectAuthorizationOnHumanRoute(request, reply)) return undefined;
     const token = sessionToken(request);
     if (token === undefined) {
       reply
@@ -202,6 +308,12 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
   if (options.projectWriteKeyStore !== undefined && options.hostedAuth === undefined) {
     throw new Error('Project write-key management requires hosted authentication');
   }
+  if (options.apiTokenStore !== undefined && options.hostedAuth === undefined) {
+    throw new Error('API token management requires hosted authentication');
+  }
+  if (options.machineTokenAuthorizer !== undefined && options.hostedAuth === undefined) {
+    throw new Error('Machine token authentication requires hosted authentication');
+  }
   if (options.hostedAuth !== undefined && options.authorizer !== undefined) {
     throw new Error('Hosted and local authorization cannot be enabled together');
   }
@@ -216,11 +328,25 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
   const releaseStore =
     options.releaseStore ?? unavailableListStore<ReleaseListQuery, never>('Release');
   const issueLifecycleStore = options.issueLifecycleStore ?? defaultLifecycleStore;
+  const checkMachineRateLimit = createMachineRateLimiter(
+    options.machineRateLimit ?? { limit: 120, windowMs: 60_000 },
+  );
+  const lastUsedTouchIntervalMs = options.machineLastUsedTouchIntervalMs ?? 5 * 60 * 1_000;
+  if (!Number.isFinite(lastUsedTouchIntervalMs) || lastUsedTouchIntervalMs < 0) {
+    throw new Error('Machine last-used throttle configuration is invalid');
+  }
+  const machineAccess = (scope: MachineTokenScope): MachineAccessContext => ({
+    authorizer: options.machineTokenAuthorizer,
+    scope,
+    checkRateLimit: checkMachineRateLimit,
+    lastUsedTouchIntervalMs,
+  });
   void app.register(cors, { origin: false });
   if (options.hostedAuth !== undefined) {
     registerHostedAuth(app, options.hostedAuth);
     registerOrganizationMemberRoutes(app, options.hostedAuth, options.organizationMemberStore);
     registerWorkspaceRoutes(app, options.hostedAuth, options.workspaceStore);
+    registerApiTokenRoutes(app, options.hostedAuth, options.apiTokenStore);
     registerProjectWriteKeyRoutes(
       app,
       options.hostedAuth,
@@ -245,6 +371,8 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
         authorizer,
         path.data.projectId,
         options.hostedAuth,
+        'project:read',
+        machineAccess('telemetry:read'),
       ))
     )
       return;
@@ -303,6 +431,8 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
           authorizer,
           path.data.projectId,
           options.hostedAuth,
+          'project:read',
+          machineAccess('telemetry:read'),
         ))
       )
         return;
@@ -555,6 +685,8 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
         authorizer,
         path.data.projectId,
         options.hostedAuth,
+        'project:read',
+        machineAccess('telemetry:read'),
       ))
     )
       return;

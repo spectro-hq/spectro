@@ -11,15 +11,16 @@ describe('organization permissions', () => {
     'project:read',
     'issue:write',
     'project:manage',
+    'token:manage',
     'member:manage',
     'organization:delete',
   ];
 
   const expected: Record<OrganizationRole, readonly boolean[]> = {
-    owner: [true, true, true, true, true],
-    admin: [true, true, true, true, false],
-    member: [true, true, false, false, false],
-    viewer: [true, false, false, false, false],
+    owner: [true, true, true, true, true, true],
+    admin: [true, true, true, true, true, false],
+    member: [true, true, false, false, false, false],
+    viewer: [true, false, false, false, false, false],
   };
 
   it('keeps read, workflow, management, and ownership permissions separate', () => {

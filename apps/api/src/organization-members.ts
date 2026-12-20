@@ -1,7 +1,11 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 
-import { requireConsoleSession, type HostedAuthOptions } from './hosted-auth.js';
+import {
+  rejectAuthorizationOnHumanRoute,
+  requireConsoleSession,
+  type HostedAuthOptions,
+} from './hosted-auth.js';
 import type { OrganizationRole } from './organization-permissions.js';
 import type { WorkspacePage } from './workspaces.js';
 
@@ -216,6 +220,7 @@ export function registerOrganizationMemberRoutes(
   );
   app.post('/v1/invitations/claim', { bodyLimit: 8192 }, async (request, reply) => {
     reply.header('cache-control', 'no-store');
+    if (rejectAuthorizationOnHumanRoute(request, reply)) return;
     if (request.headers.origin !== auth.publicOrigin)
       return reply
         .code(403)
