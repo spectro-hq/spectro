@@ -27,6 +27,7 @@ import {
   countActiveEnrichedFilters,
   EMPTY_ENRICHED_FILTERS,
   fetchPerformanceTimeseries,
+  pickEnrichedFilterSearch,
   resolveQueryWindow,
 } from './timeseries-query.js';
 import { TrendChartPanel } from './trend-chart-panel.js';
@@ -584,10 +585,13 @@ export function PerformanceExplorer() {
                 to="/"
                 search={{
                   ...baseSearch,
+                  ...pickEnrichedFilterSearch(search),
                   type: 'performance',
                   name: metricEventName(selected.metric),
                   event: selected.latestEventId,
-                  ...(selected.latestRelease ? { release: selected.latestRelease } : {}),
+                  ...((search.release ?? selected.latestRelease)
+                    ? { release: search.release ?? selected.latestRelease }
+                    : {}),
                 }}
               >
                 Inspect performance events <span aria-hidden="true">→</span>

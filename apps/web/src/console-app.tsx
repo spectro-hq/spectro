@@ -82,6 +82,7 @@ import {
   EMPTY_ENRICHED_FILTERS,
   fetchEventsTimeseries,
   fetchIssuesTimeseries,
+  pickEnrichedFilterSearch,
   resolveQueryWindow,
   type EnrichedFilterSearch,
 } from './timeseries-query.js';
@@ -1973,7 +1974,10 @@ function IssueDetail({
         to="/"
         search={{
           ...pickBaseSearch(search),
+          ...pickEnrichedFilterSearch(search, { includeQuery: true }),
           type: 'error',
+          ...(search.name === undefined ? {} : { name: search.name }),
+          ...(search.release === undefined ? {} : { release: search.release }),
           fingerprint: issue.fingerprint,
           event: issue.latestEventId,
         }}

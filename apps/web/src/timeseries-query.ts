@@ -131,6 +131,24 @@ export function parseEnrichedFilterSearch(
   };
 }
 
+export function pickEnrichedFilterSearch(
+  filters: EnrichedFilterSearch,
+  options: { readonly includeQuery?: boolean } = {},
+): EnrichedFilterSearch {
+  const hasTagPair = filters.tagKey !== undefined && filters.tagValue !== undefined;
+  return {
+    ...(filters.userId === undefined ? {} : { userId: filters.userId }),
+    ...(filters.anonymousId === undefined ? {} : { anonymousId: filters.anonymousId }),
+    ...(filters.pagePath === undefined ? {} : { pagePath: filters.pagePath }),
+    ...(filters.traceId === undefined ? {} : { traceId: filters.traceId }),
+    ...(hasTagPair ? { tagKey: filters.tagKey, tagValue: filters.tagValue } : {}),
+    ...(filters.browserName === undefined ? {} : { browserName: filters.browserName }),
+    ...(filters.osName === undefined ? {} : { osName: filters.osName }),
+    ...(filters.deviceType === undefined ? {} : { deviceType: filters.deviceType }),
+    ...(options.includeQuery && filters.query !== undefined ? { query: filters.query } : {}),
+  };
+}
+
 export function enrichedFilterParams(
   filters: EnrichedFilterSearch,
 ): readonly (readonly [string, string | undefined])[] {
