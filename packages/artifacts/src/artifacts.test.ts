@@ -209,6 +209,70 @@ describe('Source Map v3 validation, parsing, and LRU cache', () => {
     expect(() => validateSourceMapV3(sampleMapJson, { maxMappingTokenCount: 2 })).toThrow(
       /mapping-token/i,
     );
+
+    // Truncated VLQ continuation bit ("g" has continuation bit 0x20 set with no following byte).
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({ version: 3, sources: ['a.ts'], names: [], mappings: 'g' }),
+      ),
+    ).toThrow(/truncated vlq/i);
+
+    // Invalid VLQ segment field counts (2, 3, and 6 fields).
+    for (const badMappings of ['AA', 'AAA', 'AAAAAA']) {
+      expect(() =>
+        validateSourceMapV3(
+          JSON.stringify({ version: 3, sources: ['a.ts'], names: ['n'], mappings: badMappings }),
+        ),
+      ).toThrow(/field count/i);
+    }
+
+    // Out-of-bounds source index and name index.
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({ version: 3, sources: ['a.ts'], names: [], mappings: 'ACAA' }),
+      ),
+    ).toThrow(/source index/i);
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({ version: 3, sources: ['a.ts'], names: ['onlyOne'], mappings: 'AAAAC' }),
+      ),
+    ).toThrow(/name index/i);
+
+    // Negative generated column, original line, and original column.
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({ version: 3, sources: ['a.ts'], names: [], mappings: 'D' }),
+      ),
+    ).toThrow(/generated column/i);
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({ version: 3, sources: ['a.ts'], names: [], mappings: 'AADA' }),
+      ),
+    ).toThrow(/original line/i);
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({ version: 3, sources: ['a.ts'], names: [], mappings: 'AAAD' }),
+      ),
+    ).toThrow(/original column/i);
+
+    // Overlapping/out-of-order indexed source map sections.
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({
+          version: 3,
+          sections: [
+            {
+              offset: { line: 2, column: 0 },
+              map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA' },
+            },
+            {
+              offset: { line: 1, column: 0 },
+              map: { version: 3, sources: ['b.ts'], names: [], mappings: 'AAAA' },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/strictly increasing/i);
   });
 
   it('maps Error v1 1-based line/column accurately and never retains sourcesContent', () => {

@@ -342,11 +342,21 @@ function decisionsMatch(a: SymbolicationDecision, b: SymbolicationDecision): boo
 }
 
 function mapBoundedFrames(
+  artifact: EligibleArtifactRecord,
   index: SourceMapIndex,
   frames: readonly StackFrame[],
 ): readonly SymbolicatedStackFrame[] {
   const bounded = frames.slice(0, DEFAULT_ARTIFACT_LIMITS.maxFramesPerEvent);
-  return bounded.map((frame) => mapStackFrame(index, frame));
+  return bounded.map((frame) => {
+    const framePath = artifactPathFromFrameFilename(frame.filename);
+    if (framePath !== artifact.artifactPath) {
+      return {
+        ...(frame.inApp === undefined ? {} : { inApp: frame.inApp }),
+        mapped: false,
+      };
+    }
+    return mapStackFrame(index, frame);
+  });
 }
 
 export class SymbolicationService {
@@ -409,7 +419,7 @@ export class SymbolicationService {
       throw new FrozenArtifactMissingError(decision.selectedArtifactId);
     }
     const index = await this.#loadSourceMap(artifact);
-    const mappedFrames = mapBoundedFrames(index, frames);
+    const mappedFrames = mapBoundedFrames(artifact, index, frames);
     return {
       errorFingerprint: decision.errorFingerprint,
       fingerprintVersion: decision.fingerprintVersion,
@@ -485,7 +495,7 @@ export class SymbolicationService {
         };
       } else {
         const index = await this.#loadSourceMap(selected);
-        const mappedFrames = mapBoundedFrames(index, frames);
+        const mappedFrames = mapBoundedFrames(selected, index, frames);
         const allGroupingMapped =
           groupingIndices.length > 0 &&
           groupingIndices.every((frameIdx) => mappedFrames[frameIdx]?.mapped === true);

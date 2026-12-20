@@ -1,4 +1,3 @@
-import { createArtifactBlobStoreFromEnv } from '@spectro/artifacts';
 import { createClient } from '@clickhouse/client';
 import { connect } from '@nats-io/transport-node';
 import postgres from 'postgres';
@@ -10,6 +9,7 @@ import {
 } from '@spectro/pipeline';
 
 import { ClickHouseProcessedEventWriter } from './clickhouse.js';
+import { resolveProcessorSymbolicationConfig } from './config.js';
 import { EventProcessor } from './processor.js';
 import { PostgresSymbolicationStore, SymbolicationService } from './symbolication.js';
 import { ProcessorWorker } from './worker.js';
@@ -20,20 +20,21 @@ process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
 
 const natsServers = process.env.SPECTRO_NATS_URL ?? 'nats://localhost:4222';
+const symbolicationConfig = resolveProcessorSymbolicationConfig(process.env);
 const clickhouse = createClient({
   url: process.env.SPECTRO_CLICKHOUSE_URL ?? 'http://localhost:8123',
   username: process.env.SPECTRO_CLICKHOUSE_USER ?? 'spectro',
   password: process.env.SPECTRO_CLICKHOUSE_PASSWORD ?? 'spectro_local',
   database: process.env.SPECTRO_CLICKHOUSE_DATABASE ?? 'spectro',
 });
-const postgresUrl = process.env.SPECTRO_POSTGRES_URL;
-const blobStore = createArtifactBlobStoreFromEnv(process.env);
-const controlPlaneSql = postgresUrl && blobStore ? postgres(postgresUrl, { max: 5 }) : undefined;
+const controlPlaneSql = symbolicationConfig.enabled
+  ? postgres(symbolicationConfig.postgresUrl, { max: 5 })
+  : undefined;
 const symbolication =
-  controlPlaneSql && blobStore
+  symbolicationConfig.enabled && controlPlaneSql !== undefined
     ? new SymbolicationService({
         store: new PostgresSymbolicationStore(controlPlaneSql),
-        blobStore,
+        blobStore: symbolicationConfig.blobStore,
       })
     : undefined;
 

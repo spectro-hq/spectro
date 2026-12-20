@@ -394,6 +394,34 @@ describe('release artifact two-phase upload routes', () => {
     expect(conflictRes.statusCode).toBe(409);
     expect(conflictRes.json().error.code).toBe('artifact_conflict');
 
+    // Truncated VLQ, invalid field count, and out-of-range source/name indices are rejected at stage time.
+    const invalidMaps = [
+      { version: 3, sources: ['a.ts'], names: [], mappings: 'g' },
+      { version: 3, sources: ['a.ts'], names: [], mappings: 'AA' },
+      { version: 3, sources: ['a.ts'], names: [], mappings: 'AAA' },
+      { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAAAA' },
+      { version: 3, sources: ['a.ts'], names: [], mappings: 'ACAA' },
+      { version: 3, sources: ['a.ts'], names: ['n'], mappings: 'AAAAC' },
+    ];
+    const invalidResponses = await Promise.all(
+      invalidMaps.map((badMap, idx) =>
+        app.inject({
+          method: 'POST',
+          url: '/v1/projects/prj_checkout/releases/1.2.3/artifacts/stage?environment=production',
+          headers: {
+            authorization: `Bearer ${WRITE_TOKEN}`,
+            'content-type': 'application/gzip',
+            'x-spectro-artifact-path': `/assets/bad-${idx}.js`,
+          },
+          payload: gzipSync(Buffer.from(JSON.stringify(badMap), 'utf8')),
+        }),
+      ),
+    );
+    for (const res of invalidResponses) {
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('invalid_source_map');
+    }
+
     await app.close();
   });
 });

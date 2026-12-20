@@ -133,7 +133,7 @@ describeIntegration('symbolication ACK-loss and MVCC race matrix (ADR-059)', () 
   beforeAll(async () => {
     blobDir = mkdtempSync(join(tmpdir(), 'spectro-sym-int-'));
     realBlobStore = new LocalArtifactBlobStore({ rootDir: blobDir });
-    await sql`INSERT INTO console_users (id, oidc_issuer, oidc_subject) VALUES (${userId}, 'https://issuer.test', ${`sub_${suffix}`})`;
+    await sql`INSERT INTO console_users (id, email) VALUES (${userId}, ${`sym_${suffix}@example.test`})`;
     await sql`INSERT INTO organizations (id, name) VALUES (${orgId}, 'Sym Org')`;
     await sql`INSERT INTO organization_memberships (organization_id, user_id, role) VALUES (${orgId}, ${userId}, 'owner')`;
     await sql`INSERT INTO projects (id, organization_id, name) VALUES (${projectId}, ${orgId}, 'Sym Project')`;
@@ -156,8 +156,16 @@ describeIntegration('symbolication ACK-loss and MVCC race matrix (ADR-059)', () 
     await sql`DELETE FROM release_artifacts WHERE project_id = ${projectId}`;
     await sql`DELETE FROM releases WHERE project_id = ${projectId}`;
     await sql`DELETE FROM workspace_audit_log WHERE organization_id = ${orgId}`;
-    await sql`DELETE FROM api_token_environments WHERE token_id = ${tokenId}`;
-    await sql`DELETE FROM api_token_projects WHERE token_id = ${tokenId}`;
+    await sql`
+      DELETE FROM api_token_environments WHERE token_id IN (
+        SELECT id FROM api_tokens WHERE organization_id = ${orgId}
+      )
+    `;
+    await sql`
+      DELETE FROM api_token_projects WHERE token_id IN (
+        SELECT id FROM api_tokens WHERE organization_id = ${orgId}
+      )
+    `;
     await sql`DELETE FROM api_tokens WHERE organization_id = ${orgId}`;
     await sql`DELETE FROM project_environments WHERE project_id = ${projectId}`;
     await sql`DELETE FROM projects WHERE id = ${projectId}`;
@@ -396,6 +404,77 @@ describeIntegration('symbolication ACK-loss and MVCC race matrix (ADR-059)', () 
 
     // Replay after lost ACK MUST STILL reuse the frozen v1 decision (zero v1 -> v2 drift!).
     const replayDelivery = makeDelivery(envelope, admittedAt);
+    await new ProcessorWorker({ next: async () => replayDelivery }, processor).runOnce();
+    expect(await queryFinalRow(eventId)).toEqual(firstRow);
+  });
+
+  it('Scenario 4: mixed-bundle stack leaves unrelated bundle frames unmapped and freezes partial/v1', async () => {
+    const symService = new SymbolicationService({
+      store: new PostgresSymbolicationStore(sql),
+      blobStore: realBlobStore,
+    });
+    let clockMs = 1_789_368_400_000;
+    const processor = new EventProcessor(
+      new ClickHouseProcessedEventWriter(clickhouse),
+      () => (clockMs += 1_000),
+      symService,
+    );
+
+    const eventId = uuidv7();
+    const admittedAt = 1_789_368_399_000;
+    const mixedEnvelope: Envelope = {
+      version: ENVELOPE_VERSION,
+      sentAt: 1_789_368_398_000,
+      items: [
+        {
+          type: 'event',
+          payload: {
+            id: eventId,
+            type: 'error',
+            name: 'runtime_error',
+            version: EVENT_VERSION,
+            timestamp: 1_789_368_398_000,
+            context: {
+              sdk: { name: '@spectro/browser', version: '0.1.0' },
+              project: { id: projectId },
+              environment: 'production',
+              release: { version: '1.0.0-s1' },
+            },
+            payload: {
+              mechanism: 'runtime',
+              name: 'TypeError',
+              message: 'Mixed bundle failure',
+              handled: false,
+              stack: [
+                {
+                  filename: 'https://shop.example/assets/app.js',
+                  function: 'e',
+                  line: 1,
+                  column: 1,
+                  inApp: true,
+                },
+                {
+                  filename: 'https://shop.example/assets/vendor.js',
+                  function: 'v',
+                  line: 1,
+                  column: 1,
+                  inApp: true,
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+
+    const firstDelivery = makeDelivery(mixedEnvelope, admittedAt);
+    await new ProcessorWorker({ next: async () => firstDelivery }, processor).runOnce();
+    const firstRow = await queryFinalRow(eventId);
+    expect(firstRow.symbolication_status).toBe('partial');
+    expect(firstRow.fingerprint_version).toBe(1);
+
+    symService.clearCache();
+    const replayDelivery = makeDelivery(mixedEnvelope, admittedAt);
     await new ProcessorWorker({ next: async () => replayDelivery }, processor).runOnce();
     expect(await queryFinalRow(eventId)).toEqual(firstRow);
   });

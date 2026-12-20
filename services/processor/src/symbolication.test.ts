@@ -318,6 +318,74 @@ describe('SymbolicationService and fingerprinting', () => {
     );
   });
 
+  it('does not apply selected artifact map to frames from unrelated bundles (mixed-bundle stack)', async () => {
+    const root = makeTempDir();
+    const blobStore = new LocalArtifactBlobStore({ rootDir: root });
+    const { decisions, artifacts, store } = createMemoryDecisionStore();
+    const { compressed, sha256Checksum } = gzipBytesWithChecksum(Buffer.from(mapJson, 'utf8'));
+    const stgKey = stagingBlobKey('stg_mixed_1');
+    const immKey = immutableBlobKey('prj_checkout', sha256Checksum);
+    await blobStore.putStaging(stgKey, compressed, sha256Checksum);
+    await blobStore.promoteToImmutable(stgKey, immKey, sha256Checksum);
+
+    artifacts.set('art_app', {
+      id: 'art_app',
+      projectId: 'prj_checkout',
+      releaseVersion: '1.0.0',
+      artifactPath: '/assets/app.js',
+      debugId: null,
+      blobKey: immKey,
+      sha256Checksum,
+    });
+
+    const service = new SymbolicationService({ store, blobStore });
+    const mixedEvent = createErrorEvent({
+      id: '01994f34-b106-79a3-9865-d835ac0347cd',
+      release: '1.0.0',
+      stack: [
+        {
+          filename: 'https://shop.example/assets/app.js',
+          function: 'a',
+          line: 1,
+          column: 1,
+          inApp: true,
+        },
+        {
+          // Overlapping line/column coordinates in an UNRELATED bundle must stay unmapped.
+          filename: 'https://shop.example/assets/vendor.js',
+          function: 'v',
+          line: 1,
+          column: 1,
+          inApp: true,
+        },
+      ],
+    });
+
+    const outcome = await service.symbolicate(mixedEvent);
+    expect(outcome.symbolication.status).toBe('partial');
+    expect(outcome.fingerprintVersion).toBe(1);
+    expect(outcome.errorFingerprint).toBe(createErrorFingerprint(mixedEvent.payload));
+    expect(outcome.symbolication.frames).toEqual([
+      {
+        originalFilename: 'src/checkout.ts',
+        originalFunction: 'submitOrder',
+        originalLineno: 42,
+        originalColno: 5,
+        inApp: true,
+        mapped: true,
+      },
+      {
+        inApp: true,
+        mapped: false,
+      },
+    ]);
+    expect(decisions.get(mixedEvent.id)?.symbolicationStatus).toBe('partial');
+
+    // Replay after clearing LRU cache returns identical partial/v1 result.
+    service.clearCache();
+    expect(await service.symbolicate(mixedEvent)).toEqual(outcome);
+  });
+
   it('freezes not_applicable for stackless errors', async () => {
     const root = makeTempDir();
     const blobStore = new LocalArtifactBlobStore({ rootDir: root });

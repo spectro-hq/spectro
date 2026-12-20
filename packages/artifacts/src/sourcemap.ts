@@ -236,6 +236,8 @@ function validateParsedMap(
     }
     let totalSources = 0;
     let totalTokens = 0;
+    let prevLine = -1;
+    let prevColumn = -1;
     for (const section of parsed.sections) {
       if (
         !isPlainObject(section) ||
@@ -261,6 +263,14 @@ function validateParsedMap(
           'Indexed source map offset must use non-negative integers.',
         );
       }
+      if (line < prevLine || (line === prevLine && column <= prevColumn)) {
+        throw new ArtifactValidationError(
+          'invalid_source_map',
+          'Indexed source map sections must have strictly increasing non-overlapping offsets.',
+        );
+      }
+      prevLine = line;
+      prevColumn = column;
       if (section.map.sections !== undefined) {
         throw new ArtifactValidationError(
           'invalid_source_map',
@@ -315,12 +325,22 @@ export function validateSourceMapV3(
     maxSectionCount: limits.maxSectionCount ?? DEFAULT_ARTIFACT_LIMITS.maxSectionCount,
     maxDebugIdLength: limits.maxDebugIdLength ?? DEFAULT_ARTIFACT_LIMITS.maxDebugIdLength,
   };
-  return validateParsedMap(parsed, effective).metadata;
+  const validated = validateParsedMap(parsed, effective);
+  // Fully decode all VLQ segments and verify semantic bounds during staging so
+  // no map accepted as eligible can ever fail parsing in services/processor.
+  if (validated.kind === 'regular') {
+    decodeMappingsIntoLines(validated.map, 0, 0, 0, 0, null);
+  } else {
+    for (const section of validated.map.sections) {
+      decodeMappingsIntoLines(section.map, section.offset.line, section.offset.column, 0, 0, null);
+    }
+  }
+  return validated.metadata;
 }
 
 /**
  * Decodes Base64 VLQ integers from `input` starting at `startIndex`.
- * Throws ArtifactValidationError on malformed or truncated sequences.
+ * Throws ArtifactValidationError on malformed, truncated, or overflowing sequences.
  */
 export function decodeVlqSegment(input: string, startIndex: number, endIndex: number): number[] {
   const values: number[] = [];
@@ -328,7 +348,7 @@ export function decodeVlqSegment(input: string, startIndex: number, endIndex: nu
 
   while (index < endIndex) {
     let result = 0;
-    let shift = 0;
+    let multiplier = 1;
     let continuation = true;
 
     while (continuation) {
@@ -349,9 +369,15 @@ export function decodeVlqSegment(input: string, startIndex: number, endIndex: nu
       }
       continuation = (digit & 32) !== 0;
       const chunk = digit & 31;
-      result += chunk << shift;
-      shift += 5;
-      if (shift > 30) {
+      result += chunk * multiplier;
+      multiplier *= 32;
+      if (multiplier > 0x4000_0000 && continuation) {
+        throw new ArtifactValidationError(
+          'invalid_source_map',
+          'VLQ integer overflow in mappings.',
+        );
+      }
+      if (!Number.isSafeInteger(result) || result > 0xffff_ffff) {
         throw new ArtifactValidationError(
           'invalid_source_map',
           'VLQ integer overflow in mappings.',
@@ -359,9 +385,9 @@ export function decodeVlqSegment(input: string, startIndex: number, endIndex: nu
       }
     }
 
-    const isNegative = (result & 1) === 1;
-    const shifted = result >> 1;
-    values.push(isNegative ? -shifted : shifted);
+    const isNegative = result % 2 === 1;
+    const magnitude = Math.floor(result / 2);
+    values.push(isNegative ? -magnitude : magnitude);
   }
 
   return values;
@@ -387,11 +413,11 @@ function decodeMappingsIntoLines(
   columnOffset: number,
   sourceBase: number,
   nameBase: number,
-  lines: DecodedSegment[][],
+  lines: DecodedSegment[][] | null,
 ): void {
   const mappings = map.mappings;
   let generatedLine = lineOffset;
-  let generatedColumn = lineOffset === generatedLine ? columnOffset : 0;
+  let generatedColumn = columnOffset;
   let sourceIndex = 0;
   let originalLine = 0;
   let originalColumn = 0;
@@ -410,38 +436,73 @@ function decodeMappingsIntoLines(
 
     if (segEnd > index) {
       const fields = decodeVlqSegment(mappings, index, segEnd);
-      if (fields.length > 0) {
-        generatedColumn += fields[0] ?? 0;
-        let segment: DecodedSegment;
-        if (fields.length >= 4) {
-          sourceIndex += fields[1] ?? 0;
-          originalLine += fields[2] ?? 0;
-          originalColumn += fields[3] ?? 0;
-          if (fields.length >= 5) {
-            nameIndex += fields[4] ?? 0;
-          }
-          const resolvedSourceIdx =
-            sourceIndex >= 0 && sourceIndex < map.sources.length ? sourceBase + sourceIndex : -1;
-          const resolvedNameIdx =
-            fields.length >= 5 && nameIndex >= 0 && nameIndex < map.names.length
-              ? nameBase + nameIndex
-              : -1;
-          segment = {
-            genCol: generatedColumn,
-            sourceIndex: resolvedSourceIdx,
-            origLine: originalLine,
-            origCol: originalColumn,
-            nameIndex: resolvedNameIdx,
-          };
-        } else {
-          segment = {
-            genCol: generatedColumn,
-            sourceIndex: -1,
-            origLine: -1,
-            origCol: -1,
-            nameIndex: -1,
-          };
+      if (fields.length !== 1 && fields.length !== 4 && fields.length !== 5) {
+        throw new ArtifactValidationError(
+          'invalid_source_map',
+          `Invalid VLQ segment field count (${fields.length}); expected 1, 4, or 5.`,
+        );
+      }
+
+      generatedColumn += fields[0] ?? 0;
+      if (!Number.isSafeInteger(generatedColumn) || generatedColumn < 0) {
+        throw new ArtifactValidationError(
+          'invalid_source_map',
+          'Source map generated column must be non-negative.',
+        );
+      }
+
+      let segment: DecodedSegment;
+      if (fields.length >= 4) {
+        sourceIndex += fields[1] ?? 0;
+        originalLine += fields[2] ?? 0;
+        originalColumn += fields[3] ?? 0;
+        if (sourceIndex < 0 || sourceIndex >= map.sources.length) {
+          throw new ArtifactValidationError(
+            'invalid_source_map',
+            'Source map segment references an out-of-range source index.',
+          );
         }
+        if (!Number.isSafeInteger(originalLine) || originalLine < 0) {
+          throw new ArtifactValidationError(
+            'invalid_source_map',
+            'Source map original line must be non-negative.',
+          );
+        }
+        if (!Number.isSafeInteger(originalColumn) || originalColumn < 0) {
+          throw new ArtifactValidationError(
+            'invalid_source_map',
+            'Source map original column must be non-negative.',
+          );
+        }
+        let resolvedNameIdx = -1;
+        if (fields.length === 5) {
+          nameIndex += fields[4] ?? 0;
+          if (nameIndex < 0 || nameIndex >= map.names.length) {
+            throw new ArtifactValidationError(
+              'invalid_source_map',
+              'Source map segment references an out-of-range name index.',
+            );
+          }
+          resolvedNameIdx = nameBase + nameIndex;
+        }
+        segment = {
+          genCol: generatedColumn,
+          sourceIndex: sourceBase + sourceIndex,
+          origLine: originalLine,
+          origCol: originalColumn,
+          nameIndex: resolvedNameIdx,
+        };
+      } else {
+        segment = {
+          genCol: generatedColumn,
+          sourceIndex: -1,
+          origLine: -1,
+          origCol: -1,
+          nameIndex: -1,
+        };
+      }
+
+      if (lines !== null) {
         let bucket = lines[generatedLine];
         if (bucket === undefined) {
           bucket = [];

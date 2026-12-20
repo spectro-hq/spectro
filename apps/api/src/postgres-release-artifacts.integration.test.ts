@@ -37,7 +37,7 @@ describeIntegration('PostgreSQL release artifacts and decision ledger', () => {
   beforeAll(async () => {
     blobDir = mkdtempSync(join(tmpdir(), 'spectro-pg-art-'));
     blobStore = new LocalArtifactBlobStore({ rootDir: blobDir });
-    await sql`INSERT INTO console_users (id, oidc_issuer, oidc_subject) VALUES (${userId}, 'https://issuer.test', ${`sub_${suffix}`})`;
+    await sql`INSERT INTO console_users (id, email) VALUES (${userId}, ${`art_${suffix}@example.test`})`;
     await sql`INSERT INTO organizations (id, name) VALUES (${orgId}, 'Artifacts Org')`;
     await sql`INSERT INTO organization_memberships (organization_id, user_id, role) VALUES (${orgId}, ${userId}, 'owner')`;
     await sql`INSERT INTO projects (id, organization_id, name) VALUES (${projectId}, ${orgId}, 'Web')`;
@@ -59,8 +59,16 @@ describeIntegration('PostgreSQL release artifacts and decision ledger', () => {
     await sql`DELETE FROM release_artifacts WHERE project_id = ${projectId}`;
     await sql`DELETE FROM releases WHERE project_id = ${projectId}`;
     await sql`DELETE FROM workspace_audit_log WHERE organization_id = ${orgId}`;
-    await sql`DELETE FROM api_token_environments WHERE token_id = ${tokenId}`;
-    await sql`DELETE FROM api_token_projects WHERE token_id = ${tokenId}`;
+    await sql`
+      DELETE FROM api_token_environments WHERE token_id IN (
+        SELECT id FROM api_tokens WHERE organization_id = ${orgId}
+      )
+    `;
+    await sql`
+      DELETE FROM api_token_projects WHERE token_id IN (
+        SELECT id FROM api_tokens WHERE organization_id = ${orgId}
+      )
+    `;
     await sql`DELETE FROM api_tokens WHERE organization_id = ${orgId}`;
     await sql`DELETE FROM project_environments WHERE project_id = ${projectId}`;
     await sql`DELETE FROM projects WHERE id = ${projectId}`;

@@ -247,6 +247,7 @@ try {
       SPECTRO_CLICKHOUSE_URL: 'http://clickhouse:8123',
       SPECTRO_CLICKHOUSE_USER: 'spectro_processor',
       SPECTRO_CLICKHOUSE_PASSWORD: secret('CLICKHOUSE_PROCESSOR_PASSWORD'),
+      SPECTRO_SYMBOLICATION_MODE: 'disabled',
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
