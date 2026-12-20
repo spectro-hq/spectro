@@ -4,6 +4,8 @@ import { createApiApp } from './app.js';
 import { StaticProjectAuthorizer } from './auth.js';
 import { ClickHouseEventQueryStore } from './clickhouse-events.js';
 import { ClickHouseIssueQueryStore } from './clickhouse-issues.js';
+import { ClickHouseNetworkQueryStore } from './clickhouse-network.js';
+import { ClickHousePerformanceQueryStore } from './clickhouse-performance.js';
 import { ClickHouseTimeseriesQueryStore } from './clickhouse-timeseries.js';
 import { eventListQuerySchema } from './events.js';
 import { issueListQuerySchema } from './issues.js';
@@ -217,6 +219,62 @@ describe('enriched search & dimension filter validation', () => {
       query: 'payment',
     });
     expect(calls[2]?.query).toContain('SETTINGS max_execution_time = 2');
+  });
+
+  it('applies ClickHouse execution guards unconditionally across all list stores without query', async () => {
+    const calls: string[] = [];
+    const client = {
+      query: async (request: {
+        readonly query: string;
+        readonly query_params: Record<string, unknown>;
+        readonly format: 'JSONEachRow';
+      }) => {
+        calls.push(request.query);
+        return { json: async () => [] };
+      },
+    };
+    const guards = { maxExecutionTimeSeconds: 3, maxRowsToRead: 1234, maxBytesToRead: 5678 };
+
+    await new ClickHouseEventQueryStore(client, guards).list({
+      projectId: 'prj_checkout',
+      environment: 'production',
+      from: baseFrom,
+      to: baseTo,
+      limit: 10,
+      tagKey: 'region',
+      tagValue: 'us-west',
+    });
+    await new ClickHouseIssueQueryStore(client, guards).list({
+      projectId: 'prj_checkout',
+      environment: 'production',
+      from: baseFrom,
+      to: baseTo,
+      limit: 10,
+      browserName: 'Chrome',
+    });
+    await new ClickHousePerformanceQueryStore(client, guards).list({
+      projectId: 'prj_checkout',
+      environment: 'production',
+      from: baseFrom,
+      to: baseTo,
+      limit: 10,
+      userId: 'usr_1',
+    });
+    await new ClickHouseNetworkQueryStore(client, guards).list({
+      projectId: 'prj_checkout',
+      environment: 'production',
+      from: baseFrom,
+      to: baseTo,
+      limit: 10,
+      deviceType: 'mobile',
+    });
+
+    expect(calls).toHaveLength(4);
+    for (const sql of calls) {
+      expect(sql).toContain(
+        "SETTINGS max_execution_time = 3, max_rows_to_read = 1234, max_bytes_to_read = 5678, read_overflow_mode = 'throw'",
+      );
+    }
   });
 });
 

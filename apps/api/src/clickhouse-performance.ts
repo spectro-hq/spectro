@@ -12,9 +12,12 @@ import {
   appendDimensionFilterClauses,
   baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
+  clickHouseExecutionSettingsClause,
   nonNegativeFiniteNumberSchema,
   nonNegativeSafeIntegerSchema,
   paginateClickHouseRows,
+  resolveClickHouseExecutionGuards,
+  type ClickHouseExecutionGuards,
   type ClickHouseJsonEachRowClient,
 } from './clickhouse-shared.js';
 
@@ -60,9 +63,14 @@ function toGroup(row: z.infer<typeof rowSchema>): PerformanceGroup {
 
 export class ClickHousePerformanceQueryStore implements PerformanceQueryStore {
   readonly #client: ClickHousePerformanceQueryClient;
+  readonly #guards: ClickHouseExecutionGuards;
 
-  constructor(client: ClickHousePerformanceQueryClient) {
+  constructor(
+    client: ClickHousePerformanceQueryClient,
+    guards: Partial<ClickHouseExecutionGuards> = {},
+  ) {
     this.#client = client;
+    this.#guards = resolveClickHouseExecutionGuards(guards);
   }
 
   async list(query: PerformanceListQuery): Promise<PerformanceListPage> {
@@ -120,6 +128,7 @@ export class ClickHousePerformanceQueryStore implements PerformanceQueryStore {
         ${cursorClause}
         ORDER BY last_seen_ms DESC, metric DESC, page_path DESC
         LIMIT {rowLimit:UInt16}
+        ${clickHouseExecutionSettingsClause(this.#guards)}
       `,
       query_params: parameters,
       format: 'JSONEachRow',

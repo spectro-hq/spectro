@@ -43,6 +43,7 @@ import {
 } from './timeseries-query.js';
 import {
   buildTrendChartOption,
+  escapeTooltipHtml,
   extractBrushRange,
   TrendChartCanvas,
 } from './trend-chart-canvas.js';
@@ -127,6 +128,48 @@ describe('Trend chart option, brush mapping, and lifecycle', () => {
     expect(
       tooltip.formatter([{ dataIndex: 1, seriesIndex: 0, seriesName: 'P75 (ms)', value: null }]),
     ).toContain('No samples');
+  });
+
+  it('escapes untrusted release series names and rejects unsafe tooltip color values (XSS regression)', () => {
+    const payload = '<img src=x onerror=alert(1)>';
+    expect(escapeTooltipHtml(`&<>"'`)).toBe('&amp;&lt;&gt;&quot;&#39;');
+    const option = buildTrendChartOption({
+      interval: '5m',
+      timestamps: [Date.UTC(2026, 11, 1, 10, 0)],
+      series: [
+        {
+          id: payload,
+          name: payload,
+          type: 'line',
+          data: [3],
+          unit: 'errors',
+        },
+      ],
+      colors,
+      reducedMotion: true,
+    });
+    const tooltip = option.tooltip as { formatter: (params: unknown) => string };
+    const html = tooltip.formatter([
+      {
+        dataIndex: 0,
+        seriesIndex: 0,
+        seriesName: payload,
+        value: 3,
+        color: 'red;background-image:url(javascript:alert(1))',
+        marker: '<script>alert(1)</script>',
+      },
+    ]);
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('<script');
+    expect(html).not.toContain('javascript:');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(html).toContain(`background-color:${colors.page}`);
+
+    const parsed = document.createElement('div');
+    parsed.innerHTML = html;
+    expect(parsed.querySelector('img')).toBeNull();
+    expect(parsed.querySelector('script')).toBeNull();
+    expect(parsed.textContent).toContain(payload);
   });
 
   it('maps brushEnd coordRange indices to UTC epoch bounds', () => {

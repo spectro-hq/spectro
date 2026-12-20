@@ -173,10 +173,6 @@ export class ClickHouseEventQueryStore implements EventQueryStore {
 
   async list(query: EventListQuery): Promise<EventListPage> {
     const filter = filterClause(query);
-    const settingsClause =
-      query.query === undefined
-        ? ''
-        : `\n        ${clickHouseExecutionSettingsClause(this.#guards)}`;
     const result = await this.#client.query({
       query: `
         SELECT
@@ -196,7 +192,8 @@ export class ClickHouseEventQueryStore implements EventQueryStore {
         FROM ${CLICKHOUSE_EVENTS_TABLE} FINAL
         WHERE ${filter.sql}
         ORDER BY timestamp_ms DESC, event_id DESC
-        LIMIT {rowLimit:UInt16}${settingsClause}
+        LIMIT {rowLimit:UInt16}
+        ${clickHouseExecutionSettingsClause(this.#guards)}
       `,
       query_params: filter.parameters,
       format: 'JSONEachRow',

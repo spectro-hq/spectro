@@ -121,6 +121,25 @@ EOS
 # disruption would not be announced).
 remote "cd '$release_dir' && $compose run --rm --no-deps migrate"
 
+# Apply additive ClickHouse migrations in lexical order against the existing
+# running container without recreating it or passing credentials on host argv.
+# No extra migration table is created inside the `spectro` database.
+remote_script -- "$release_dir" <<'EOS'
+set -eu
+release_dir=$1
+migrations_dir=$release_dir/infra/docker/clickhouse/migrations
+[ -d "$migrations_dir" ] || exit 0
+LC_ALL=C
+export LC_ALL
+for file in "$migrations_dir"/*.sql; do
+  [ -f "$file" ] || continue
+  printf 'Applying ClickHouse migration %s\n' "$(basename "$file")"
+  docker exec -i spectro-staging-clickhouse-1 \
+    sh -c 'exec clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --multiquery' \
+    < "$file"
+done
+EOS
+
 printf 'Rolling %s\n' "$app_services"
 remote "cd '$release_dir' && timeout 300 $compose up -d --no-deps --no-build --wait --wait-timeout 120 $app_services"
 

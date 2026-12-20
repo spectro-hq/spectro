@@ -379,6 +379,10 @@ describeIntegration('ADR-061 time-series and enriched search with real ClickHous
 
     const guardedApp = createApiApp({
       authorizer: new StaticProjectAuthorizer({ projectId, token: 'guard-secret' }),
+      eventStore: new ClickHouseEventQueryStore(client, {
+        maxRowsToRead: 1,
+        maxBytesToRead: 1,
+      }),
       timeseriesStore: new ClickHouseTimeseriesQueryStore(client, {
         maxRowsToRead: 1,
         maxBytesToRead: 1,
@@ -392,8 +396,133 @@ describeIntegration('ADR-061 time-series and enriched search with real ClickHous
       expect(guardFailure.statusCode).toBe(503);
       expect(guardFailure.json().error.code).toBe('query_unavailable');
       expect(guardFailure.body).not.toContain('max_rows_to_read');
+
+      const eventListGuardFailure = await guardedApp.inject({
+        url: `/v1/projects/${projectId}/events?environment=${env}&from=${bucket0}&to=${bucket2}&browserName=Chrome`,
+        headers: { authorization: 'Bearer guard-secret' },
+      });
+      expect(eventListGuardFailure.statusCode).toBe(503);
+      expect(eventListGuardFailure.json().error.code).toBe('query_unavailable');
+      expect(eventListGuardFailure.body).not.toContain('max_rows_to_read');
     } finally {
       await guardedApp.close();
+    }
+  });
+
+  it('upgrades a pre-002 events_v1 table in an isolated temp database and preserves spectro table invariant', async () => {
+    const upgradeDb = `spectro_upgrade_${uuidv7().replaceAll('-', '')}`;
+    const migrationPath = fileURLToPath(
+      new URL(
+        '../../infra/docker/clickhouse/migrations/002_events_v1_environment_dimensions.sql',
+        import.meta.url,
+      ),
+    );
+    const migrationSql = (await readFile(migrationPath, 'utf8')).replaceAll(
+      'spectro.events_v1',
+      `${upgradeDb}.events_v1`,
+    );
+
+    await client.command({ query: `CREATE DATABASE IF NOT EXISTS ${upgradeDb}` });
+    try {
+      await client.command({
+        query: `
+          CREATE TABLE ${upgradeDb}.events_v1
+          (
+            event_id UUID,
+            event_version UInt16,
+            event_type LowCardinality(String),
+            event_name LowCardinality(String),
+            timestamp_ms UInt64,
+            event_time DateTime64(3, 'UTC') MATERIALIZED fromUnixTimestamp64Milli(timestamp_ms),
+            envelope_sent_at_ms UInt64,
+            processed_at_ms UInt64,
+            processed_at DateTime64(3, 'UTC') MATERIALIZED fromUnixTimestamp64Milli(processed_at_ms),
+            processing_version UInt16,
+            project_id String,
+            environment LowCardinality(String),
+            sdk_name LowCardinality(String),
+            sdk_version String,
+            session_id String,
+            user_id String,
+            anonymous_id String,
+            page_id String,
+            page_url String,
+            page_path String,
+            release_version String,
+            trace_id String,
+            tags Map(String, String),
+            error_fingerprint String,
+            context_json String CODEC(ZSTD(3)),
+            payload_json String CODEC(ZSTD(3))
+          )
+          ENGINE = ReplacingMergeTree(processed_at_ms)
+          PARTITION BY toYYYYMM(event_time)
+          ORDER BY (project_id, environment, toDate(event_time), event_type, event_name, event_id)
+        `,
+      });
+
+      const ts = Date.UTC(2026, 11, 10, 12, 0, 0);
+      await client.insert({
+        table: `${upgradeDb}.events_v1`,
+        format: 'JSONEachRow',
+        values: [
+          makeRow({
+            id: uuidv7(),
+            projectId: 'prj_upgrade',
+            environment: 'staging',
+            type: 'custom',
+            name: 'pre_migration_event',
+            timestamp: ts,
+            browserName: 'Firefox',
+            osName: 'Linux',
+            deviceType: 'desktop',
+            payload: { properties: { ok: true } },
+          }),
+        ],
+      });
+
+      for (const statement of migrationSql
+        .split(';')
+        .map((part) =>
+          part
+            .split('\n')
+            .filter((line) => !line.trimStart().startsWith('--'))
+            .join('\n')
+            .trim(),
+        )
+        .filter(Boolean)) {
+        // oxlint-disable-next-line no-await-in-loop -- ALTER TABLE statements on the same table must execute in order.
+        await client.command({ query: statement });
+      }
+
+      // Pre-backfill query succeeds (unmaterialized part defaults to '').
+      const beforeRes = await client.query({
+        query: `SELECT count() AS total FROM ${upgradeDb}.events_v1 FINAL WHERE browser_name = 'Firefox'`,
+        format: 'JSONEachRow',
+      });
+      const beforeRows = await beforeRes.json<{ total: string }>();
+      expect(Number(beforeRows[0]?.total)).toBe(0);
+
+      await client.command({
+        query: `ALTER TABLE ${upgradeDb}.events_v1 MATERIALIZE COLUMN browser_name IN PARTITION '202612', MATERIALIZE COLUMN os_name IN PARTITION '202612', MATERIALIZE COLUMN device_type IN PARTITION '202612' SETTINGS mutations_sync = 1`,
+      });
+
+      const afterRes = await client.query({
+        query: `SELECT count() AS total FROM ${upgradeDb}.events_v1 FINAL WHERE browser_name = 'Firefox' AND os_name = 'Linux' AND device_type = 'desktop'`,
+        format: 'JSONEachRow',
+      });
+      const afterRows = await afterRes.json<{ total: string }>();
+      expect(Number(afterRows[0]?.total)).toBe(1);
+
+      const spectroTablesRes = await client.query({
+        query:
+          "SELECT arrayStringConcat(arraySort(groupArray(name)), ',') AS tables FROM system.tables WHERE database = 'spectro'",
+        format: 'JSONEachRow',
+      });
+      const spectroTables = await spectroTablesRes.json<{ tables: string }>();
+      expect(spectroTables[0]?.tables).toBe('events_v1');
+    } finally {
+      await client.command({ query: `DROP DATABASE IF EXISTS ${upgradeDb}` });
     }
   });
 });

@@ -12,7 +12,11 @@
    additive `MATERIALIZED LowCardinality(String)` columns (`browser_name`, `os_name`, `device_type`)
    added under [ADR-061](../../../docs/adr/ADR-061_TIME_SERIES_QUERIES_SEARCH_AND_ECHARTS.md).
 2. `migrations/002_events_v1_environment_dimensions.sql` — idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`
-   migration for existing deployments.
+   migration for existing deployments. Apply ordered migrations locally with `pnpm migrate:clickhouse`
+   (uses `SPECTRO_CLICKHOUSE_ADMIN_USER` / `SPECTRO_CLICKHOUSE_ADMIN_PASSWORD`, falling back to
+   `SPECTRO_CLICKHOUSE_USER` / `SPECTRO_CLICKHOUSE_PASSWORD`); `scripts/deploy-staging.sh` streams
+   each sorted SQL file into the existing `spectro-staging-clickhouse-1` container before rolling
+   app services without recreating data containers.
 
 ## Backfilling historical partitions (`002_events_v1_environment_dimensions.sql`)
 

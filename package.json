@@ -16,6 +16,7 @@
     "dev": "pnpm --parallel --filter @spectro/web --filter @spectro/api --filter @spectro/ingest --filter @spectro/processor dev",
     "infra:up": "docker compose -f infra/docker/compose.yaml up -d --wait",
     "infra:down": "docker compose -f infra/docker/compose.yaml down",
+    "migrate:clickhouse": "node scripts/migrate-clickhouse.mjs",
     "pipeline:status": "node services/processor/dist/status.js",
     "test:integration": "SPECTRO_INTEGRATION=1 pnpm --filter @spectro/integration-tests test && pnpm --filter @spectro/api test:integration && pnpm test:ops",
     "test:ops": "node --test tests/operations/*.test.mjs",

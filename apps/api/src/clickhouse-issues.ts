@@ -96,11 +96,6 @@ export class ClickHouseIssueQueryStore implements IssueQueryStore {
       parameters.cursorLastSeen = String(query.cursor.lastSeen);
       parameters.cursorFingerprint = query.cursor.fingerprint;
     }
-    const settingsClause =
-      query.query === undefined
-        ? ''
-        : `\n        ${clickHouseExecutionSettingsClause(this.#guards)}`;
-
     const result = await this.#client.query({
       query: `
         SELECT
@@ -120,7 +115,8 @@ export class ClickHouseIssueQueryStore implements IssueQueryStore {
         GROUP BY error_fingerprint
         ${cursorClause}
         ORDER BY last_seen_ms DESC, error_fingerprint DESC
-        LIMIT {rowLimit:UInt16}${settingsClause}
+        LIMIT {rowLimit:UInt16}
+        ${clickHouseExecutionSettingsClause(this.#guards)}
       `,
       query_params: parameters,
       format: 'JSONEachRow',

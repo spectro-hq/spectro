@@ -109,6 +109,27 @@ function useDocumentThemeColors(): ReturnType<typeof readChartThemeColors> {
   return colors;
 }
 
+export function escapeTooltipHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function safeCssColor(value: string | undefined, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) return trimmed;
+  if (
+    /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return fallback;
+}
+
 export function buildTrendChartOption(input: {
   readonly interval: TimeseriesInterval;
   readonly timestamps: readonly number[];
@@ -176,13 +197,13 @@ export function buildTrendChartOption(input: {
         const header =
           timestamp === undefined
             ? ''
-            : `<div style="margin-bottom:4px;font-weight:600">${formatUtcShort(timestamp)} UTC</div>`;
+            : `<div style="margin-bottom:4px;font-weight:600">${escapeTooltipHtml(formatUtcShort(timestamp))} UTC</div>`;
         const lines = items.map((entry) => {
           const record = entry as {
             seriesName?: string;
             seriesIndex?: number;
             value?: number | null;
-            marker?: string;
+            color?: string;
           };
           const unit = input.series[record.seriesIndex ?? -1]?.unit;
           const formatted =
@@ -195,7 +216,10 @@ export function buildTrendChartOption(input: {
                   : unit
                     ? `${Math.round(record.value).toLocaleString()} ${unit}`
                     : record.value.toLocaleString();
-          return `<div>${record.marker ?? ''}${record.seriesName ?? ''}: <strong>${formatted}</strong></div>`;
+          const dotColor = safeCssColor(record.color, input.colors.page);
+          const safeName = escapeTooltipHtml(record.seriesName ?? '');
+          const safeValue = escapeTooltipHtml(formatted);
+          return `<div><span style="display:inline-block;margin-right:6px;border-radius:50%;width:8px;height:8px;background-color:${dotColor}"></span>${safeName}: <strong>${safeValue}</strong></div>`;
         });
         return `${header}${lines.join('')}`;
       },
