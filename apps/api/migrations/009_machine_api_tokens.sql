@@ -20,26 +20,86 @@ CREATE TABLE api_tokens (
   CHECK (expires_at <= created_at + interval '365 days')
 );
 
+ALTER TABLE api_tokens
+  ADD CONSTRAINT api_tokens_id_organization_unique UNIQUE (id, organization_id);
+ALTER TABLE projects
+  ADD CONSTRAINT projects_id_organization_unique UNIQUE (id, organization_id);
+
 CREATE INDEX api_tokens_organization_list_idx ON api_tokens (organization_id, id);
 CREATE INDEX api_tokens_active_lookup_idx ON api_tokens (verifier)
   WHERE revoked_at IS NULL;
 
 CREATE TABLE api_token_projects (
-  token_id varchar(128) NOT NULL REFERENCES api_tokens (id) ON DELETE CASCADE,
-  project_id varchar(128) NOT NULL REFERENCES projects (id),
-  PRIMARY KEY (token_id, project_id)
+  token_id varchar(128) NOT NULL,
+  organization_id varchar(128) NOT NULL,
+  project_id varchar(128) NOT NULL,
+  PRIMARY KEY (token_id, project_id),
+  FOREIGN KEY (token_id, organization_id)
+    REFERENCES api_tokens (id, organization_id) ON DELETE CASCADE,
+  FOREIGN KEY (project_id, organization_id)
+    REFERENCES projects (id, organization_id)
 );
 
 CREATE INDEX api_token_projects_project_idx ON api_token_projects (project_id, token_id);
 
 CREATE TABLE api_token_environments (
   token_id varchar(128) NOT NULL REFERENCES api_tokens (id) ON DELETE CASCADE,
-  environment varchar(64) NOT NULL CHECK (char_length(trim(environment)) > 0),
+  environment varchar(64) NOT NULL CHECK (
+    environment = trim(environment) AND char_length(environment) BETWEEN 1 AND 64
+  ),
   PRIMARY KEY (token_id, environment)
 );
 
 CREATE INDEX api_token_environments_environment_idx
   ON api_token_environments (environment, token_id);
+
+CREATE FUNCTION validate_api_token_environment_allowlist()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  target_token_id varchar(128);
+BEGIN
+  target_token_id := NEW.token_id;
+  IF EXISTS (
+    SELECT 1
+    FROM api_token_environments AS allowed
+    WHERE allowed.token_id = target_token_id
+      AND NOT EXISTS (
+        SELECT 1
+        FROM api_tokens AS token
+        JOIN projects AS project ON project.organization_id = token.organization_id
+        JOIN project_environments AS environment ON environment.project_id = project.id
+        WHERE token.id = target_token_id
+          AND environment.name = allowed.environment
+          AND (
+            NOT EXISTS (
+              SELECT 1 FROM api_token_projects AS restriction
+              WHERE restriction.token_id = target_token_id
+            )
+            OR EXISTS (
+              SELECT 1 FROM api_token_projects AS restriction
+              WHERE restriction.token_id = target_token_id
+                AND restriction.project_id = project.id
+            )
+          )
+      )
+  ) THEN
+    RAISE EXCEPTION 'API token environment allowlist does not match its organization and projects';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER api_token_environments_allowlist_check
+  AFTER INSERT OR UPDATE ON api_token_environments
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION validate_api_token_environment_allowlist();
+
+CREATE CONSTRAINT TRIGGER api_token_projects_allowlist_check
+  AFTER INSERT OR UPDATE ON api_token_projects
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION validate_api_token_environment_allowlist();
 
 ALTER TABLE workspace_audit_log DROP CONSTRAINT workspace_audit_log_action_check;
 ALTER TABLE workspace_audit_log ADD CONSTRAINT workspace_audit_log_action_check

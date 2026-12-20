@@ -245,7 +245,11 @@ export class PostgresApiTokenStore implements ApiTokenStore, MachineTokenAuthori
       if (input.projectIds.length > 0) {
         await sql`
           INSERT INTO api_token_projects ${sql(
-            input.projectIds.map((projectId) => ({ token_id: id, project_id: projectId })),
+            input.projectIds.map((projectId) => ({
+              token_id: id,
+              organization_id: input.organizationId,
+              project_id: projectId,
+            })),
           )}
         `;
       }

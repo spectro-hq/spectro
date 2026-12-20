@@ -10,6 +10,8 @@ import {
   type MachineTokenAuthorizer,
 } from './api-tokens.js';
 import type { HostedAuthOptions } from './hosted-auth.js';
+import type { IssueLifecycleStore } from './issue-lifecycle.js';
+import type { WorkspaceStore } from './workspaces.js';
 
 const origin = 'https://console.spectro.example';
 const cookie = '__Host-spectro-session=test-session';
@@ -53,7 +55,7 @@ function hostedAuth(overrides: Partial<HostedAuthOptions['controlPlane']> = {}):
       authorizeProject: vi.fn<HostedAuthOptions['controlPlane']['authorizeProject']>(async () => ({
         userId: 'usr_owner',
       })),
-      revokeSession: async () => {},
+      revokeSession: vi.fn<HostedAuthOptions['controlPlane']['revokeSession']>(async () => {}),
       ...overrides,
     },
   };
@@ -66,13 +68,34 @@ async function setup() {
     create: vi.fn<ApiTokenStore['create']>(async () => ({ token: rawToken, metadata })),
     revoke: vi.fn<ApiTokenStore['revoke']>(async () => {}),
   };
-  const app = createApiApp({ hostedAuth: auth, apiTokenStore: store });
+  const workspaceStore: WorkspaceStore = {
+    listOrganizations: vi.fn<WorkspaceStore['listOrganizations']>(async () => ({ data: [] })),
+    createOrganization: vi.fn<WorkspaceStore['createOrganization']>(async () => ({
+      id: 'org_new',
+      name: 'New',
+      role: 'owner',
+    })),
+    listProjects: vi.fn<WorkspaceStore['listProjects']>(async () => ({ data: [] })),
+    createProject: vi.fn<WorkspaceStore['createProject']>(async () => {
+      throw new Error('not used');
+    }),
+  };
+  const machineTokenAuthorizer = authorizedAuthorizer();
+  const app = createApiApp({
+    hostedAuth: auth,
+    apiTokenStore: store,
+    machineTokenAuthorizer,
+    workspaceStore,
+  });
   apps.push(app);
   const session = await app.inject({ method: 'GET', url: '/v1/auth/session', headers: { cookie } });
   const csrf = session.json<{ csrfToken: string }>().csrfToken;
   return {
     app,
+    auth,
     store,
+    workspaceStore,
+    machineTokenAuthorizer,
     headers: { cookie, origin, 'x-csrf-token': csrf },
     path: '/v1/organizations/org_one/api-tokens',
   };
@@ -127,7 +150,7 @@ describe('organization API token management', () => {
           headers: { authorization: `Bearer ${rawToken}` },
         })
       ).statusCode,
-    ).toBe(401);
+    ).toBe(403);
     for (const invalidHeaders of [
       { cookie, origin },
       { ...headers, origin: 'https://attacker.example' },
@@ -145,6 +168,49 @@ describe('organization API token management', () => {
     }
     expect(store.create).not.toHaveBeenCalled();
     expect(store.revoke).not.toHaveBeenCalled();
+  });
+
+  it('rejects dual credentials on token, organization, and session routes without mutations', async () => {
+    const { app, auth, store, workspaceStore, machineTokenAuthorizer, headers, path } =
+      await setup();
+    const dualHeaders = { ...headers, authorization: `Bearer ${rawToken}` };
+    const responses = await Promise.all([
+      app.inject({ method: 'GET', url: path, headers: dualHeaders }),
+      app.inject({
+        method: 'POST',
+        url: path,
+        headers: dualHeaders,
+        payload: { label: 'Unauthorized creation', scopes: ['telemetry:read'] },
+      }),
+      app.inject({ method: 'DELETE', url: `${path}/tok_ci`, headers: dualHeaders }),
+      app.inject({ method: 'GET', url: '/v1/organizations', headers: dualHeaders }),
+      app.inject({
+        method: 'POST',
+        url: '/v1/organizations',
+        headers: dualHeaders,
+        payload: { name: 'Unauthorized organization' },
+      }),
+      app.inject({ method: 'GET', url: '/v1/auth/session', headers: dualHeaders }),
+      app.inject({ method: 'POST', url: '/v1/auth/logout', headers: dualHeaders }),
+    ]);
+
+    expect(responses.map((response) => response.statusCode)).toEqual(Array(7).fill(403));
+    for (const response of responses) {
+      expect(response.json()).toEqual({
+        error: {
+          code: 'forbidden',
+          message: 'Machine credentials are not accepted on this endpoint.',
+        },
+      });
+      expect(response.headers['cache-control']).toBe('no-store');
+    }
+    expect(store.list).not.toHaveBeenCalled();
+    expect(store.create).not.toHaveBeenCalled();
+    expect(store.revoke).not.toHaveBeenCalled();
+    expect(workspaceStore.listOrganizations).not.toHaveBeenCalled();
+    expect(workspaceStore.createOrganization).not.toHaveBeenCalled();
+    expect(auth.controlPlane.revokeSession).not.toHaveBeenCalled();
+    expect(machineTokenAuthorizer.authorize).not.toHaveBeenCalled();
   });
 
   it('rejects unknown, duplicate, unbounded, and authority-bearing fields', async () => {
@@ -211,6 +277,15 @@ function machineApp(
   options: { readonly rateLimit?: { limit: number; windowMs: number; now?: () => number } } = {},
 ) {
   const auth = hostedAuth();
+  const issueLifecycleStore: IssueLifecycleStore = {
+    getMany: async () => new Map(),
+    history: async () => [],
+    set: vi.fn<IssueLifecycleStore['set']>(async (input) => ({
+      fingerprint: input.fingerprint,
+      status: input.status,
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    })),
+  };
   const app = createApiApp({
     hostedAuth: auth,
     ...(authorizer === undefined ? {} : { machineTokenAuthorizer: authorizer }),
@@ -221,16 +296,10 @@ function machineApp(
     performanceStore: { list: async () => ({ data: [] }) },
     networkStore: { list: async () => ({ data: [] }) },
     releaseStore: { list: async () => ({ data: [] }) },
-    issueLifecycleStore: {
-      getMany: async () => new Map(),
-      history: async () => [],
-      set: async () => {
-        throw new Error('not used');
-      },
-    },
+    issueLifecycleStore,
   });
   apps.push(app);
-  return { app, auth };
+  return { app, auth, issueLifecycleStore };
 }
 
 function authorizedAuthorizer(): MachineTokenAuthorizer {
@@ -327,8 +396,41 @@ describe('machine Product API authentication', () => {
       headers: { authorization: `Bearer ${rawToken}` },
       payload: { environment: 'production', status: 'resolved' },
     });
-    expect(mutation.statusCode).toBe(401);
+    expect(mutation.statusCode).toBe(403);
     expect(authorizer.authorize).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects dual credentials on issue mutations without changing lifecycle state', async () => {
+    const authorizer = authorizedAuthorizer();
+    const { app, auth, issueLifecycleStore } = machineApp(authorizer);
+    const session = await app.inject({
+      method: 'GET',
+      url: '/v1/auth/session',
+      headers: { cookie },
+    });
+    const csrf = session.json<{ csrfToken: string }>().csrfToken;
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/v1/projects/prj_checkout/issues/${'a'.repeat(32)}`,
+      headers: {
+        cookie,
+        origin,
+        'x-csrf-token': csrf,
+        authorization: `Bearer ${rawToken}`,
+      },
+      payload: { environment: 'production', status: 'resolved' },
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toEqual({
+      error: {
+        code: 'forbidden',
+        message: 'Machine credentials are not accepted on this endpoint.',
+      },
+    });
+    expect(issueLifecycleStore.set).not.toHaveBeenCalled();
+    expect(authorizer.authorize).not.toHaveBeenCalled();
+    expect(auth.controlPlane.authorizeProject).not.toHaveBeenCalled();
   });
 
   it('fails closed when machine configuration or its lookup is unavailable', async () => {

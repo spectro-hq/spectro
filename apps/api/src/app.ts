@@ -63,6 +63,7 @@ import {
 } from './releases.js';
 import {
   registerHostedAuth,
+  rejectAuthorizationOnHumanRoute,
   requireSameOriginCsrf,
   sessionToken,
   type HostedAuthOptions,
@@ -222,6 +223,7 @@ async function authorizeProjectAccess(
         return undefined;
       }
     }
+    if (rejectAuthorizationOnHumanRoute(request, reply)) return undefined;
     const token = sessionToken(request);
     if (token === undefined) {
       reply

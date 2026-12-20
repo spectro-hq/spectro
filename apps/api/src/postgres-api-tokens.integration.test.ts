@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApiApp } from './app.js';
 import { ApiTokenRequestError } from './api-tokens.js';
 import type { HostedAuthOptions } from './hosted-auth.js';
+import type { IssueLifecycleStore } from './issue-lifecycle.js';
 import { PostgresApiTokenStore } from './postgres-api-tokens.js';
 
 const sql = postgres(
@@ -21,6 +22,7 @@ const otherOrganizationId = `org_other_${suffix}`;
 const projectId = `prj_${suffix}`;
 const otherProjectId = `prj_two_${suffix}`;
 const foreignProjectId = `prj_foreign_${suffix}`;
+const stagingProjectId = `prj_staging_${suffix}`;
 const origin = 'https://console.spectro.example';
 
 function sessionCookie(user: 'owner' | 'member'): string {
@@ -46,8 +48,18 @@ const hostedAuth: HostedAuthOptions = {
           ? { userId: memberId }
           : undefined,
     authorizeProject: async () => undefined,
-    revokeSession: async () => {},
+    revokeSession: vi.fn<HostedAuthOptions['controlPlane']['revokeSession']>(async () => {}),
   },
+};
+
+const issueLifecycleStore: IssueLifecycleStore = {
+  getMany: async () => new Map(),
+  history: async () => [],
+  set: vi.fn<IssueLifecycleStore['set']>(async (input) => ({
+    fingerprint: input.fingerprint,
+    status: input.status,
+    updatedAt: '2026-12-20T00:00:00.000Z',
+  })),
 };
 
 const app = createApiApp({
@@ -55,6 +67,7 @@ const app = createApiApp({
   apiTokenStore: store,
   machineTokenAuthorizer: store,
   eventStore: { list: async () => ({ data: [] }) },
+  issueLifecycleStore,
 });
 
 async function ownerHeaders(): Promise<Record<string, string>> {
@@ -94,12 +107,14 @@ describe('Postgres API token integration', () => {
       INSERT INTO projects (id, organization_id, name) VALUES
       (${projectId}, ${organizationId}, 'First'),
       (${otherProjectId}, ${organizationId}, 'Second'),
-      (${foreignProjectId}, ${otherOrganizationId}, 'Foreign')
+      (${foreignProjectId}, ${otherOrganizationId}, 'Foreign'),
+      (${stagingProjectId}, ${organizationId}, 'Staging only')
     `;
     await sql`
       INSERT INTO project_environments (project_id, name) VALUES
       (${projectId}, 'production'), (${projectId}, 'staging'),
-      (${otherProjectId}, 'production'), (${foreignProjectId}, 'production')
+      (${otherProjectId}, 'production'), (${foreignProjectId}, 'production'),
+      (${stagingProjectId}, 'staging')
     `;
   });
 
@@ -117,8 +132,8 @@ describe('Postgres API token integration', () => {
       )
     `;
     await sql`DELETE FROM api_tokens WHERE organization_id IN ${sql([organizationId, otherOrganizationId])}`;
-    await sql`DELETE FROM project_environments WHERE project_id IN ${sql([projectId, otherProjectId, foreignProjectId])}`;
-    await sql`DELETE FROM projects WHERE id IN ${sql([projectId, otherProjectId, foreignProjectId])}`;
+    await sql`DELETE FROM project_environments WHERE project_id IN ${sql([projectId, otherProjectId, foreignProjectId, stagingProjectId])}`;
+    await sql`DELETE FROM projects WHERE id IN ${sql([projectId, otherProjectId, foreignProjectId, stagingProjectId])}`;
     await sql`DELETE FROM organization_memberships WHERE organization_id IN ${sql([organizationId, otherOrganizationId])}`;
     await sql`DELETE FROM organizations WHERE id IN ${sql([organizationId, otherOrganizationId])}`;
     await sql`DELETE FROM console_users WHERE id IN ${sql([ownerId, memberId])}`;
@@ -249,6 +264,81 @@ describe('Postgres API token integration', () => {
     ]);
   });
 
+  it('rejects valid dual credentials on human-only routes without changing state', async () => {
+    const created = await store.create({
+      userId: ownerId,
+      organizationId,
+      label: 'Dual credential guard',
+      scopes: ['telemetry:read'],
+      projectIds: [],
+      environments: [],
+      expiresInDays: 30,
+    });
+    const headers = await ownerHeaders();
+    const dualHeaders = { ...headers, authorization: `Bearer ${created.token}` };
+    const path = `/v1/organizations/${organizationId}/api-tokens`;
+    const [before] = await sql<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM api_tokens WHERE organization_id = ${organizationId}
+    `;
+    const responses = await Promise.all([
+      app.inject({
+        method: 'PATCH',
+        url: `/v1/projects/${projectId}/issues/${'a'.repeat(32)}`,
+        headers: dualHeaders,
+        payload: { environment: 'production', status: 'resolved' },
+      }),
+      app.inject({ method: 'GET', url: path, headers: dualHeaders }),
+      app.inject({
+        method: 'POST',
+        url: path,
+        headers: dualHeaders,
+        payload: { label: 'Must not exist', scopes: ['telemetry:read'] },
+      }),
+      app.inject({ method: 'DELETE', url: `${path}/${created.metadata.id}`, headers: dualHeaders }),
+      app.inject({ method: 'GET', url: '/v1/organizations', headers: dualHeaders }),
+      app.inject({
+        method: 'POST',
+        url: '/v1/organizations',
+        headers: dualHeaders,
+        payload: { name: 'Must not exist' },
+      }),
+      app.inject({ method: 'GET', url: '/v1/auth/session', headers: dualHeaders }),
+      app.inject({ method: 'POST', url: '/v1/auth/logout', headers: dualHeaders }),
+    ]);
+
+    expect(responses.map((response) => response.statusCode)).toEqual(Array(8).fill(403));
+    for (const response of responses) {
+      expect(response.json()).toMatchObject({ error: { code: 'forbidden' } });
+    }
+    const [after] = await sql<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM api_tokens WHERE organization_id = ${organizationId}
+    `;
+    expect(after?.count).toBe(before?.count);
+    const [token] = await sql<{ revoked_at: Date | null }[]>`
+      SELECT revoked_at FROM api_tokens WHERE id = ${created.metadata.id}
+    `;
+    expect(token?.revoked_at).toBeNull();
+    expect(issueLifecycleStore.set).not.toHaveBeenCalled();
+    expect(hostedAuth.controlPlane.revokeSession).not.toHaveBeenCalled();
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/v1/auth/session',
+          headers: { cookie: sessionCookie('owner') },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      await store.authorize({
+        token: created.token,
+        projectId,
+        environment: 'production',
+        scope: 'telemetry:read',
+      }),
+    ).toMatchObject({ status: 'authorized' });
+  });
+
   it('keeps releases:write separate and supports explicit organization-wide eligibility', async () => {
     const releaseOnly = await store.create({
       userId: ownerId,
@@ -374,6 +464,54 @@ describe('Postgres API token integration', () => {
         scope: 'telemetry:read',
       }),
     ).toEqual({ status: 'unauthorized' });
+  });
+
+  it('rejects cross-organization and invalid environment allowlists through raw SQL', async () => {
+    const created = await store.create({
+      userId: ownerId,
+      organizationId,
+      label: 'Database integrity',
+      scopes: ['telemetry:read'],
+      projectIds: [],
+      environments: ['production'],
+      expiresInDays: 30,
+    });
+
+    await expect(
+      sql`
+        INSERT INTO api_token_projects (token_id, organization_id, project_id)
+        VALUES (${created.metadata.id}, ${organizationId}, ${foreignProjectId})
+      `,
+    ).rejects.toMatchObject({ code: '23503' });
+    await expect(
+      sql`
+        INSERT INTO api_token_environments (token_id, environment)
+        VALUES (${created.metadata.id}, 'not-registered')
+      `,
+    ).rejects.toMatchObject({ code: 'P0001' });
+    await expect(
+      sql`
+        INSERT INTO api_token_environments (token_id, environment)
+        VALUES (${created.metadata.id}, ' production ')
+      `,
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      sql`
+        INSERT INTO api_token_projects (token_id, organization_id, project_id)
+        VALUES (${created.metadata.id}, ${organizationId}, ${stagingProjectId})
+      `,
+    ).rejects.toMatchObject({ code: 'P0001' });
+
+    expect(
+      await sql`
+        SELECT project_id FROM api_token_projects WHERE token_id = ${created.metadata.id}
+      `,
+    ).toEqual([]);
+    expect(
+      await sql`
+        SELECT environment FROM api_token_environments WHERE token_id = ${created.metadata.id}
+      `,
+    ).toEqual([{ environment: 'production' }]);
   });
 
   it('paginates by token ID and enforces scope integrity in PostgreSQL', async () => {
