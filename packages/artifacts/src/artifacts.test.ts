@@ -273,6 +273,162 @@ describe('Source Map v3 validation, parsing, and LRU cache', () => {
         }),
       ),
     ).toThrow(/strictly increasing/i);
+
+    // Increasing starts whose decoded multi-line extent overlaps the next section.
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({
+          version: 3,
+          sections: [
+            {
+              offset: { line: 0, column: 0 },
+              map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA;AACA;AACA' },
+            },
+            {
+              offset: { line: 1, column: 0 },
+              map: { version: 3, sources: ['b.ts'], names: [], mappings: 'AAAA' },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/overlap/i);
+
+    // Same-line column overlap (section 1 emits col 10, section 2 starts at col 5).
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({
+          version: 3,
+          sections: [
+            {
+              offset: { line: 0, column: 0 },
+              map: {
+                version: 3,
+                sources: ['a.ts'],
+                names: [],
+                mappings: encodeMappings([[[10, 0, 0, 0]]]),
+              },
+            },
+            {
+              offset: { line: 0, column: 5 },
+              map: { version: 3, sources: ['b.ts'], names: [], mappings: 'AAAA' },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/overlap/i);
+
+    // Non-overlapping same-line section succeeds.
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({
+          version: 3,
+          sections: [
+            {
+              offset: { line: 0, column: 0 },
+              map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA' },
+            },
+            {
+              offset: { line: 0, column: 1 },
+              map: { version: 3, sources: ['b.ts'], names: [], mappings: 'AAAA' },
+            },
+          ],
+        }),
+      ),
+    ).not.toThrow();
+
+    // Huge section.offset.line rejected immediately without sparse-array DoS.
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({
+          version: 3,
+          sections: [
+            {
+              offset: { line: 4_294_967_294, column: 0 },
+              map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA' },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/offset/i);
+
+    // Valid sparse offset parses quickly without iterating empty lines.
+    const start = performance.now();
+    const sparse = parseSourceMapV3(
+      JSON.stringify({
+        version: 3,
+        sections: [
+          {
+            offset: { line: 500_000, column: 0 },
+            map: { version: 3, sources: ['sparse.ts'], names: ['sp'], mappings: 'AAAAA' },
+          },
+        ],
+      }),
+    );
+    expect(performance.now() - start).toBeLessThan(50);
+    expect(sparse.originalPositionFor({ line: 500_001, column: 0 })).toEqual({
+      source: 'sparse.ts',
+      line: 1,
+      column: 0,
+      name: 'sp',
+    });
+
+    // Oversized symbol name (513 chars), sourceRoot (> 1024 chars), and resolved filename (> 2048 chars).
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({
+          version: 3,
+          sources: ['a.ts'],
+          names: ['x'.repeat(513)],
+          mappings: 'AAAAA',
+        }),
+      ),
+    ).toThrow(/symbol name/i);
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({
+          version: 3,
+          sourceRoot: 'r'.repeat(1_025),
+          sources: ['a.ts'],
+          names: [],
+          mappings: 'AAAA',
+        }),
+      ),
+    ).toThrow(/sourceRoot/i);
+    expect(() =>
+      validateSourceMapV3(
+        JSON.stringify({
+          version: 3,
+          sourceRoot: `${'d'.repeat(1_023)}/`,
+          sources: [`${'s'.repeat(1_024)}.ts`],
+          names: [],
+          mappings: 'AAAA',
+        }),
+      ),
+    ).toThrow(/resolved source map filename/i);
+
+    // Empty string in names[] is omitted rather than emitting originalFunction: "".
+    const emptyNameIndex = parseSourceMapV3(
+      JSON.stringify({
+        version: 3,
+        sources: ['a.ts'],
+        names: [''],
+        mappings: 'AAAAA',
+      }),
+    );
+    expect(emptyNameIndex.originalPositionFor({ line: 1, column: 0 })).toEqual({
+      source: 'a.ts',
+      line: 1,
+      column: 0,
+    });
+    expect(
+      mapStackFrame(emptyNameIndex, { filename: '/a.js', line: 1, column: 1, inApp: true }),
+    ).toEqual({
+      originalFilename: 'a.ts',
+      originalLineno: 1,
+      originalColno: 1,
+      inApp: true,
+      mapped: true,
+    });
   });
 
   it('maps Error v1 1-based line/column accurately and never retains sourcesContent', () => {

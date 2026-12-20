@@ -1,3 +1,4 @@
+import { MAX_ORIGINAL_FILENAME_LENGTH, MAX_ORIGINAL_FUNCTION_LENGTH } from '@spectro/artifacts';
 import type { SpectroEvent } from '@spectro/protocol';
 import { validateEvent } from '@spectro/protocol';
 import { z } from 'zod';
@@ -27,8 +28,8 @@ const symbolicationStatusSchema = z.enum([
 
 const symbolicatedStackFrameSchema = z
   .object({
-    originalFilename: z.string().max(2_048).optional(),
-    originalFunction: z.string().max(512).optional(),
+    originalFilename: z.string().min(1).max(MAX_ORIGINAL_FILENAME_LENGTH).optional(),
+    originalFunction: z.string().min(1).max(MAX_ORIGINAL_FUNCTION_LENGTH).optional(),
     originalLineno: z.number().int().nonnegative().optional(),
     originalColno: z.number().int().nonnegative().optional(),
     inApp: z.boolean().optional(),

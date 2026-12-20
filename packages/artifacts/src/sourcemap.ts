@@ -1,4 +1,12 @@
-import { ArtifactValidationError, DEFAULT_ARTIFACT_LIMITS, normalizeDebugId } from './limits.js';
+import {
+  ArtifactValidationError,
+  DEFAULT_ARTIFACT_LIMITS,
+  MAX_ORIGINAL_FILENAME_LENGTH,
+  MAX_ORIGINAL_FUNCTION_LENGTH,
+  MAX_SOURCE_MAP_COORDINATE,
+  MAX_SOURCE_ROOT_LENGTH,
+  normalizeDebugId,
+} from './limits.js';
 
 const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const BASE64_DECODE = new Int8Array(128).fill(-1);
@@ -169,6 +177,36 @@ function validateRegularMapObject(
       'Source map sourceRoot must be a string.',
     );
   }
+  if (typeof record.sourceRoot === 'string' && record.sourceRoot.length > MAX_SOURCE_ROOT_LENGTH) {
+    throw new ArtifactValidationError(
+      'invalid_source_map',
+      `Source map sourceRoot exceeds the ${MAX_SOURCE_ROOT_LENGTH}-character limit.`,
+    );
+  }
+  const sourceRoot = typeof record.sourceRoot === 'string' ? record.sourceRoot : undefined;
+  for (const source of record.sources) {
+    if (source.length > MAX_ORIGINAL_FILENAME_LENGTH) {
+      throw new ArtifactValidationError(
+        'invalid_source_map',
+        `Source map source path exceeds the ${MAX_ORIGINAL_FILENAME_LENGTH}-character limit.`,
+      );
+    }
+    const resolved = resolveSourceName(sourceRoot, source);
+    if (resolved.length === 0 || resolved.length > MAX_ORIGINAL_FILENAME_LENGTH) {
+      throw new ArtifactValidationError(
+        'invalid_source_map',
+        `Resolved source map filename must be 1–${MAX_ORIGINAL_FILENAME_LENGTH} characters.`,
+      );
+    }
+  }
+  for (const name of record.names) {
+    if (name.length > MAX_ORIGINAL_FUNCTION_LENGTH) {
+      throw new ArtifactValidationError(
+        'invalid_source_map',
+        `Source map symbol name exceeds the ${MAX_ORIGINAL_FUNCTION_LENGTH}-character limit.`,
+      );
+    }
+  }
   if (record.file !== undefined && typeof record.file !== 'string') {
     throw new ArtifactValidationError('invalid_source_map', 'Source map file must be a string.');
   }
@@ -254,13 +292,15 @@ function validateParsedMap(
         typeof line !== 'number' ||
         !Number.isInteger(line) ||
         line < 0 ||
+        line > MAX_SOURCE_MAP_COORDINATE ||
         typeof column !== 'number' ||
         !Number.isInteger(column) ||
-        column < 0
+        column < 0 ||
+        column > MAX_SOURCE_MAP_COORDINATE
       ) {
         throw new ArtifactValidationError(
           'invalid_source_map',
-          'Indexed source map offset must use non-negative integers.',
+          `Indexed source map offset must use integers within 0..${MAX_SOURCE_MAP_COORDINATE}.`,
         );
       }
       if (line < prevLine || (line === prevLine && column <= prevColumn)) {
@@ -326,15 +366,10 @@ export function validateSourceMapV3(
     maxDebugIdLength: limits.maxDebugIdLength ?? DEFAULT_ARTIFACT_LIMITS.maxDebugIdLength,
   };
   const validated = validateParsedMap(parsed, effective);
-  // Fully decode all VLQ segments and verify semantic bounds during staging so
-  // no map accepted as eligible can ever fail parsing in services/processor.
-  if (validated.kind === 'regular') {
-    decodeMappingsIntoLines(validated.map, 0, 0, 0, 0, null);
-  } else {
-    for (const section of validated.map.sections) {
-      decodeMappingsIntoLines(section.map, section.offset.line, section.offset.column, 0, 0, null);
-    }
-  }
+  // Fully decode all VLQ segments, enforce coordinate ceilings, and verify
+  // non-overlapping section extents during staging so no accepted map can fail
+  // or hang in services/processor.
+  decodeValidatedMap(validated, null, null, null);
   return validated.metadata;
 }
 
@@ -407,17 +442,25 @@ function resolveSourceName(sourceRoot: string | undefined, source: string): stri
   return sourceRoot.endsWith('/') ? `${sourceRoot}${source}` : `${sourceRoot}/${source}`;
 }
 
+interface DecodedExtent {
+  readonly endLine: number;
+  readonly endColumn: number;
+  readonly hasContent: boolean;
+}
+
 function decodeMappingsIntoLines(
   map: RawSourceMapV3,
   lineOffset: number,
   columnOffset: number,
   sourceBase: number,
   nameBase: number,
-  lines: DecodedSegment[][] | null,
-): void {
+  lines: Map<number, DecodedSegment[]> | null,
+): DecodedExtent {
   const mappings = map.mappings;
   let generatedLine = lineOffset;
   let generatedColumn = columnOffset;
+  let maxColumnOnLine = columnOffset;
+  let hasContent = false;
   let sourceIndex = 0;
   let originalLine = 0;
   let originalColumn = 0;
@@ -444,12 +487,20 @@ function decodeMappingsIntoLines(
       }
 
       generatedColumn += fields[0] ?? 0;
-      if (!Number.isSafeInteger(generatedColumn) || generatedColumn < 0) {
+      if (
+        !Number.isSafeInteger(generatedColumn) ||
+        generatedColumn < 0 ||
+        generatedColumn > MAX_SOURCE_MAP_COORDINATE
+      ) {
         throw new ArtifactValidationError(
           'invalid_source_map',
-          'Source map generated column must be non-negative.',
+          `Source map generated column must be within 0..${MAX_SOURCE_MAP_COORDINATE}.`,
         );
       }
+      if (!hasContent || generatedColumn > maxColumnOnLine) {
+        maxColumnOnLine = generatedColumn;
+      }
+      hasContent = true;
 
       let segment: DecodedSegment;
       if (fields.length >= 4) {
@@ -462,16 +513,24 @@ function decodeMappingsIntoLines(
             'Source map segment references an out-of-range source index.',
           );
         }
-        if (!Number.isSafeInteger(originalLine) || originalLine < 0) {
+        if (
+          !Number.isSafeInteger(originalLine) ||
+          originalLine < 0 ||
+          originalLine > MAX_SOURCE_MAP_COORDINATE
+        ) {
           throw new ArtifactValidationError(
             'invalid_source_map',
-            'Source map original line must be non-negative.',
+            `Source map original line must be within 0..${MAX_SOURCE_MAP_COORDINATE}.`,
           );
         }
-        if (!Number.isSafeInteger(originalColumn) || originalColumn < 0) {
+        if (
+          !Number.isSafeInteger(originalColumn) ||
+          originalColumn < 0 ||
+          originalColumn > MAX_SOURCE_MAP_COORDINATE
+        ) {
           throw new ArtifactValidationError(
             'invalid_source_map',
-            'Source map original column must be non-negative.',
+            `Source map original column must be within 0..${MAX_SOURCE_MAP_COORDINATE}.`,
           );
         }
         let resolvedNameIdx = -1;
@@ -503,10 +562,10 @@ function decodeMappingsIntoLines(
       }
 
       if (lines !== null) {
-        let bucket = lines[generatedLine];
+        let bucket = lines.get(generatedLine);
         if (bucket === undefined) {
           bucket = [];
-          lines[generatedLine] = bucket;
+          lines.set(generatedLine, bucket);
         }
         bucket.push(segment);
       }
@@ -517,7 +576,81 @@ function decodeMappingsIntoLines(
     index = segEnd + 1;
     if (sep === 59 /* ; */) {
       generatedLine += 1;
+      if (generatedLine > MAX_SOURCE_MAP_COORDINATE) {
+        throw new ArtifactValidationError(
+          'invalid_source_map',
+          `Source map generated line exceeds ${MAX_SOURCE_MAP_COORDINATE}.`,
+        );
+      }
       generatedColumn = 0;
+      maxColumnOnLine = 0;
+      hasContent = true;
+    }
+  }
+
+  return {
+    endLine: generatedLine,
+    endColumn: maxColumnOnLine,
+    hasContent,
+  };
+}
+
+function decodeValidatedMap(
+  validated: ReturnType<typeof validateParsedMap>,
+  lines: Map<number, DecodedSegment[]> | null,
+  sources: string[] | null,
+  names: string[] | null,
+): void {
+  if (validated.kind === 'regular') {
+    if (sources !== null && names !== null) {
+      for (const source of validated.map.sources) {
+        sources.push(resolveSourceName(validated.map.sourceRoot, source));
+      }
+      for (const name of validated.map.names) {
+        names.push(name);
+      }
+    }
+    decodeMappingsIntoLines(validated.map, 0, 0, 0, 0, lines);
+    return;
+  }
+
+  let prevEndLine = -1;
+  let prevEndCol = -1;
+  for (const section of validated.map.sections) {
+    if (
+      prevEndLine >= 0 &&
+      (section.offset.line < prevEndLine ||
+        (section.offset.line === prevEndLine && section.offset.column <= prevEndCol))
+    ) {
+      throw new ArtifactValidationError(
+        'invalid_source_map',
+        'Indexed source map sections overlap with a preceding section extent.',
+      );
+    }
+    const sourceBase = sources?.length ?? 0;
+    const nameBase = names?.length ?? 0;
+    if (sources !== null && names !== null) {
+      for (const source of section.map.sources) {
+        sources.push(resolveSourceName(section.map.sourceRoot, source));
+      }
+      for (const name of section.map.names) {
+        names.push(name);
+      }
+    }
+    const extent = decodeMappingsIntoLines(
+      section.map,
+      section.offset.line,
+      section.offset.column,
+      sourceBase,
+      nameBase,
+      lines,
+    );
+    if (extent.hasContent) {
+      prevEndLine = extent.endLine;
+      prevEndCol = extent.endColumn;
+    } else {
+      prevEndLine = section.offset.line;
+      prevEndCol = section.offset.column;
     }
   }
 }
@@ -525,14 +658,14 @@ function decodeMappingsIntoLines(
 export class SourceMapIndex {
   readonly #sources: readonly string[];
   readonly #names: readonly string[];
-  readonly #lines: readonly (readonly DecodedSegment[] | undefined)[];
+  readonly #lines: ReadonlyMap<number, readonly DecodedSegment[]>;
   readonly approximateBytes: number;
   readonly debugId: string | undefined;
 
   constructor(options: {
     readonly sources: readonly string[];
     readonly names: readonly string[];
-    readonly lines: readonly (readonly DecodedSegment[] | undefined)[];
+    readonly lines: ReadonlyMap<number, readonly DecodedSegment[]>;
     readonly approximateBytes: number;
     readonly debugId?: string;
   }) {
@@ -555,12 +688,14 @@ export class SourceMapIndex {
     if (
       !Number.isInteger(position.line) ||
       position.line < 1 ||
+      position.line > MAX_SOURCE_MAP_COORDINATE + 1 ||
       !Number.isInteger(position.column) ||
-      position.column < 0
+      position.column < 0 ||
+      position.column > MAX_SOURCE_MAP_COORDINATE
     ) {
       return null;
     }
-    const lineSegments = this.#lines[position.line - 1];
+    const lineSegments = this.#lines.get(position.line - 1);
     if (lineSegments === undefined || lineSegments.length === 0) return null;
 
     let low = 0;
@@ -580,8 +715,16 @@ export class SourceMapIndex {
     const segment = lineSegments[match];
     if (segment === undefined || segment.sourceIndex < 0) return null;
     const source = this.#sources[segment.sourceIndex];
-    if (source === undefined || segment.origLine < 0 || segment.origCol < 0) return null;
-    const name = segment.nameIndex >= 0 ? this.#names[segment.nameIndex] : undefined;
+    if (
+      source === undefined ||
+      source.length === 0 ||
+      segment.origLine < 0 ||
+      segment.origCol < 0
+    ) {
+      return null;
+    }
+    const rawName = segment.nameIndex >= 0 ? this.#names[segment.nameIndex] : undefined;
+    const name = rawName !== undefined && rawName.length > 0 ? rawName : undefined;
     return {
       source,
       line: segment.origLine + 1,
@@ -615,49 +758,23 @@ export function parseSourceMapV3(
   const validated = validateParsedMap(parsed, effective);
   const sources: string[] = [];
   const names: string[] = [];
-  const lines: DecodedSegment[][] = [];
+  const lines = new Map<number, DecodedSegment[]>();
 
-  if (validated.kind === 'regular') {
-    for (const source of validated.map.sources) {
-      sources.push(resolveSourceName(validated.map.sourceRoot, source));
-    }
-    for (const name of validated.map.names) {
-      names.push(name);
-    }
-    decodeMappingsIntoLines(validated.map, 0, 0, 0, 0, lines);
-  } else {
-    for (const section of validated.map.sections) {
-      const sourceBase = sources.length;
-      const nameBase = names.length;
-      for (const source of section.map.sources) {
-        sources.push(resolveSourceName(section.map.sourceRoot, source));
-      }
-      for (const name of section.map.names) {
-        names.push(name);
-      }
-      decodeMappingsIntoLines(
-        section.map,
-        section.offset.line,
-        section.offset.column,
-        sourceBase,
-        nameBase,
-        lines,
-      );
-    }
-  }
+  decodeValidatedMap(validated, lines, sources, names);
 
-  for (const bucket of lines) {
-    if (bucket !== undefined && bucket.length > 1) {
+  let segmentCount = 0;
+  for (const bucket of lines.values()) {
+    segmentCount += bucket.length;
+    if (bucket.length > 1) {
       // oxlint-disable-next-line unicorn/no-array-sort -- ES2022 target predates toSorted.
       bucket.sort((a, b) => a.genCol - b.genCol);
     }
   }
 
-  const segmentCount = lines.reduce((sum, bucket) => sum + (bucket?.length ?? 0), 0);
   const stringBytes =
     sources.reduce((sum, value) => sum + value.length * 2, 0) +
     names.reduce((sum, value) => sum + value.length * 2, 0);
-  const approximateBytes = Math.max(64, stringBytes + segmentCount * 40 + lines.length * 16);
+  const approximateBytes = Math.max(64, stringBytes + segmentCount * 40 + lines.size * 32);
 
   return new SourceMapIndex({
     sources,
@@ -701,7 +818,9 @@ export function mapStackFrame(
       mapped: false,
     };
   }
-  const originalFunction = resolved.name ?? frame.function;
+  const rawFunction = resolved.name ?? frame.function;
+  const originalFunction =
+    rawFunction !== undefined && rawFunction.length > 0 ? rawFunction : undefined;
   return {
     originalFilename: resolved.source,
     ...(originalFunction === undefined ? {} : { originalFunction }),

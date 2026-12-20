@@ -394,7 +394,8 @@ describe('release artifact two-phase upload routes', () => {
     expect(conflictRes.statusCode).toBe(409);
     expect(conflictRes.json().error.code).toBe('artifact_conflict');
 
-    // Truncated VLQ, invalid field count, and out-of-range source/name indices are rejected at stage time.
+    // Truncated VLQ, invalid field count, out-of-range indices, sparse DoS offsets,
+    // overlapping section extents, and oversized strings are rejected at stage time.
     const invalidMaps = [
       { version: 3, sources: ['a.ts'], names: [], mappings: 'g' },
       { version: 3, sources: ['a.ts'], names: [], mappings: 'AA' },
@@ -402,6 +403,36 @@ describe('release artifact two-phase upload routes', () => {
       { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAAAA' },
       { version: 3, sources: ['a.ts'], names: [], mappings: 'ACAA' },
       { version: 3, sources: ['a.ts'], names: ['n'], mappings: 'AAAAC' },
+      {
+        version: 3,
+        sections: [
+          {
+            offset: { line: 4_294_967_294, column: 0 },
+            map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA' },
+          },
+        ],
+      },
+      {
+        version: 3,
+        sections: [
+          {
+            offset: { line: 0, column: 0 },
+            map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA;AACA;AACA' },
+          },
+          {
+            offset: { line: 1, column: 0 },
+            map: { version: 3, sources: ['b.ts'], names: [], mappings: 'AAAA' },
+          },
+        ],
+      },
+      { version: 3, sources: ['a.ts'], names: ['x'.repeat(513)], mappings: 'AAAAA' },
+      {
+        version: 3,
+        sourceRoot: `${'r'.repeat(1_023)}/`,
+        sources: [`${'s'.repeat(1_024)}.ts`],
+        names: [],
+        mappings: 'AAAA',
+      },
     ];
     const invalidResponses = await Promise.all(
       invalidMaps.map((badMap, idx) =>

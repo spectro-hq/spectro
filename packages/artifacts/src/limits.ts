@@ -1,5 +1,10 @@
 import { randomBytes } from 'node:crypto';
 
+export const MAX_SOURCE_MAP_COORDINATE = 10_000_000;
+export const MAX_ORIGINAL_FILENAME_LENGTH = 2_048;
+export const MAX_ORIGINAL_FUNCTION_LENGTH = 512;
+export const MAX_SOURCE_ROOT_LENGTH = 1_024;
+
 export const DEFAULT_ARTIFACT_LIMITS = {
   maxCompressedBytes: 10 * 1024 * 1024, // 10 MiB
   maxUncompressedBytes: 50 * 1024 * 1024, // 50 MiB
