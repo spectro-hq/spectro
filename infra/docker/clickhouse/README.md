@@ -43,10 +43,10 @@ ALTER TABLE spectro.events_v1
   MATERIALIZE COLUMN os_name IN PARTITION '202612',
   MATERIALIZE COLUMN device_type IN PARTITION '202612';
 
--- 3. Check mutation progress
-SELECT partition_id, command, is_done, parts_to_do
+-- 3. Check mutation progress and failures
+SELECT mutation_id, command, is_done, parts_to_do, latest_fail_reason
 FROM system.mutations
-WHERE database = 'spectro' AND table = 'events_v1' AND is_done = 0;
+WHERE database = 'spectro' AND table = 'events_v1' AND (is_done = 0 OR latest_fail_reason != '');
 
 -- 4. Verify parity against preserved context_json
 SELECT count() AS mismatches
