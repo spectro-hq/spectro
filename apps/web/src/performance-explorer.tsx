@@ -1,5 +1,5 @@
 import { ConsoleShell } from './console-shell.js';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 
@@ -11,8 +11,10 @@ import {
   relativeTime,
   useExplorerConnection,
 } from './console-shared.js';
+import { EnrichedFilterFields } from './enriched-filter-bar.js';
 import { pickBaseSearch, TIME_RANGES } from './event-query.js';
 import { createIllustrativePerformance } from './illustrative-performance.js';
+import { createIllustrativePerformanceTimeseries } from './illustrative-timeseries.js';
 import {
   fetchPerformancePage,
   performanceMetricSchema,
@@ -21,6 +23,13 @@ import {
   type PerformanceSearch,
 } from './performance-query.js';
 import { SpectroIcon } from './spectro-icons.js';
+import {
+  countActiveEnrichedFilters,
+  EMPTY_ENRICHED_FILTERS,
+  fetchPerformanceTimeseries,
+  resolveQueryWindow,
+} from './timeseries-query.js';
+import { TrendChartPanel } from './trend-chart-panel.js';
 
 function formatMetricValue(value: number, unit: 'ms' | 'score'): string {
   if (unit === 'score') return value.toFixed(2);
@@ -62,16 +71,33 @@ export function PerformanceExplorer() {
     onConnect: () => updateSearch({ source: 'live' }),
   });
 
+  const queryWindow = resolveQueryWindow({
+    custom: search,
+    presetMs: range.milliseconds,
+    presetLabel: range.label,
+    anchor: queryAnchor,
+  });
+
   const performanceQuery = useInfiniteQuery({
     queryKey: [
       'performance',
       search.project,
       search.environment,
       search.range,
+      queryWindow.isCustom ? queryWindow.from : null,
+      queryWindow.isCustom ? queryWindow.to : null,
       search.source,
       search.metric,
       search.pagePath,
       search.release,
+      search.userId,
+      search.anonymousId,
+      search.traceId,
+      search.tagKey,
+      search.tagValue,
+      search.browserName,
+      search.osName,
+      search.deviceType,
       queryAnchor,
       credentialVersion,
     ],
@@ -84,12 +110,21 @@ export function PerformanceExplorer() {
         query: {
           projectId: search.project,
           environment: search.environment,
-          from: queryAnchor - range.milliseconds,
-          to: queryAnchor,
+          from: queryWindow.from,
+          to: queryWindow.to,
           limit: 50,
           ...(search.metric ? { metric: search.metric } : {}),
           ...(search.pagePath ? { pagePath: search.pagePath } : {}),
           ...(search.release ? { release: search.release } : {}),
+          ...(search.userId ? { userId: search.userId } : {}),
+          ...(search.anonymousId ? { anonymousId: search.anonymousId } : {}),
+          ...(search.traceId ? { traceId: search.traceId } : {}),
+          ...(search.tagKey !== undefined && search.tagValue !== undefined
+            ? { tagKey: search.tagKey, tagValue: search.tagValue }
+            : {}),
+          ...(search.browserName ? { browserName: search.browserName } : {}),
+          ...(search.osName ? { osName: search.osName } : {}),
+          ...(search.deviceType ? { deviceType: search.deviceType } : {}),
           ...(pageParam ? { cursor: pageParam } : {}),
         },
         token,
@@ -104,11 +139,74 @@ export function PerformanceExplorer() {
     () => performanceQuery.data?.pages.flatMap((page) => page.data) ?? [],
     [performanceQuery.data],
   );
+  const performanceTimeseriesQuery = useQuery({
+    queryKey: [
+      'performance-timeseries',
+      search.project,
+      search.environment,
+      search.range,
+      queryWindow.isCustom ? queryWindow.from : null,
+      queryWindow.isCustom ? queryWindow.to : null,
+      search.source,
+      search.metric,
+      search.pagePath,
+      search.release,
+      search.userId,
+      search.anonymousId,
+      search.traceId,
+      search.tagKey,
+      search.tagValue,
+      search.browserName,
+      search.osName,
+      search.deviceType,
+      queryAnchor,
+      credentialVersion,
+    ],
+    queryFn: async ({ signal }) => {
+      if (search.source === 'illustrative') {
+        return createIllustrativePerformanceTimeseries({
+          from: queryWindow.from,
+          to: queryWindow.to,
+          ...(search.metric ? { metric: search.metric } : {}),
+          groups,
+        });
+      }
+      return fetchPerformanceTimeseries({
+        query: {
+          projectId: search.project,
+          environment: search.environment,
+          from: queryWindow.from,
+          to: queryWindow.to,
+          ...(search.metric ? { metric: search.metric } : {}),
+          ...(search.pagePath ? { pagePath: search.pagePath } : {}),
+          ...(search.release ? { release: search.release } : {}),
+          ...(search.userId ? { userId: search.userId } : {}),
+          ...(search.anonymousId ? { anonymousId: search.anonymousId } : {}),
+          ...(search.traceId ? { traceId: search.traceId } : {}),
+          ...(search.tagKey !== undefined && search.tagValue !== undefined
+            ? { tagKey: search.tagKey, tagValue: search.tagValue }
+            : {}),
+          ...(search.browserName ? { browserName: search.browserName } : {}),
+          ...(search.osName ? { osName: search.osName } : {}),
+          ...(search.deviceType ? { deviceType: search.deviceType } : {}),
+        },
+        token,
+        signal,
+      });
+    },
+    enabled: search.source === 'illustrative' || token.length > 0,
+  });
+
   const selected = groups.find((group) => performanceGroupKey(group) === selectedKey) ?? groups[0];
   const totalSamples = groups.reduce((total, group) => total + group.sampleCount, 0);
   const totalPoor = groups.reduce((total, group) => total + group.poorCount, 0);
   const groupSessions = groups.reduce((total, group) => total + group.affectedSessionCount, 0);
   const baseSearch = pickBaseSearch(search);
+  const perfTs = performanceTimeseriesQuery.data;
+  const hasMetricUnit = perfTs?.unit !== null && perfTs?.unit !== undefined;
+  const perfUnit = perfTs?.unit ?? 'ms';
+  const formatNullableMetric = (value: number | null | undefined): string =>
+    value === null || value === undefined ? 'No samples' : formatMetricValue(value, perfUnit);
 
   return (
     <ConsoleShell title="Performance" search={search}>
@@ -125,7 +223,9 @@ export function PerformanceExplorer() {
           token={token}
           onProjectCommit={(project) => updateSearch({ project })}
           onEnvironmentCommit={(environment) => updateSearch({ environment })}
-          onRangeChange={(nextRange) => updateSearch({ range: nextRange })}
+          onRangeChange={(nextRange) =>
+            updateSearch({ range: nextRange, from: undefined, to: undefined })
+          }
           onRefresh={refresh}
           onToggleConnection={() => setConnectionOpen((value) => !value)}
         />
@@ -160,8 +260,134 @@ export function PerformanceExplorer() {
             <strong>{totalPoor}</strong>
             <span>poor ratings</span>
           </div>
-          <p>Counts describe loaded groups in the selected {range.label.toLowerCase()} window.</p>
+          <p>
+            Counts describe loaded groups in the selected {queryWindow.label.toLowerCase()} window.
+          </p>
         </section>
+
+        <TrendChartPanel
+          title={
+            search.metric
+              ? `${search.metric.toUpperCase()} trend (${perfUnit})`
+              : 'Performance sample trend'
+          }
+          summary={
+            hasMetricUnit
+              ? `P75 / P95 percentiles (${perfUnit}) and sample volume across ${queryWindow.label.toLowerCase()}. Empty buckets are shown as gaps.`
+              : `Sample rating breakdown across ${queryWindow.label.toLowerCase()}. Select a specific metric to view P75/P95 percentiles without mixing units.`
+          }
+          ariaLabel={`Performance trend over ${queryWindow.label}`}
+          interval={perfTs?.interval ?? '1h'}
+          timestamps={perfTs?.buckets.map((bucket) => bucket.timestamp) ?? []}
+          secondaryAxisLabel={hasMetricUnit ? perfUnit : undefined}
+          series={
+            hasMetricUnit
+              ? [
+                  {
+                    id: 'samples',
+                    name: 'Samples',
+                    type: 'bar',
+                    data: perfTs?.buckets.map((bucket) => bucket.sampleCount) ?? [],
+                    unit: 'samples',
+                    tone: 'neutral',
+                  },
+                  {
+                    id: 'p75',
+                    name: `P75 (${perfUnit})`,
+                    type: 'line',
+                    data: perfTs?.buckets.map((bucket) => bucket.p75) ?? [],
+                    unit: perfUnit,
+                    tone: 'primary',
+                    yAxisIndex: 1,
+                  },
+                  {
+                    id: 'p95',
+                    name: `P95 (${perfUnit})`,
+                    type: 'line',
+                    data: perfTs?.buckets.map((bucket) => bucket.p95) ?? [],
+                    unit: perfUnit,
+                    tone: 'danger',
+                    yAxisIndex: 1,
+                    dashed: true,
+                  },
+                ]
+              : [
+                  {
+                    id: 'good',
+                    name: 'Good',
+                    type: 'bar',
+                    stack: 'ratings',
+                    data: perfTs?.buckets.map((bucket) => bucket.goodCount) ?? [],
+                    unit: 'samples',
+                    tone: 'good',
+                  },
+                  {
+                    id: 'needs-improvement',
+                    name: 'Needs improvement',
+                    type: 'bar',
+                    stack: 'ratings',
+                    data: perfTs?.buckets.map((bucket) => bucket.needsImprovementCount) ?? [],
+                    unit: 'samples',
+                    tone: 'neutral',
+                  },
+                  {
+                    id: 'poor',
+                    name: 'Poor',
+                    type: 'bar',
+                    stack: 'ratings',
+                    data: perfTs?.buckets.map((bucket) => bucket.poorCount) ?? [],
+                    unit: 'samples',
+                    tone: 'danger',
+                  },
+                ]
+          }
+          tableColumns={[
+            {
+              key: 'samples',
+              label: 'Samples',
+              format: (index) => String(perfTs?.buckets[index]?.sampleCount ?? 0),
+            },
+            ...(hasMetricUnit
+              ? [
+                  {
+                    key: 'p75',
+                    label: `P75 (${perfUnit})`,
+                    format: (index: number) => formatNullableMetric(perfTs?.buckets[index]?.p75),
+                  },
+                  {
+                    key: 'p95',
+                    label: `P95 (${perfUnit})`,
+                    format: (index: number) => formatNullableMetric(perfTs?.buckets[index]?.p95),
+                  },
+                ]
+              : []),
+            {
+              key: 'good',
+              label: 'Good',
+              format: (index) => String(perfTs?.buckets[index]?.goodCount ?? 0),
+            },
+            {
+              key: 'needs_improvement',
+              label: 'Needs improvement',
+              format: (index) => String(perfTs?.buckets[index]?.needsImprovementCount ?? 0),
+            },
+            {
+              key: 'poor',
+              label: 'Poor',
+              format: (index) => String(perfTs?.buckets[index]?.poorCount ?? 0),
+            },
+          ]}
+          isCustomWindow={queryWindow.isCustom}
+          isLoading={performanceTimeseriesQuery.isLoading}
+          errorMessage={performanceTimeseriesQuery.error?.message}
+          note={
+            hasMetricUnit
+              ? 'Missing percentile buckets remain null and are not plotted as zero.'
+              : 'Units are intentionally separated: select a metric (e.g. LCP in ms or CLS in score) to plot percentiles.'
+          }
+          onSelectRange={(from, to) => updateSearch({ from, to })}
+          onResetWindow={() => updateSearch({ from: undefined, to: undefined })}
+        />
 
         <section className="performance-filters" aria-label="Performance filters">
           <label className="release-filter">
@@ -206,11 +432,37 @@ export function PerformanceExplorer() {
               onCommit={(release) => updateSearch({ release: release || undefined })}
             />
           </label>
+          <details className="more-filters">
+            <summary>
+              <SpectroIcon name="filter" />
+              More filters
+              {countActiveEnrichedFilters({ ...search, pagePath: undefined }) > 0 ? (
+                <span className="filter-count">
+                  {countActiveEnrichedFilters({ ...search, pagePath: undefined })}
+                </span>
+              ) : null}
+            </summary>
+            <div className="filter-popover">
+              <EnrichedFilterFields
+                idPrefix="performance"
+                filters={search}
+                queryMode="disabled"
+                includePagePath={false}
+                onChange={(patch) => updateSearch(patch)}
+              />
+            </div>
+          </details>
           <button
             className="clear-button"
             type="button"
             onClick={() =>
-              updateSearch({ metric: undefined, pagePath: undefined, release: undefined })
+              updateSearch({
+                metric: undefined,
+                release: undefined,
+                from: undefined,
+                to: undefined,
+                ...EMPTY_ENRICHED_FILTERS,
+              })
             }
           >
             Clear

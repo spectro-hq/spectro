@@ -8,6 +8,11 @@ import {
   type BaseScopedSearch,
   type ProjectRangeQueryInput,
 } from './event-query.js';
+import {
+  enrichedFilterParams,
+  parseEnrichedFilterSearch,
+  type EnrichedFilterSearch,
+} from './timeseries-query.js';
 
 export const performanceMetricSchema = z.enum([
   'lcp',
@@ -47,35 +52,35 @@ export type PerformanceMetric = z.infer<typeof performanceMetricSchema>;
 export type PerformanceGroup = z.infer<typeof performanceGroupSchema>;
 export type PerformancePage = z.infer<typeof performancePageSchema>;
 
-export interface PerformanceSearch extends BaseScopedSearch {
+export interface PerformanceSearch extends BaseScopedSearch, Omit<EnrichedFilterSearch, 'query'> {
   readonly metric?: PerformanceMetric | undefined;
-  readonly pagePath?: string | undefined;
   readonly release?: string | undefined;
 }
 
 export function parsePerformanceSearch(search: Record<string, unknown>): PerformanceSearch {
   const metric = performanceMetricSchema.safeParse(search.metric);
-  const pagePath = boundedString(search.pagePath, 2_048);
   const release = boundedString(search.release, 128);
   return {
     ...parseBaseSearch(search, '24h'),
     ...(metric.success ? { metric: metric.data } : {}),
-    ...(pagePath ? { pagePath } : {}),
     ...(release ? { release } : {}),
+    ...parseEnrichedFilterSearch(search, { allowQuery: false }),
   };
 }
 
-export interface PerformanceQueryInput extends ProjectRangeQueryInput {
+export interface PerformanceQueryInput
+  extends ProjectRangeQueryInput, Omit<EnrichedFilterSearch, 'query'> {
   readonly metric?: PerformanceMetric;
-  readonly pagePath?: string;
   readonly release?: string;
 }
 
 export function buildPerformanceQueryUrl(input: PerformanceQueryInput): string {
+  const { pagePath, ...rest } = input;
   return buildProjectQueryUrl('performance', input, [
     ['metric', input.metric],
-    ['pagePath', input.pagePath],
+    ['pagePath', pagePath],
     ['release', input.release],
+    ...enrichedFilterParams(rest),
   ]);
 }
 

@@ -1,5 +1,5 @@
 import { ConsoleShell } from './console-shell.js';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 
@@ -11,6 +11,7 @@ import {
 } from './console-shared.js';
 import { pickBaseSearch, TIME_RANGES } from './event-query.js';
 import { createIllustrativeReleases } from './illustrative-releases.js';
+import { createIllustrativeReleaseComparisonTimeseries } from './illustrative-timeseries.js';
 import {
   fetchReleasePage,
   type ReleaseHealth,
@@ -18,6 +19,8 @@ import {
   type ReleaseSearch,
 } from './release-query.js';
 import { SpectroIcon } from './spectro-icons.js';
+import { fetchEventsTimeseries, resolveQueryWindow } from './timeseries-query.js';
+import { TrendChartPanel } from './trend-chart-panel.js';
 
 function rate(count: number, total: number): string {
   return total === 0 ? '0%' : `${((count / total) * 100).toFixed(count / total < 0.01 ? 2 : 1)}%`;
@@ -61,12 +64,21 @@ export function ReleaseHealthExplorer() {
     onConnect: () => updateSearch({ source: 'live' }),
   });
 
+  const queryWindow = resolveQueryWindow({
+    custom: search,
+    presetMs: range.milliseconds,
+    presetLabel: range.label,
+    anchor: queryAnchor,
+  });
+
   const releaseQuery = useInfiniteQuery({
     queryKey: [
       'releases',
       search.project,
       search.environment,
       search.range,
+      queryWindow.isCustom ? queryWindow.from : null,
+      queryWindow.isCustom ? queryWindow.to : null,
       search.source,
       queryAnchor,
       credentialVersion,
@@ -79,8 +91,8 @@ export function ReleaseHealthExplorer() {
         query: {
           projectId: search.project,
           environment: search.environment,
-          from: queryAnchor - range.milliseconds,
-          to: queryAnchor,
+          from: queryWindow.from,
+          to: queryWindow.to,
           limit: 20,
           ...(pageParam ? { cursor: pageParam } : {}),
         },
@@ -96,6 +108,42 @@ export function ReleaseHealthExplorer() {
     () => releaseQuery.data?.pages.flatMap((page) => page.data) ?? [],
     [releaseQuery.data],
   );
+  const releaseTrendQuery = useQuery({
+    queryKey: [
+      'release-error-trend',
+      search.project,
+      search.environment,
+      search.range,
+      queryWindow.isCustom ? queryWindow.from : null,
+      queryWindow.isCustom ? queryWindow.to : null,
+      search.source,
+      queryAnchor,
+      credentialVersion,
+    ],
+    queryFn: async ({ signal }) => {
+      if (search.source === 'illustrative') {
+        return createIllustrativeReleaseComparisonTimeseries({
+          from: queryWindow.from,
+          to: queryWindow.to,
+          releases,
+        });
+      }
+      return fetchEventsTimeseries({
+        query: {
+          projectId: search.project,
+          environment: search.environment,
+          from: queryWindow.from,
+          to: queryWindow.to,
+          type: 'error',
+          groupBy: 'release',
+        },
+        token,
+        signal,
+      });
+    },
+    enabled: search.source === 'illustrative' || token.length > 0,
+  });
+
   const selected = releases.find((release) => releaseKey(release) === selectedKey) ?? releases[0];
   const totalEvents = releases.reduce((sum, release) => sum + release.eventCount, 0);
   const totalErrors = releases.reduce((sum, release) => sum + release.errorCount, 0);
@@ -106,6 +154,8 @@ export function ReleaseHealthExplorer() {
   );
   const queryEnabled = search.source === 'illustrative' || token.length > 0;
   const baseSearch = pickBaseSearch(search);
+  const releaseTs = releaseTrendQuery.data;
+  const releaseSeries = releaseTs?.series ?? [];
 
   return (
     <ConsoleShell title="Releases" search={search}>
@@ -122,7 +172,9 @@ export function ReleaseHealthExplorer() {
           token={token}
           onProjectCommit={(project) => updateSearch({ project })}
           onEnvironmentCommit={(environment) => updateSearch({ environment })}
-          onRangeChange={(nextRange) => updateSearch({ range: nextRange })}
+          onRangeChange={(nextRange) =>
+            updateSearch({ range: nextRange, from: undefined, to: undefined })
+          }
           onRefresh={refresh}
           onToggleConnection={() => setConnectionOpen((value) => !value)}
         />
@@ -162,7 +214,8 @@ export function ReleaseHealthExplorer() {
                 <span>Observed releases</span>
                 <strong>{releases.length}</strong>
                 <p>
-                  Versions carrying evidence in the selected {range.label.toLowerCase()} window.
+                  Versions carrying evidence in the selected {queryWindow.label.toLowerCase()}{' '}
+                  window.
                 </p>
               </div>
               <dl>
@@ -182,6 +235,38 @@ export function ReleaseHealthExplorer() {
             </>
           )}
         </section>
+
+        {queryEnabled ? (
+          <TrendChartPanel
+            title="Release error trend comparison"
+            summary={`Top ${releaseSeries.length} releases by error volume across ${queryWindow.label.toLowerCase()}.`}
+            ariaLabel={`Error trend by release over ${queryWindow.label}`}
+            interval={releaseTs?.interval ?? '1h'}
+            timestamps={releaseTs?.buckets.map((bucket) => bucket.timestamp) ?? []}
+            series={releaseSeries.map((item) => ({
+              id: item.key,
+              name: item.key,
+              type: 'line',
+              data: item.buckets.map((bucket) => bucket.count),
+              unit: 'errors',
+            }))}
+            tableColumns={releaseSeries.map((item) => ({
+              key: item.key,
+              label: item.key,
+              format: (index) => String(item.buckets[index]?.count ?? 0),
+            }))}
+            isCustomWindow={queryWindow.isCustom}
+            isLoading={releaseTrendQuery.isLoading}
+            errorMessage={releaseTrendQuery.error?.message}
+            note={
+              releaseTs?.truncatedSeriesCount
+                ? `Showing top ${releaseSeries.length} releases (${releaseTs.truncatedSeriesCount} lower-volume releases omitted).`
+                : 'Series are bounded to at most 8 releases per chart.'
+            }
+            onSelectRange={(from, to) => updateSearch({ from, to })}
+            onResetWindow={() => updateSearch({ from: undefined, to: undefined })}
+          />
+        ) : null}
 
         <div className="performance-bench release-bench">
           <section className="performance-ledger" aria-labelledby="release-list-title">

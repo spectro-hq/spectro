@@ -1,5 +1,5 @@
 import { ConsoleShell } from './console-shell.js';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 
@@ -10,8 +10,10 @@ import {
   LocalConnectionPanel,
   useExplorerConnection,
 } from './console-shared.js';
+import { EnrichedFilterFields } from './enriched-filter-bar.js';
 import { pickBaseSearch, TIME_RANGES } from './event-query.js';
 import { createIllustrativeNetwork } from './illustrative-network.js';
+import { createIllustrativeNetworkTimeseries } from './illustrative-timeseries.js';
 import {
   fetchNetworkPage,
   formatNetworkTarget,
@@ -21,6 +23,13 @@ import {
   type NetworkSearch,
 } from './network-query.js';
 import { SpectroIcon } from './spectro-icons.js';
+import {
+  countActiveEnrichedFilters,
+  EMPTY_ENRICHED_FILTERS,
+  fetchNetworkTimeseries,
+  resolveQueryWindow,
+} from './timeseries-query.js';
+import { TrendChartPanel } from './trend-chart-panel.js';
 
 function networkGroupKey(group: NetworkGroup): string {
   return `${group.initiator}:${group.method}:${group.url}:${group.pagePath ?? ''}`;
@@ -50,18 +59,35 @@ export function NetworkExplorer() {
     onConnect: () => updateSearch({ source: 'live' }),
   });
 
+  const queryWindow = resolveQueryWindow({
+    custom: search,
+    presetMs: range.milliseconds,
+    presetLabel: range.label,
+    anchor: queryAnchor,
+  });
+
   const networkQuery = useInfiniteQuery({
     queryKey: [
       'network',
       search.project,
       search.environment,
       search.range,
+      queryWindow.isCustom ? queryWindow.from : null,
+      queryWindow.isCustom ? queryWindow.to : null,
       search.source,
       search.initiator,
       search.method,
       search.success,
       search.pagePath,
       search.release,
+      search.userId,
+      search.anonymousId,
+      search.traceId,
+      search.tagKey,
+      search.tagValue,
+      search.browserName,
+      search.osName,
+      search.deviceType,
       queryAnchor,
       credentialVersion,
     ],
@@ -74,14 +100,23 @@ export function NetworkExplorer() {
         query: {
           projectId: search.project,
           environment: search.environment,
-          from: queryAnchor - range.milliseconds,
-          to: queryAnchor,
+          from: queryWindow.from,
+          to: queryWindow.to,
           limit: 50,
           ...(search.initiator ? { initiator: search.initiator } : {}),
           ...(search.method ? { method: search.method } : {}),
           ...(search.success === undefined ? {} : { success: search.success }),
           ...(search.pagePath ? { pagePath: search.pagePath } : {}),
           ...(search.release ? { release: search.release } : {}),
+          ...(search.userId ? { userId: search.userId } : {}),
+          ...(search.anonymousId ? { anonymousId: search.anonymousId } : {}),
+          ...(search.traceId ? { traceId: search.traceId } : {}),
+          ...(search.tagKey !== undefined && search.tagValue !== undefined
+            ? { tagKey: search.tagKey, tagValue: search.tagValue }
+            : {}),
+          ...(search.browserName ? { browserName: search.browserName } : {}),
+          ...(search.osName ? { osName: search.osName } : {}),
+          ...(search.deviceType ? { deviceType: search.deviceType } : {}),
           ...(pageParam ? { cursor: pageParam } : {}),
         },
         token,
@@ -96,11 +131,73 @@ export function NetworkExplorer() {
     () => networkQuery.data?.pages.flatMap((page) => page.data) ?? [],
     [networkQuery.data],
   );
+  const networkTimeseriesQuery = useQuery({
+    queryKey: [
+      'network-timeseries',
+      search.project,
+      search.environment,
+      search.range,
+      queryWindow.isCustom ? queryWindow.from : null,
+      queryWindow.isCustom ? queryWindow.to : null,
+      search.source,
+      search.initiator,
+      search.method,
+      search.success,
+      search.pagePath,
+      search.release,
+      search.userId,
+      search.anonymousId,
+      search.traceId,
+      search.tagKey,
+      search.tagValue,
+      search.browserName,
+      search.osName,
+      search.deviceType,
+      queryAnchor,
+      credentialVersion,
+    ],
+    queryFn: async ({ signal }) => {
+      if (search.source === 'illustrative') {
+        return createIllustrativeNetworkTimeseries({
+          from: queryWindow.from,
+          to: queryWindow.to,
+          groups,
+        });
+      }
+      return fetchNetworkTimeseries({
+        query: {
+          projectId: search.project,
+          environment: search.environment,
+          from: queryWindow.from,
+          to: queryWindow.to,
+          ...(search.initiator ? { initiator: search.initiator } : {}),
+          ...(search.method ? { method: search.method } : {}),
+          ...(search.success === undefined ? {} : { success: search.success }),
+          ...(search.pagePath ? { pagePath: search.pagePath } : {}),
+          ...(search.release ? { release: search.release } : {}),
+          ...(search.userId ? { userId: search.userId } : {}),
+          ...(search.anonymousId ? { anonymousId: search.anonymousId } : {}),
+          ...(search.traceId ? { traceId: search.traceId } : {}),
+          ...(search.tagKey !== undefined && search.tagValue !== undefined
+            ? { tagKey: search.tagKey, tagValue: search.tagValue }
+            : {}),
+          ...(search.browserName ? { browserName: search.browserName } : {}),
+          ...(search.osName ? { osName: search.osName } : {}),
+          ...(search.deviceType ? { deviceType: search.deviceType } : {}),
+        },
+        token,
+        signal,
+      });
+    },
+    enabled: search.source === 'illustrative' || token.length > 0,
+  });
+
   const selected = groups.find((group) => networkGroupKey(group) === selectedKey) ?? groups[0];
   const requests = groups.reduce((total, group) => total + group.requestCount, 0);
   const failures = groups.reduce((total, group) => total + group.failureCount, 0);
   const sessions = groups.reduce((total, group) => total + group.affectedSessionCount, 0);
   const baseSearch = pickBaseSearch(search);
+  const netTs = networkTimeseriesQuery.data;
 
   return (
     <ConsoleShell title="Network" search={search}>
@@ -117,7 +214,9 @@ export function NetworkExplorer() {
           token={token}
           onProjectCommit={(project) => updateSearch({ project })}
           onEnvironmentCommit={(environment) => updateSearch({ environment })}
-          onRangeChange={(nextRange) => updateSearch({ range: nextRange })}
+          onRangeChange={(nextRange) =>
+            updateSearch({ range: nextRange, from: undefined, to: undefined })
+          }
           onRefresh={refresh}
           onToggleConnection={() => setConnectionOpen((value) => !value)}
         />
@@ -152,8 +251,104 @@ export function NetworkExplorer() {
             <strong>{sessions}</strong>
             <span>affected sessions</span>
           </div>
-          <p>Counts reflect loaded groups in the selected {range.label.toLowerCase()} window.</p>
+          <p>
+            Counts reflect loaded groups in the selected {queryWindow.label.toLowerCase()} window.
+          </p>
         </section>
+
+        <TrendChartPanel
+          title="Request volume & latency trend"
+          summary={`Requests, failures, and P75 / P95 duration (ms) across ${queryWindow.label.toLowerCase()}.`}
+          ariaLabel={`Network requests and latency over ${queryWindow.label}`}
+          interval={netTs?.interval ?? '1h'}
+          timestamps={netTs?.buckets.map((bucket) => bucket.timestamp) ?? []}
+          secondaryAxisLabel="ms"
+          series={[
+            {
+              id: 'requests',
+              name: 'Requests',
+              type: 'bar',
+              data: netTs?.buckets.map((bucket) => bucket.requestCount) ?? [],
+              unit: 'requests',
+              tone: 'neutral',
+            },
+            {
+              id: 'failures',
+              name: 'Failures',
+              type: 'bar',
+              data: netTs?.buckets.map((bucket) => bucket.failureCount) ?? [],
+              unit: 'requests',
+              tone: 'danger',
+            },
+            {
+              id: 'p75',
+              name: 'P75 (ms)',
+              type: 'line',
+              data: netTs?.buckets.map((bucket) => bucket.p75Duration) ?? [],
+              unit: 'ms',
+              tone: 'primary',
+              yAxisIndex: 1,
+            },
+            {
+              id: 'p95',
+              name: 'P95 (ms)',
+              type: 'line',
+              data: netTs?.buckets.map((bucket) => bucket.p95Duration) ?? [],
+              unit: 'ms',
+              tone: 'secondary',
+              yAxisIndex: 1,
+              dashed: true,
+            },
+          ]}
+          tableColumns={[
+            {
+              key: 'requests',
+              label: 'Requests',
+              format: (index) => String(netTs?.buckets[index]?.requestCount ?? 0),
+            },
+            {
+              key: 'failures',
+              label: 'Failures',
+              format: (index) => String(netTs?.buckets[index]?.failureCount ?? 0),
+            },
+            {
+              key: 'failureRate',
+              label: 'Failure rate',
+              format: (index) => {
+                const value = netTs?.buckets[index]?.failureRate;
+                return value === null || value === undefined
+                  ? 'No requests'
+                  : `${(value * 100).toFixed(1)}%`;
+              },
+            },
+            {
+              key: 'p75',
+              label: 'P75 (ms)',
+              format: (index) => {
+                const value = netTs?.buckets[index]?.p75Duration;
+                return value === null || value === undefined
+                  ? 'No samples'
+                  : `${Math.round(value)} ms`;
+              },
+            },
+            {
+              key: 'p95',
+              label: 'P95 (ms)',
+              format: (index) => {
+                const value = netTs?.buckets[index]?.p95Duration;
+                return value === null || value === undefined
+                  ? 'No samples'
+                  : `${Math.round(value)} ms`;
+              },
+            },
+          ]}
+          isCustomWindow={queryWindow.isCustom}
+          isLoading={networkTimeseriesQuery.isLoading}
+          errorMessage={networkTimeseriesQuery.error?.message}
+          note="Empty buckets report null failure rate and latency percentiles instead of zero."
+          onSelectRange={(from, to) => updateSearch({ from, to })}
+          onResetWindow={() => updateSearch({ from: undefined, to: undefined })}
+        />
 
         <section className="network-filters" aria-label="Network filters">
           <label className="release-filter">
@@ -205,6 +400,23 @@ export function NetworkExplorer() {
               <option value="false">Failed</option>
             </select>
           </label>
+          <details className="more-filters">
+            <summary>
+              <SpectroIcon name="filter" />
+              More filters
+              {countActiveEnrichedFilters(search) > 0 ? (
+                <span className="filter-count">{countActiveEnrichedFilters(search)}</span>
+              ) : null}
+            </summary>
+            <div className="filter-popover">
+              <EnrichedFilterFields
+                idPrefix="network"
+                filters={search}
+                queryMode="disabled"
+                onChange={(patch) => updateSearch(patch)}
+              />
+            </div>
+          </details>
           <button
             className="clear-button"
             type="button"
@@ -213,8 +425,10 @@ export function NetworkExplorer() {
                 initiator: undefined,
                 method: undefined,
                 success: undefined,
-                pagePath: undefined,
                 release: undefined,
+                from: undefined,
+                to: undefined,
+                ...EMPTY_ENRICHED_FILTERS,
               })
             }
           >

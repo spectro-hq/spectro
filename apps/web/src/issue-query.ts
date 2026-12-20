@@ -15,6 +15,11 @@ import {
   type BaseScopedSearch,
   type ProjectRangeQueryInput,
 } from './event-query.js';
+import {
+  enrichedFilterParams,
+  parseEnrichedFilterSearch,
+  type EnrichedFilterSearch,
+} from './timeseries-query.js';
 
 const issueSchema = z.object({
   fingerprint: z.string().regex(/^[0-9a-f]{32}$/),
@@ -55,7 +60,7 @@ export type IssuePage = z.infer<typeof issuePageSchema>;
 export type IssueStatus = ErrorIssue['status'];
 export type IssueHistory = z.infer<typeof issueHistorySchema>;
 
-export interface IssueSearch extends BaseScopedSearch {
+export interface IssueSearch extends BaseScopedSearch, EnrichedFilterSearch {
   readonly name?: string | undefined;
   readonly release?: string | undefined;
   readonly status?: IssueStatus | undefined;
@@ -77,10 +82,11 @@ export function parseIssueSearch(search: Record<string, unknown>): IssueSearch {
     ...(release === undefined ? {} : { release }),
     ...(status === undefined ? {} : { status }),
     ...(issue !== undefined && /^[0-9a-f]{32}$/.test(issue) ? { issue } : {}),
+    ...parseEnrichedFilterSearch(search),
   };
 }
 
-export interface IssueQueryInput extends ProjectRangeQueryInput {
+export interface IssueQueryInput extends ProjectRangeQueryInput, EnrichedFilterSearch {
   readonly name?: string;
   readonly release?: string;
   readonly status?: IssueStatus;
@@ -91,6 +97,7 @@ export function buildIssueQueryUrl(input: IssueQueryInput): string {
     ['name', input.name],
     ['release', input.release],
     ['status', input.status],
+    ...enrichedFilterParams(input),
   ]);
 }
 
