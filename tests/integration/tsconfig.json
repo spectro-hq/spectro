@@ -7,11 +7,26 @@
   },
   "include": ["**/*.ts"],
   "references": [
-    { "path": "../../packages/browser" },
-    { "path": "../../packages/protocol" },
-    { "path": "../../packages/pipeline" },
-    { "path": "../../apps/api" },
-    { "path": "../../apps/ingest" },
-    { "path": "../../services/processor" }
+    {
+      "path": "../../packages/browser"
+    },
+    {
+      "path": "../../packages/protocol"
+    },
+    {
+      "path": "../../packages/pipeline"
+    },
+    {
+      "path": "../../apps/api"
+    },
+    {
+      "path": "../../apps/ingest"
+    },
+    {
+      "path": "../../services/processor"
+    },
+    {
+      "path": "../../packages/mcp"
+    }
   ]
 }

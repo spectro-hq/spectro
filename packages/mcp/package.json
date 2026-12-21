@@ -1,0 +1,42 @@
+{
+  "name": "@spectro/mcp",
+  "version": "0.1.0-private.0",
+  "private": true,
+  "description": "Private read-only Spectro Product API bridge, CLI, and stdio MCP server",
+  "bin": {
+    "spectro-mcp": "./dist/src/cli.js"
+  },
+  "files": [
+    "dist",
+    "schemas/v1/README.md",
+    "!dist/**/*.test.*",
+    "!dist/.tsbuildinfo"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./schemas/*": "./dist/schemas/*"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "check": "tsc -b --pretty false && tsc -p tsconfig.check.json --pretty false",
+    "test": "tsc -b --pretty false && vitest run --exclude 'dist/**'",
+    "verify:package": "node scripts/verify-package.mjs"
+  },
+  "dependencies": {
+    "@spectro/protocol": "workspace:*",
+    "ajv": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

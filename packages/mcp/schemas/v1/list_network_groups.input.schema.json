@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spectro.dev/schemas/mcp/v1/list_network_groups.input.schema.json",
+  "title": "list_network_groups input v1",
+  "description": "Strict input for list_network_groups. The inclusive [from, to] epoch-millisecond window is semantically capped at 31 days by x-spectro-maxWindowMs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projectId", "environment", "from", "to"],
+  "properties": {
+    "projectId": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/projectId"
+    },
+    "environment": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/environment"
+    },
+    "from": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs" },
+    "to": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs" },
+    "initiator": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/networkInitiator"
+    },
+    "method": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/httpMethod" },
+    "success": { "type": "boolean" },
+    "release": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/releaseVersion"
+    },
+    "userId": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/boundedId256"
+    },
+    "anonymousId": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/boundedId256"
+    },
+    "pagePath": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/pagePathInput"
+    },
+    "traceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+    },
+    "tagKey": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/tagKey" },
+    "tagValue": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/tagValueInput"
+    },
+    "browserName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+    },
+    "osName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+    },
+    "deviceType": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deviceType"
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20,
+      "default": 10
+    },
+    "cursor": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/cursor8192" }
+  },
+  "dependentRequired": {
+    "tagKey": ["tagValue"],
+    "tagValue": ["tagKey"]
+  },
+  "x-spectro-maxWindowMs": 2678400000,
+  "x-spectro-api": {
+    "method": "GET",
+    "route": "/v1/projects/:projectId/network"
+  }
+}

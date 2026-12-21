@@ -47,10 +47,27 @@ async function run(command: string, args: readonly string[], input?: Buffer): Pr
 
 async function composeDatabaseCommand(command: readonly string[], input?: Buffer): Promise<Buffer> {
   // Compose can skip reading -f when COMPOSE_PROJECT_NAME is set. Verify the file either way.
-  const compose = await realpath(new URL('../../../infra/docker/compose.yaml', import.meta.url));
+  const configuredFile = process.env.SPECTRO_INTEGRATION_COMPOSE_FILE;
+  const compose =
+    configuredFile === undefined
+      ? await realpath(new URL('../../../infra/docker/compose.yaml', import.meta.url))
+      : await realpath(configuredFile);
+  const project = process.env.SPECTRO_INTEGRATION_COMPOSE_PROJECT;
+  const service = process.env.SPECTRO_INTEGRATION_POSTGRES_SERVICE ?? 'postgres';
   return run(
     'docker',
-    ['compose', '-f', compose, 'exec', '-T', '-e', 'PGPASSWORD', 'postgres', ...command],
+    [
+      'compose',
+      '-f',
+      compose,
+      ...(project === undefined ? [] : ['-p', project]),
+      'exec',
+      '-T',
+      '-e',
+      'PGPASSWORD',
+      service,
+      ...command,
+    ],
     input,
   );
 }

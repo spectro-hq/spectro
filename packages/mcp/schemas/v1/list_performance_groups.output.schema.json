@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spectro.dev/schemas/mcp/v1/list_performance_groups.output.schema.json",
+  "title": "list_performance_groups output v1",
+  "description": "Versioned output for list_performance_groups. Groups are returned in API order (lastSeen descending, metric descending, pagePath descending). average, p75, and p95 use each group's unit (ms or score). Ratings and counts are window-scoped.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "tool",
+    "scope",
+    "window",
+    "evidenceTrust",
+    "budget",
+    "truncation",
+    "links",
+    "groups"
+  ],
+  "properties": {
+    "contractVersion": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/contractVersion"
+    },
+    "tool": { "const": "list_performance_groups" },
+    "scope": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/scope" },
+    "window": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/window" },
+    "evidenceTrust": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/evidenceTrust"
+    },
+    "budget": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/budget" },
+    "truncation": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/truncation"
+    },
+    "links": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1,
+      "items": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deepLink" }
+    },
+    "groups": {
+      "type": "array",
+      "maxItems": 25,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "metric",
+          "unit",
+          "sampleCount",
+          "affectedSessionCount",
+          "average",
+          "p75",
+          "p95",
+          "goodCount",
+          "needsImprovementCount",
+          "poorCount",
+          "firstSeen",
+          "lastSeen",
+          "latestEventId",
+          "links"
+        ],
+        "properties": {
+          "metric": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/performanceMetric"
+          },
+          "unit": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/performanceUnit"
+          },
+          "pagePath": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/pagePathOutput"
+          },
+          "sampleCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "affectedSessionCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "average": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/nonNegativeFinite"
+          },
+          "p75": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/nonNegativeFinite"
+          },
+          "p95": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/nonNegativeFinite"
+          },
+          "goodCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "needsImprovementCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "poorCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "firstSeen": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs"
+          },
+          "lastSeen": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs"
+          },
+          "latestEventId": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/eventId"
+          },
+          "latestRelease": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/releaseVersion"
+          },
+          "links": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "items": {
+              "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deepLink"
+            }
+          },
+          "truncation": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/itemBounds"
+          }
+        }
+      }
+    },
+    "nextCursor": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/cursor4096"
+    }
+  }
+}
