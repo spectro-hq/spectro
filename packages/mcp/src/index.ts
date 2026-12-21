@@ -61,13 +61,32 @@ export {
 
 export { parseToolInput, type ParsedToolInput } from './input.js';
 export { executeTool, type ExecuteToolOptions } from './service.js';
-export { McpServer, boundToolCallResult, runMcpStdio, type McpServerOptions } from './mcp.js';
+export {
+  MAX_MCP_ID_BYTES,
+  MAX_MCP_REQUEST_LINE_BYTES,
+  McpServer,
+  boundToolCallResult,
+  boundedRequestLines,
+  runMcpStdio,
+  serializeMcpResponse,
+  type BoundedRequestLine,
+  type McpInputChunkStream,
+  type McpServerOptions,
+} from './mcp.js';
+export {
+  assertArgumentsContainNoCredentials,
+  assertOutputContainsNoCredentials,
+  assertSafeIdentity,
+  guardOpaqueCursor,
+} from './credentials.js';
 export { runCli, type CliRunOptions } from './cli.js';
 export { renderCompactText } from './text.js';
 export {
+  CREDENTIAL_TOKEN_PATTERN,
   boundProperties,
   boundText,
   codePointCompare,
+  containsCredentialMaterial,
   jsonStringContentBytes,
   sanitizeText,
   sanitizeWithToken,

@@ -51,6 +51,8 @@ Any shape violation, non-JSON response, or missing required field fails closed w
 - Source: environment variable `SPECTRO_API_TOKEN` only. There is no token config file, CLI token flag, or interactive prompt; this keeps the credential boundary small and matches ADR-063's explicit environment input.
 - Missing token → `missing_token` (CLI exit 3). Malformed format → `invalid_token` (exit 3). Validation happens after origin validation and before any HTTP request.
 - Never accept token/origin/header/path/method arguments in tool calls. Reject `--token`, `-t`, or equivalent CLI flags as unknown options. Never write tokens to URLs, deep links, logs, stdout, stderr, temp files, shell history, or MCP messages.
+- Before any request, recursively scan every tool argument string for the active token or an `spk_` token-shaped value; reject with `invalid_arguments` without echoing the value. Ordinary upstream telemetry strings are sanitized/redacted before output and before deep-link construction; the final serialized output is guarded so no credential material can leave.
+- Upstream opaque cursors and identity fields (for example pagination cursors and session/page/user/trace/artifact/lifecycle identifiers) cannot be safely redacted without corrupting continuation or identity semantics. If they contain credential material, fail closed with `api_response_invalid` before emitting a cursor, continuation URL, error document, CLI output, or MCP envelope.
 
 ### 3.2 API origin and origin leak prevention
 
@@ -65,7 +67,7 @@ Any shape violation, non-JSON response, or missing required field fails closed w
 
 ### 3.3 Request/response limits and error handling
 
-- Per-request timeout: 10 seconds; per-tool wall-clock deadline: 30 seconds (including up to 10 sequential release scan pages). Timeout aborts the request and returns `api_timeout`.
+- Per-request timeout: 10 seconds; per-tool wall-clock deadline: 30 seconds (including up to 10 sequential release scan pages). The abort timer remains active through response-body reads for both success and error HTTP statuses. A request that stalls after sending headers (including partial JSON bodies) is truly aborted and returns `api_timeout`; the tool deadline is shared across all requests in a multi-page call, and later tool calls remain usable after a timeout.
 - Maximum upstream response body: 4 MiB (`4,194,304` bytes). Abort/reject with `api_response_too_large` when `Content-Length` exceeds it or streamed bytes cross it; do not buffer an unbounded body.
 - Require `application/json` content type (parameters such as `charset=utf-8` allowed) and valid JSON. Fail with `api_response_invalid` otherwise.
 - No automatic retries in v1. A 429 returns `rate_limited` with `retryAfterSeconds` parsed from `Retry-After` (integer seconds, clamped to 1–3600) and `retryable: true`; callers choose whether to retry. Transient network/5xx failures return `api_unreachable`/`api_timeout`/`api_unavailable`.
@@ -164,7 +166,7 @@ Event-name mapping for `console_event` links:
 - Performance metric → event name: `lcp` → `web_vital_lcp`, `inp` → `web_vital_inp`, `cls` → `web_vital_cls`, `fcp` → `web_vital_fcp`, `ttfb` → `web_vital_ttfb`, `long_task` → `long_task`, `navigation` → `navigation_timing`, `resource_timing` → `resource_request`.
 - Network initiator → event name: `fetch` → `fetch_request`, `xhr` → `xhr_request`, `resource` → `resource_request`.
 
-Deterministic URL-length fallback: each URL must be valid against the schema pattern (HTTPS or loopback HTTP origin, `/app/` path, no userinfo, no whitespace) and at most 2,048 characters. If adding optional filter parameters exceeds 2,048, drop whole optional parameters in this fixed order until it fits: `query`, `userId`, `anonymousId`, `traceId`, `tagKey`, `tagValue`, `browserName`, `osName`, `deviceType`, `status`, `release`, `metric`, `initiator`, `method`, `success`, `pagePath`, `name`. Never drop base scope/window parameters or identity selectors (`issue`, `event`, `sessionId`, `type`, `fingerprint`).
+All values interpolated into deep links (including `pagePath`, `release`, and session/event identity parameters) come from the same redacted and bounded projection used for tool output fields, never raw upstream values; unredactable identity fields containing credentials fail closed before links are built. Deterministic URL-length fallback: each URL must be valid against the schema pattern (HTTPS or loopback HTTP origin, `/app/` path, no userinfo, no whitespace) and at most 2,048 characters. If adding optional filter parameters exceeds 2,048, drop whole optional parameters in this fixed order until it fits: `query`, `userId`, `anonymousId`, `traceId`, `tagKey`, `tagValue`, `browserName`, `osName`, `deviceType`, `status`, `release`, `metric`, `initiator`, `method`, `success`, `pagePath`, `name`. Never drop base scope/window parameters or identity selectors (`issue`, `event`, `sessionId`, `type`, `fingerprint`).
 
 The bridge only returns links; it never opens, fetches, or renders them.
 

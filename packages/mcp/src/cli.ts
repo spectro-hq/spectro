@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { ToolError, exitCodeForErrorCode, toErrorDocument } from './errors.js';
-import { runMcpStdio } from './mcp.js';
+import { runMcpStdio, type McpInputChunkStream } from './mcp.js';
 import type { ToolName } from './schemas.js';
 import { executeTool } from './service.js';
 import { renderCompactText } from './text.js';
@@ -162,7 +162,7 @@ export interface CliRunOptions {
   readonly stderr?: (text: string) => void;
   readonly fetchImpl?: typeof fetch;
   readonly now?: () => number;
-  readonly input?: NodeJS.ReadableStream;
+  readonly input?: McpInputChunkStream;
   readonly output?: NodeJS.WritableStream;
 }
 

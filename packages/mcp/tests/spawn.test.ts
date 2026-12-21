@@ -181,6 +181,49 @@ describe('spawned CLI and stdio MCP server', () => {
     expect(server.requests).toHaveLength(0);
   });
 
+  it('bounds oversized ids and streamed request lines in the spawned binary and recovers for later lines', async () => {
+    const server = await startServer();
+    servers.push(server);
+    const overlongLine = 'x'.repeat(300_000);
+    const hugeIdLine = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'a'.repeat(132_000),
+      method: 'ping',
+    });
+    const input = [
+      overlongLine,
+      hugeIdLine,
+      JSON.stringify({ jsonrpc: '2.0', id: 21, method: 'ping' }),
+    ].join('\n');
+    const result = await runProcess(['serve'], envFor(server.origin), `${input}\n`);
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe('');
+    const lines = result.stdout.trimEnd().split('\n');
+    expect(lines).toHaveLength(3);
+    for (const line of lines) {
+      const measurement = measureUtf8(line);
+      expect(measurement.bytes).toBeLessThanOrEqual(MAX_MCP_RESPONSE_BYTES);
+      expect(measurement.tokens).toBeLessThanOrEqual(MAX_MCP_RESPONSE_TOKENS);
+      expect(JSON.parse(line)).toBeTruthy();
+    }
+    expect(JSON.parse(lines[0] ?? 'null')).toEqual({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Invalid Request' },
+    });
+    expect(JSON.parse(lines[1] ?? 'null')).toEqual({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Invalid Request' },
+    });
+    expect(JSON.parse(lines[2] ?? 'null')).toEqual({
+      jsonrpc: '2.0',
+      id: 21,
+      result: {},
+    });
+    expect(result.stdout.length).toBeLessThan(500);
+  });
+
   it('completes a real stdio initialize/tools/list/tools/call exchange over newline-delimited JSON-RPC', async () => {
     const server = await startServer();
     servers.push(server);
