@@ -1,6 +1,13 @@
 import type { EventType } from '@spectro/protocol';
 import { z } from 'zod';
 import { fetchApiJson } from './auth-client.js';
+import {
+  enrichedFilterParams,
+  parseCustomWindowSearch,
+  parseEnrichedFilterSearch,
+  type CustomWindowSearch,
+  type EnrichedFilterSearch,
+} from './timeseries-query.js';
 
 const eventTypeSchema = z.enum([
   'session',
@@ -102,7 +109,7 @@ export const TIME_RANGES = {
 export type TimeRange = keyof typeof TIME_RANGES;
 export type DataSource = 'illustrative' | 'live';
 
-export interface BaseScopedSearch {
+export interface BaseScopedSearch extends CustomWindowSearch {
   readonly organization?: string | undefined;
   readonly project: string;
   readonly environment: string;
@@ -110,7 +117,7 @@ export interface BaseScopedSearch {
   readonly source: DataSource;
 }
 
-export interface ExplorerSearch extends BaseScopedSearch {
+export interface ExplorerSearch extends BaseScopedSearch, EnrichedFilterSearch {
   readonly type?: EventType | undefined;
   readonly name?: string | undefined;
   readonly release?: string | undefined;
@@ -152,6 +159,7 @@ export function parseBaseSearch(
     environment,
     range,
     source: search.source === 'live' ? 'live' : 'illustrative',
+    ...parseCustomWindowSearch(search),
   };
 }
 
@@ -162,6 +170,9 @@ export function pickBaseSearch(search: BaseScopedSearch): BaseScopedSearch {
     environment: search.environment,
     range: search.range,
     source: search.source,
+    ...(search.from === undefined || search.to === undefined
+      ? {}
+      : { from: search.from, to: search.to }),
   };
 }
 
@@ -184,6 +195,7 @@ export function parseExplorerSearch(search: Record<string, unknown>): ExplorerSe
     ...(pageId === undefined ? {} : { pageId }),
     ...(event === undefined ? {} : { event }),
     ...(fingerprint !== undefined && /^[0-9a-f]{32}$/.test(fingerprint) ? { fingerprint } : {}),
+    ...parseEnrichedFilterSearch(search, { requireErrorOrInteraction: true }),
   };
 }
 
@@ -214,7 +226,7 @@ export function buildProjectQueryUrl(
   return `/v1/projects/${encodeURIComponent(input.projectId)}/${resource}?${parameters.toString()}`;
 }
 
-export interface EventQueryInput extends ProjectRangeQueryInput {
+export interface EventQueryInput extends ProjectRangeQueryInput, EnrichedFilterSearch {
   readonly type?: EventType;
   readonly name?: string;
   readonly release?: string;
@@ -231,6 +243,7 @@ export function buildEventQueryUrl(input: EventQueryInput): string {
     ['sessionId', input.sessionId],
     ['pageId', input.pageId],
     ['fingerprint', input.fingerprint],
+    ...enrichedFilterParams(input),
   ]);
 }
 

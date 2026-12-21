@@ -9,11 +9,15 @@ import {
   type NetworkQueryStore,
 } from './network.js';
 import {
+  appendDimensionFilterClauses,
   baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
+  clickHouseExecutionSettingsClause,
   nonNegativeFiniteNumberSchema,
   nonNegativeSafeIntegerSchema,
   paginateClickHouseRows,
+  resolveClickHouseExecutionGuards,
+  type ClickHouseExecutionGuards,
   type ClickHouseJsonEachRowClient,
 } from './clickhouse-shared.js';
 
@@ -69,9 +73,14 @@ function toGroup(row: z.infer<typeof rowSchema>): NetworkGroup {
 
 export class ClickHouseNetworkQueryStore implements NetworkQueryStore {
   readonly #client: ClickHouseNetworkQueryClient;
+  readonly #guards: ClickHouseExecutionGuards;
 
-  constructor(client: ClickHouseNetworkQueryClient) {
+  constructor(
+    client: ClickHouseNetworkQueryClient,
+    guards: Partial<ClickHouseExecutionGuards> = {},
+  ) {
     this.#client = client;
+    this.#guards = resolveClickHouseExecutionGuards(guards);
   }
 
   async list(query: NetworkListQuery): Promise<NetworkListPage> {
@@ -99,14 +108,11 @@ export class ClickHouseNetworkQueryStore implements NetworkQueryStore {
       conditions.push("JSONExtractBool(payload_json, 'success') = {success:Bool}");
       parameters.success = query.success;
     }
-    if (query.pagePath !== undefined) {
-      conditions.push('page_path = {pagePath:String}');
-      parameters.pagePath = query.pagePath;
-    }
     if (query.release !== undefined) {
       conditions.push('release_version = {releaseVersion:String}');
       parameters.releaseVersion = query.release;
     }
+    appendDimensionFilterClauses(conditions, parameters, query);
     const cursorClause = query.cursor
       ? `HAVING tuple(last_seen_ms, initiator, method, request_url, page_path)
           < tuple({cursorLastSeen:UInt64}, {cursorInitiator:String}, {cursorMethod:String}, {cursorUrl:String}, {cursorPagePath:String})`
@@ -147,6 +153,7 @@ export class ClickHouseNetworkQueryStore implements NetworkQueryStore {
         ${cursorClause}
         ORDER BY last_seen_ms DESC, initiator DESC, method DESC, request_url DESC, page_path DESC
         LIMIT {rowLimit:UInt16}
+        ${clickHouseExecutionSettingsClause(this.#guards)}
       `,
       query_params: parameters,
       format: 'JSONEachRow',

@@ -27,11 +27,31 @@ export function eventsCurlExample(input: {
 }
 
 const routes = [
-  ['GET', '/v1/projects/:projectId/events', 'Bounded event evidence and optional exact filters'],
+  ['GET', '/v1/projects/:projectId/events', 'Bounded event evidence and enriched filters'],
+  [
+    'GET',
+    '/v1/projects/:projectId/events/timeseries',
+    'UTC event and session buckets (optional groupBy=type|release)',
+  ],
   ['GET', '/v1/projects/:projectId/issues', 'Error groups with lifecycle state'],
+  [
+    'GET',
+    '/v1/projects/:projectId/issues/timeseries',
+    'UTC error occurrence, distinct issue, and session buckets',
+  ],
   ['GET', '/v1/projects/:projectId/issues/:fingerprint/history', 'Bounded issue lifecycle history'],
   ['GET', '/v1/projects/:projectId/performance', 'Performance groups by metric and page'],
+  [
+    'GET',
+    '/v1/projects/:projectId/performance/timeseries',
+    'UTC performance sample, rating, and unit-scoped percentile buckets',
+  ],
   ['GET', '/v1/projects/:projectId/network', 'Privacy-bounded network groups'],
+  [
+    'GET',
+    '/v1/projects/:projectId/network/timeseries',
+    'UTC request volume, failure rate, and latency percentile buckets',
+  ],
   ['GET', '/v1/projects/:projectId/releases', 'Release health from existing signals'],
   [
     'GET',

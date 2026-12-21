@@ -1,6 +1,13 @@
 import { z } from 'zod';
 
 import {
+  enrichedDimensionFilterPartials,
+  enrichedDimensionFilterShape,
+  searchQuerySchema,
+  validateTagFilterPair,
+  type EnrichedDimensionFilters,
+} from './query-filters.js';
+import {
   decodeBase64UrlCursor,
   encodeBase64UrlCursor,
   integerInputSchema,
@@ -17,12 +24,24 @@ export const issueListQuerySchema = z
     name: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
     release: z.string().min(1).max(128),
     status: z.enum(['open', 'resolved', 'ignored']),
+    ...enrichedDimensionFilterShape,
+    query: searchQuerySchema,
     limit: integerInputSchema.pipe(z.number().min(1).max(100)).default(50),
     cursor: z.string().min(1).max(512),
   })
-  .partial({ name: true, release: true, status: true, cursor: true })
+  .partial({
+    name: true,
+    release: true,
+    status: true,
+    ...enrichedDimensionFilterPartials,
+    query: true,
+    cursor: true,
+  })
   .strict()
-  .superRefine(validateQueryTimeRange);
+  .superRefine((value, context) => {
+    validateQueryTimeRange(value, context);
+    validateTagFilterPair(value, context);
+  });
 
 export const errorFingerprintSchema = z.string().regex(FINGERPRINT_PATTERN);
 
@@ -35,13 +54,14 @@ export interface IssueCursor {
   readonly fingerprint: string;
 }
 
-export interface IssueListQuery {
+export interface IssueListQuery extends EnrichedDimensionFilters {
   readonly projectId: string;
   readonly environment: string;
   readonly from: number;
   readonly to: number;
   readonly name?: string;
   readonly release?: string;
+  readonly query?: string;
   readonly limit: number;
   readonly cursor?: IssueCursor;
 }

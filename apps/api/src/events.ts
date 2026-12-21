@@ -2,6 +2,14 @@ import type { EventType, SpectroEvent } from '@spectro/protocol';
 import { z } from 'zod';
 
 import {
+  enrichedDimensionFilterPartials,
+  enrichedDimensionFilterShape,
+  searchQuerySchema,
+  validateQuerySearchRestriction,
+  validateTagFilterPair,
+  type EnrichedDimensionFilters,
+} from './query-filters.js';
+import {
   decodeBase64UrlCursor,
   encodeBase64UrlCursor,
   integerInputSchema,
@@ -28,6 +36,8 @@ export const eventListQuerySchema = z
     sessionId: z.string().min(1).max(128),
     pageId: z.string().min(1).max(128),
     fingerprint: z.string().regex(/^[0-9a-f]{32}$/),
+    ...enrichedDimensionFilterShape,
+    query: searchQuerySchema,
     limit: integerInputSchema.pipe(z.number().min(1).max(100)).default(50),
     cursor: z.string().min(1).max(512),
   })
@@ -38,10 +48,16 @@ export const eventListQuerySchema = z
     sessionId: true,
     pageId: true,
     fingerprint: true,
+    ...enrichedDimensionFilterPartials,
+    query: true,
     cursor: true,
   })
   .strict()
-  .superRefine(validateQueryTimeRange);
+  .superRefine((value, context) => {
+    validateQueryTimeRange(value, context);
+    validateTagFilterPair(value, context);
+    validateQuerySearchRestriction(value, context);
+  });
 
 const cursorSchema = z
   .object({
@@ -55,7 +71,7 @@ export interface EventCursor {
   readonly eventId: string;
 }
 
-export interface EventListQuery {
+export interface EventListQuery extends EnrichedDimensionFilters {
   readonly projectId: string;
   readonly environment: string;
   readonly from: number;
@@ -66,6 +82,7 @@ export interface EventListQuery {
   readonly sessionId?: string;
   readonly pageId?: string;
   readonly fingerprint?: string;
+  readonly query?: string;
   readonly limit: number;
   readonly cursor?: EventCursor;
 }

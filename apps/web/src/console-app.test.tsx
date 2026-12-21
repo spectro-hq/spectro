@@ -361,3 +361,347 @@ describe('buildWorkspaceSelectionHref', () => {
     expect(parameters.get('source')).toBe('live');
   });
 });
+
+describe('custom from/to window preservation across session drill-down', () => {
+  it('forwards custom historical from/to from Events to SessionExplorer, queries those exact bounds, and preserves them back to Events', async () => {
+    vi.stubEnv('PROD', true);
+    vi.resetModules();
+
+    const customFrom = Date.UTC(2026, 10, 1, 10, 0, 0);
+    const customTo = Date.UTC(2026, 10, 1, 10, 30, 0);
+    const historicalEvent = {
+      event: {
+        id: '01994f36-0188-7450-a24f-7bbed18796a1',
+        type: 'error',
+        name: 'runtime_error',
+        version: 1,
+        timestamp: customFrom + 60_000,
+        context: {
+          sdk: { name: '@spectro/browser', version: '0.1.0' },
+          project: { id: 'prj_one' },
+          environment: 'production',
+          session: { id: 'ses_hist_42' },
+          page: {
+            id: 'page_checkout',
+            url: 'https://shop.example/checkout',
+            path: '/checkout',
+          },
+        },
+        payload: {
+          mechanism: 'runtime',
+          message: 'Historical timeout',
+          handled: false,
+        },
+      },
+      processing: {
+        version: 1,
+        envelopeSentAt: customFrom + 60_100,
+        processedAt: customFrom + 60_200,
+        errorFingerprint: '6f87a1e0c93a4b156f87a1e0c93a4b15',
+      },
+    };
+
+    const eventRequests: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = input instanceof URL ? input.href : typeof input === 'string' ? input : input.url;
+      if (url.includes('/v1/projects/prj_one/events?')) {
+        eventRequests.push(url);
+        const params = new URL(url, 'https://console.test').searchParams;
+        const reqFrom = Number(params.get('from'));
+        const reqTo = Number(params.get('to'));
+        const matched = reqFrom === customFrom && reqTo === customTo ? [historicalEvent] : [];
+        return new Response(JSON.stringify({ data: matched }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const body = url.includes('/v1/auth/session')
+        ? { userId: 'usr_1', csrfToken: 'csrf_1' }
+        : url.includes('/v1/organizations?')
+          ? { data: [{ id: 'org_one', name: 'Org One', role: 'owner' }] }
+          : url.includes('/projects?')
+            ? { data: [projectFixture] }
+            : url.includes('/events/timeseries')
+              ? {
+                  interval: '5m',
+                  from: customFrom,
+                  to: customTo,
+                  requestedFrom: customFrom,
+                  requestedTo: customTo,
+                  timezone: 'UTC',
+                  units: { count: 'events', affectedSessionCount: 'sessions' },
+                  buckets: [],
+                }
+              : { data: [] };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const [
+      { createConsoleRouter: freshCreateRouter },
+      { RouterProvider, createMemoryHistory: freshMemoryHistory },
+      { QueryClient, QueryClientProvider },
+      { act },
+      { createRoot },
+    ] = await Promise.all([
+      import('./console-app.js'),
+      import('@tanstack/react-router'),
+      import('@tanstack/react-query'),
+      import('react'),
+      import('react-dom/client'),
+    ]);
+
+    const router = freshCreateRouter({
+      history: freshMemoryHistory({
+        initialEntries: [`/?${liveScope}&from=${customFrom}&to=${customTo}`],
+      }),
+      isServer: false,
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <RouterProvider router={router} />
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+
+      const sessionLink = container.querySelector('a.session-link') as HTMLAnchorElement | null;
+      expect(sessionLink).not.toBeNull();
+      expect(sessionLink?.textContent).toBe('ses_hist_42');
+
+      eventRequests.length = 0;
+      await act(async () => {
+        sessionLink?.click();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+
+      expect(router.state.location.pathname).toBe('/sessions/ses_hist_42');
+      expect(router.state.location.search).toMatchObject({
+        from: customFrom,
+        to: customTo,
+      });
+      expect(eventRequests.length).toBeGreaterThanOrEqual(1);
+      const sessionParams = new URL(eventRequests[0]!, 'https://console.test').searchParams;
+      expect(sessionParams.get('from')).toBe(String(customFrom));
+      expect(sessionParams.get('to')).toBe(String(customTo));
+      expect(sessionParams.get('sessionId')).toBe('ses_hist_42');
+      expect(container.textContent).toContain('Historical timeout');
+
+      const backLink = container.querySelector('a.back-link') as HTMLAnchorElement | null;
+      expect(backLink).not.toBeNull();
+      await act(async () => {
+        backLink?.click();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      });
+
+      expect(router.state.location.pathname).toBe('/');
+      expect(router.state.location.search).toMatchObject({
+        from: customFrom,
+        to: customTo,
+        sessionId: 'ses_hist_42',
+      });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      queryClient.clear();
+    }
+  });
+
+  it('preserves active issue and enriched filters when drilling from Issues to Events', async () => {
+    vi.stubEnv('PROD', true);
+    vi.resetModules();
+
+    const fingerprint = '6f87a1e0c93a4b156f87a1e0c93a4b15';
+    const customFrom = Date.UTC(2026, 10, 1, 10, 0, 0);
+    const customTo = Date.UTC(2026, 10, 1, 11, 0, 0);
+    const eventRequests: string[] = [];
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = input instanceof URL ? input.href : typeof input === 'string' ? input : input.url;
+      if (url.includes('/v1/projects/prj_one/events?')) {
+        eventRequests.push(url);
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const body = url.includes('/v1/auth/session')
+        ? { userId: 'usr_1', csrfToken: 'csrf_1' }
+        : url.includes('/v1/organizations?')
+          ? { data: [{ id: 'org_one', name: 'Org One', role: 'owner' }] }
+          : url.includes('/projects?')
+            ? { data: [projectFixture] }
+            : url.includes('/v1/projects/prj_one/issues?')
+              ? {
+                  data: [
+                    {
+                      fingerprint,
+                      name: 'CheckoutError',
+                      message: 'checkout timeout',
+                      occurrenceCount: 2,
+                      affectedSessionCount: 1,
+                      affectedUserCount: 1,
+                      firstSeen: customFrom + 1_000,
+                      lastSeen: customFrom + 60_000,
+                      latestEventId: '01994f36-0188-7450-a24f-7bbed18796a1',
+                      latestPagePath: '/checkout',
+                      latestRelease: 'web@2.0.0',
+                      status: 'open',
+                    },
+                  ],
+                }
+              : url.includes('/timeseries')
+                ? {
+                    interval: '5m',
+                    from: customFrom,
+                    to: customTo,
+                    requestedFrom: customFrom,
+                    requestedTo: customTo,
+                    timezone: 'UTC',
+                    units: {
+                      count: 'events',
+                      occurrenceCount: 'errors',
+                      issueCount: 'issues',
+                      affectedSessionCount: 'sessions',
+                    },
+                    buckets: [],
+                  }
+                : { data: [] };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const [
+      { createConsoleRouter: freshCreateRouter },
+      { RouterProvider, createMemoryHistory: freshMemoryHistory },
+      { QueryClient, QueryClientProvider },
+      { act },
+      { createRoot },
+    ] = await Promise.all([
+      import('./console-app.js'),
+      import('@tanstack/react-router'),
+      import('@tanstack/react-query'),
+      import('react'),
+      import('react-dom/client'),
+    ]);
+
+    const params = new URLSearchParams({
+      organization: 'org_one',
+      project: 'prj_one',
+      environment: 'production',
+      range: '24h',
+      source: 'live',
+      from: String(customFrom),
+      to: String(customTo),
+      name: 'runtime_error',
+      release: 'web@2.0.0',
+      userId: 'alice',
+      anonymousId: 'anon_alice',
+      pagePath: '/checkout',
+      traceId: 'trace_1',
+      tagKey: 'region',
+      tagValue: 'us-west',
+      browserName: 'Chrome',
+      osName: 'macOS',
+      deviceType: 'desktop',
+      query: 'checkout',
+    });
+    const router = freshCreateRouter({
+      history: freshMemoryHistory({ initialEntries: [`/issues?${params.toString()}`] }),
+      isServer: false,
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <RouterProvider router={router} />
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+
+      const drillLink = container.querySelector('a.occurrence-link') as HTMLAnchorElement | null;
+      expect(drillLink).not.toBeNull();
+      expect(drillLink?.textContent).toContain('View matching events');
+
+      await act(async () => {
+        drillLink?.click();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
+
+      expect(router.state.location.pathname).toBe('/');
+      expect(router.state.location.search).toMatchObject({
+        type: 'error',
+        fingerprint,
+        from: customFrom,
+        to: customTo,
+        name: 'runtime_error',
+        release: 'web@2.0.0',
+        userId: 'alice',
+        anonymousId: 'anon_alice',
+        pagePath: '/checkout',
+        traceId: 'trace_1',
+        tagKey: 'region',
+        tagValue: 'us-west',
+        browserName: 'Chrome',
+        osName: 'macOS',
+        deviceType: 'desktop',
+        query: 'checkout',
+      });
+      expect(eventRequests.length).toBeGreaterThanOrEqual(1);
+      const requestParams = new URL(eventRequests[0]!, 'https://console.test').searchParams;
+      expect(requestParams.get('type')).toBe('error');
+      expect(requestParams.get('fingerprint')).toBe(fingerprint);
+      expect(requestParams.get('from')).toBe(String(customFrom));
+      expect(requestParams.get('to')).toBe(String(customTo));
+      expect(requestParams.get('name')).toBe('runtime_error');
+      expect(requestParams.get('release')).toBe('web@2.0.0');
+      expect(requestParams.get('userId')).toBe('alice');
+      expect(requestParams.get('anonymousId')).toBe('anon_alice');
+      expect(requestParams.get('pagePath')).toBe('/checkout');
+      expect(requestParams.get('traceId')).toBe('trace_1');
+      expect(requestParams.get('tagKey')).toBe('region');
+      expect(requestParams.get('tagValue')).toBe('us-west');
+      expect(requestParams.get('browserName')).toBe('Chrome');
+      expect(requestParams.get('osName')).toBe('macOS');
+      expect(requestParams.get('deviceType')).toBe('desktop');
+      expect(requestParams.get('query')).toBe('checkout');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      queryClient.clear();
+    }
+  });
+});

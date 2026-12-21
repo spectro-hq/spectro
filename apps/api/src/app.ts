@@ -73,6 +73,18 @@ import { registerWorkspaceRoutes, type WorkspaceStore } from './workspaces.js';
 import { registerProjectWriteKeyRoutes, type ProjectWriteKeyStore } from './project-write-keys.js';
 import { registerReleaseArtifactRoutes, type ReleaseArtifactStore } from './release-artifacts.js';
 import { resolveLiveQuery, type LiveEventStore } from './live-events.js';
+import { pickEnrichedDimensionFilters } from './query-filters.js';
+import {
+  eventsTimeseriesQuerySchema,
+  issuesTimeseriesQuerySchema,
+  networkTimeseriesQuerySchema,
+  performanceTimeseriesQuerySchema,
+  type EventsTimeseriesQuery,
+  type IssuesTimeseriesQuery,
+  type NetworkTimeseriesQuery,
+  type PerformanceTimeseriesQuery,
+  type TimeseriesQueryStore,
+} from './timeseries.js';
 
 const denyAllProjects: ProjectAuthorizer = { authorize: async () => false };
 
@@ -111,6 +123,7 @@ export interface ApiAppOptions {
   readonly performanceStore?: PerformanceQueryStore;
   readonly networkStore?: NetworkQueryStore;
   readonly releaseStore?: ReleaseQueryStore;
+  readonly timeseriesStore?: TimeseriesQueryStore;
   readonly issueLifecycleStore?: IssueLifecycleStore;
   readonly releaseArtifactStore?: ReleaseArtifactStore;
   readonly artifactBlobStore?: ArtifactBlobStore;
@@ -335,6 +348,20 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
     options.networkStore ?? unavailableListStore<NetworkListQuery, never>('Network');
   const releaseStore =
     options.releaseStore ?? unavailableListStore<ReleaseListQuery, never>('Release');
+  const timeseriesStore: TimeseriesQueryStore = options.timeseriesStore ?? {
+    events: async () => {
+      throw new Error('Timeseries query store is not configured');
+    },
+    issues: async () => {
+      throw new Error('Timeseries query store is not configured');
+    },
+    performance: async () => {
+      throw new Error('Timeseries query store is not configured');
+    },
+    network: async () => {
+      throw new Error('Timeseries query store is not configured');
+    },
+  };
   const issueLifecycleStore = options.issueLifecycleStore ?? defaultLifecycleStore;
   const checkMachineRateLimit = createMachineRateLimiter(
     options.machineRateLimit ?? { limit: 120, windowMs: 60_000 },
@@ -424,10 +451,7 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
     }
   });
 
-  function registerProjectQueryRoute<
-    Parsed extends { readonly cursor?: string | undefined },
-    BuiltQuery,
-  >(config: {
+  function registerProjectQueryRoute<Parsed, BuiltQuery>(config: {
     readonly path: string;
     readonly label: string;
     readonly schema: z.ZodType<Parsed>;
@@ -517,6 +541,8 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
       ...(data.sessionId === undefined ? {} : { sessionId: data.sessionId }),
       ...(data.pageId === undefined ? {} : { pageId: data.pageId }),
       ...(data.fingerprint === undefined ? {} : { fingerprint: data.fingerprint }),
+      ...pickEnrichedDimensionFilters(data),
+      ...(data.query === undefined ? {} : { query: data.query }),
       ...(data.cursor === undefined ? {} : { cursor: decodeEventCursor(data.cursor) }),
     }),
     execute: (query) => eventStore.list(query),
@@ -534,8 +560,8 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
       to: data.to,
       limit: data.limit,
       ...(data.metric === undefined ? {} : { metric: data.metric }),
-      ...(data.pagePath === undefined ? {} : { pagePath: data.pagePath }),
       ...(data.release === undefined ? {} : { release: data.release }),
+      ...pickEnrichedDimensionFilters(data),
       ...(data.cursor === undefined ? {} : { cursor: decodePerformanceCursor(data.cursor) }),
     }),
     execute: (query) => performanceStore.list(query),
@@ -555,8 +581,8 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
       ...(data.initiator === undefined ? {} : { initiator: data.initiator }),
       ...(data.method === undefined ? {} : { method: data.method }),
       ...(data.success === undefined ? {} : { success: data.success }),
-      ...(data.pagePath === undefined ? {} : { pagePath: data.pagePath }),
       ...(data.release === undefined ? {} : { release: data.release }),
+      ...pickEnrichedDimensionFilters(data),
       ...(data.cursor === undefined ? {} : { cursor: decodeNetworkCursor(data.cursor) }),
     }),
     execute: (query) => networkStore.list(query),
@@ -591,6 +617,8 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
       limit: data.limit,
       ...(data.name === undefined ? {} : { name: data.name }),
       ...(data.release === undefined ? {} : { release: data.release }),
+      ...pickEnrichedDimensionFilters(data),
+      ...(data.query === undefined ? {} : { query: data.query }),
       ...(data.cursor === undefined ? {} : { cursor: decodeIssueCursor(data.cursor) }),
     }),
     execute: async (issueQuery, queryData) => {
@@ -638,6 +666,88 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
         cursor = decodeIssueCursor(page.nextCursor);
       }
     },
+  });
+
+  registerProjectQueryRoute({
+    path: '/v1/projects/:projectId/events/timeseries',
+    label: 'Event time-series',
+    schema: eventsTimeseriesQuerySchema,
+    isCursorError: () => false,
+    buildQuery: (projectId, data): EventsTimeseriesQuery => ({
+      projectId,
+      environment: data.environment,
+      from: data.from,
+      to: data.to,
+      ...(data.interval === undefined ? {} : { interval: data.interval }),
+      ...(data.type === undefined ? {} : { type: data.type }),
+      ...(data.name === undefined ? {} : { name: data.name }),
+      ...(data.release === undefined ? {} : { release: data.release }),
+      ...(data.sessionId === undefined ? {} : { sessionId: data.sessionId }),
+      ...(data.pageId === undefined ? {} : { pageId: data.pageId }),
+      ...(data.fingerprint === undefined ? {} : { fingerprint: data.fingerprint }),
+      ...(data.groupBy === undefined ? {} : { groupBy: data.groupBy }),
+      ...pickEnrichedDimensionFilters(data),
+      ...(data.query === undefined ? {} : { query: data.query }),
+    }),
+    execute: (query) => timeseriesStore.events(query),
+  });
+
+  registerProjectQueryRoute({
+    path: '/v1/projects/:projectId/issues/timeseries',
+    label: 'Issue time-series',
+    schema: issuesTimeseriesQuerySchema,
+    isCursorError: () => false,
+    buildQuery: (projectId, data): IssuesTimeseriesQuery => ({
+      projectId,
+      environment: data.environment,
+      from: data.from,
+      to: data.to,
+      ...(data.interval === undefined ? {} : { interval: data.interval }),
+      ...(data.name === undefined ? {} : { name: data.name }),
+      ...(data.release === undefined ? {} : { release: data.release }),
+      ...(data.fingerprint === undefined ? {} : { fingerprint: data.fingerprint }),
+      ...pickEnrichedDimensionFilters(data),
+      ...(data.query === undefined ? {} : { query: data.query }),
+    }),
+    execute: (query) => timeseriesStore.issues(query),
+  });
+
+  registerProjectQueryRoute({
+    path: '/v1/projects/:projectId/performance/timeseries',
+    label: 'Performance time-series',
+    schema: performanceTimeseriesQuerySchema,
+    isCursorError: () => false,
+    buildQuery: (projectId, data): PerformanceTimeseriesQuery => ({
+      projectId,
+      environment: data.environment,
+      from: data.from,
+      to: data.to,
+      ...(data.interval === undefined ? {} : { interval: data.interval }),
+      ...(data.metric === undefined ? {} : { metric: data.metric }),
+      ...(data.release === undefined ? {} : { release: data.release }),
+      ...pickEnrichedDimensionFilters(data),
+    }),
+    execute: (query) => timeseriesStore.performance(query),
+  });
+
+  registerProjectQueryRoute({
+    path: '/v1/projects/:projectId/network/timeseries',
+    label: 'Network time-series',
+    schema: networkTimeseriesQuerySchema,
+    isCursorError: () => false,
+    buildQuery: (projectId, data): NetworkTimeseriesQuery => ({
+      projectId,
+      environment: data.environment,
+      from: data.from,
+      to: data.to,
+      ...(data.interval === undefined ? {} : { interval: data.interval }),
+      ...(data.initiator === undefined ? {} : { initiator: data.initiator }),
+      ...(data.method === undefined ? {} : { method: data.method }),
+      ...(data.success === undefined ? {} : { success: data.success }),
+      ...(data.release === undefined ? {} : { release: data.release }),
+      ...pickEnrichedDimensionFilters(data),
+    }),
+    execute: (query) => timeseriesStore.network(query),
   });
 
   app.patch('/v1/projects/:projectId/issues/:fingerprint', async (request, reply) => {

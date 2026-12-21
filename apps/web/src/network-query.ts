@@ -8,6 +8,11 @@ import {
   type BaseScopedSearch,
   type ProjectRangeQueryInput,
 } from './event-query.js';
+import {
+  enrichedFilterParams,
+  parseEnrichedFilterSearch,
+  type EnrichedFilterSearch,
+} from './timeseries-query.js';
 
 export const networkInitiatorSchema = z.enum(['fetch', 'xhr', 'resource']);
 
@@ -53,18 +58,16 @@ export function formatNetworkTarget(value: string): string {
   }
 }
 
-export interface NetworkSearch extends BaseScopedSearch {
+export interface NetworkSearch extends BaseScopedSearch, Omit<EnrichedFilterSearch, 'query'> {
   readonly initiator?: NetworkInitiator | undefined;
   readonly method?: string | undefined;
   readonly success?: boolean | undefined;
-  readonly pagePath?: string | undefined;
   readonly release?: string | undefined;
 }
 
 export function parseNetworkSearch(search: Record<string, unknown>): NetworkSearch {
   const initiator = networkInitiatorSchema.safeParse(search.initiator);
   const method = boundedString(search.method, 16);
-  const pagePath = boundedString(search.pagePath, 2_048);
   const release = boundedString(search.release, 128);
   return {
     ...parseBaseSearch(search, '24h'),
@@ -72,26 +75,28 @@ export function parseNetworkSearch(search: Record<string, unknown>): NetworkSear
     ...(method && /^[A-Z]{1,16}$/.test(method) ? { method } : {}),
     ...(search.success === true || search.success === 'true' ? { success: true } : {}),
     ...(search.success === false || search.success === 'false' ? { success: false } : {}),
-    ...(pagePath ? { pagePath } : {}),
     ...(release ? { release } : {}),
+    ...parseEnrichedFilterSearch(search, { allowQuery: false }),
   };
 }
 
-export interface NetworkQueryInput extends ProjectRangeQueryInput {
+export interface NetworkQueryInput
+  extends ProjectRangeQueryInput, Omit<EnrichedFilterSearch, 'query'> {
   readonly initiator?: NetworkInitiator;
   readonly method?: string;
   readonly success?: boolean;
-  readonly pagePath?: string;
   readonly release?: string;
 }
 
 export function buildNetworkQueryUrl(input: NetworkQueryInput): string {
+  const { pagePath, ...rest } = input;
   return buildProjectQueryUrl('network', input, [
     ['initiator', input.initiator],
     ['method', input.method],
     ['success', input.success === undefined ? undefined : String(input.success)],
-    ['pagePath', input.pagePath],
+    ['pagePath', pagePath],
     ['release', input.release],
+    ...enrichedFilterParams(rest),
   ]);
 }
 

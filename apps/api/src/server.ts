@@ -17,6 +17,7 @@ import { ClickHouseIssueQueryStore } from './clickhouse-issues.js';
 import { ClickHouseNetworkQueryStore } from './clickhouse-network.js';
 import { ClickHousePerformanceQueryStore } from './clickhouse-performance.js';
 import { ClickHouseReleaseQueryStore } from './clickhouse-releases.js';
+import { ClickHouseTimeseriesQueryStore } from './clickhouse-timeseries.js';
 import { createPostgresIssueLifecycleStore } from './postgres-issue-lifecycle.js';
 
 const clickhouse = createClient({
@@ -129,6 +130,7 @@ const app = createApiApp({
   networkStore: new ClickHouseNetworkQueryStore(clickhouse),
   performanceStore: new ClickHousePerformanceQueryStore(clickhouse),
   releaseStore: new ClickHouseReleaseQueryStore(clickhouse),
+  timeseriesStore: new ClickHouseTimeseriesQueryStore(clickhouse),
   issueLifecycleStore,
 });
 app.addHook('onClose', async () => {

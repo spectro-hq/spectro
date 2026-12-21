@@ -32,7 +32,10 @@ CREATE TABLE IF NOT EXISTS spectro.events_v1
     selected_artifact_id String DEFAULT '',
     symbolicated_frames_json String DEFAULT '' CODEC(ZSTD(3)),
     context_json String CODEC(ZSTD(3)),
-    payload_json String CODEC(ZSTD(3))
+    payload_json String CODEC(ZSTD(3)),
+    browser_name LowCardinality(String) MATERIALIZED JSONExtractString(context_json, 'browser', 'name'),
+    os_name LowCardinality(String) MATERIALIZED JSONExtractString(context_json, 'os', 'name'),
+    device_type LowCardinality(String) MATERIALIZED JSONExtractString(context_json, 'device', 'type')
 )
 ENGINE = ReplacingMergeTree(processed_at_ms)
 PARTITION BY toYYYYMM(event_time)

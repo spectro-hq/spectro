@@ -72,6 +72,21 @@ import { parseSessionSearch, type SessionSearch } from './session-query.js';
 import { orderEventsChronologically } from './session-timeline.js';
 import { SpectroIcon, SpectroMark } from './spectro-icons.js';
 import { WorkspaceContext } from './workspace-context.js';
+import { EnrichedFilterFields } from './enriched-filter-bar.js';
+import {
+  createIllustrativeEventsTimeseries,
+  createIllustrativeIssuesTimeseries,
+} from './illustrative-timeseries.js';
+import {
+  countActiveEnrichedFilters,
+  EMPTY_ENRICHED_FILTERS,
+  fetchEventsTimeseries,
+  fetchIssuesTimeseries,
+  pickEnrichedFilterSearch,
+  resolveQueryWindow,
+  type EnrichedFilterSearch,
+} from './timeseries-query.js';
+import { TrendChartPanel } from './trend-chart-panel.js';
 import {
   createOrganization,
   createProject,
@@ -587,22 +602,69 @@ declare module '@tanstack/react-router' {
   }
 }
 
-const rulerBinIds = Array.from({ length: 40 }, (_, index) => `time-bin-${index + 1}`);
+function matchesEnrichedFilters(item: EventListItem, filters: EnrichedFilterSearch): boolean {
+  const { event } = item;
+  if (filters.userId !== undefined && event.context.user?.id !== filters.userId) return false;
+  if (
+    filters.anonymousId !== undefined &&
+    event.context.user?.anonymousId !== filters.anonymousId
+  ) {
+    return false;
+  }
+  if (filters.pagePath !== undefined && event.context.page?.path !== filters.pagePath) return false;
+  if (filters.traceId !== undefined && event.context.trace?.traceId !== filters.traceId)
+    return false;
+  if (filters.tagKey !== undefined && filters.tagValue !== undefined) {
+    const tags = event.context.tags;
+    if (!tags || !(filters.tagKey in tags) || tags[filters.tagKey] !== filters.tagValue) {
+      return false;
+    }
+  }
+  if (filters.browserName !== undefined) {
+    const browser = event.context.browser as { name?: string } | undefined;
+    if (browser?.name !== filters.browserName) return false;
+  }
+  if (filters.osName !== undefined) {
+    const os = event.context.os as { name?: string } | undefined;
+    if (os?.name !== filters.osName) return false;
+  }
+  if (filters.deviceType !== undefined) {
+    const device = event.context.device as { type?: string } | undefined;
+    if (device?.type !== filters.deviceType) return false;
+  }
+  if (filters.query !== undefined) {
+    const needle = filters.query.toLowerCase();
+    if (event.type === 'error') {
+      const message = typeof event.payload.message === 'string' ? event.payload.message : '';
+      if (!message.toLowerCase().includes(needle)) return false;
+    } else if (event.type === 'interaction') {
+      const target = event.payload.target as { monitorId?: string } | undefined;
+      const monitorId = typeof target?.monitorId === 'string' ? target.monitorId : '';
+      if (!monitorId.toLowerCase().includes(needle)) return false;
+    }
+  }
+  return true;
+}
 
-function filteredIllustrativePage(search: ExplorerSearch, anchor: number): EventListPage {
-  const page = createIllustrativePage(anchor, search.project, search.environment);
+function filteredIllustrativePage(
+  search: ExplorerSearch,
+  window: { readonly from: number; readonly to: number },
+): EventListPage {
+  const page = createIllustrativePage(window.to, search.project, search.environment);
   return {
     data: page.data.filter((item) => {
       const { event } = item;
       return (
-        event.timestamp >= anchor - TIME_RANGES[search.range].milliseconds &&
+        event.timestamp >= window.from &&
+        event.timestamp <= window.to &&
         (search.type === undefined || event.type === search.type) &&
         (search.name === undefined || event.name === search.name) &&
         (search.release === undefined || event.context.release?.version === search.release) &&
         (search.sessionId === undefined || event.context.session?.id === search.sessionId) &&
         (search.pageId === undefined || event.context.page?.id === search.pageId) &&
         (search.fingerprint === undefined ||
-          item.processing.errorFingerprint === search.fingerprint)
+          item.processing.errorFingerprint === search.fingerprint) &&
+        matchesEnrichedFilters(item, search)
       );
     }),
   };
@@ -637,12 +699,25 @@ function EventExplorer() {
     onDisconnect: () => updateSearch({ source: 'illustrative', event: undefined }),
   });
 
+  const queryWindow = resolveQueryWindow({
+    custom: search,
+    presetMs: range.milliseconds,
+    presetLabel: range.label,
+    anchor: queryAnchor,
+  });
+  const querySearchAllowed = search.type === 'error' || search.type === 'interaction';
+  const activeFilterCount =
+    [search.release, search.sessionId, search.pageId, search.fingerprint].filter(Boolean).length +
+    countActiveEnrichedFilters(search);
+
   const eventsQuery = useInfiniteQuery({
     queryKey: [
       'events',
       search.project,
       search.environment,
       search.range,
+      queryWindow.isCustom ? queryWindow.from : null,
+      queryWindow.isCustom ? queryWindow.to : null,
       search.source,
       search.type,
       search.name,
@@ -650,20 +725,30 @@ function EventExplorer() {
       search.sessionId,
       search.pageId,
       search.fingerprint,
+      search.userId,
+      search.anonymousId,
+      search.pagePath,
+      search.traceId,
+      search.tagKey,
+      search.tagValue,
+      search.browserName,
+      search.osName,
+      search.deviceType,
+      search.query,
       queryAnchor,
       credentialVersion,
     ],
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) => {
       if (search.source === 'illustrative') {
-        return filteredIllustrativePage(search, queryAnchor);
+        return filteredIllustrativePage(search, queryWindow);
       }
       return fetchEventPage({
         query: {
           projectId: search.project,
           environment: search.environment,
-          from: queryAnchor - range.milliseconds,
-          to: queryAnchor,
+          from: queryWindow.from,
+          to: queryWindow.to,
           limit: 50,
           ...(search.type === undefined ? {} : { type: search.type }),
           ...(search.name === undefined ? {} : { name: search.name }),
@@ -671,6 +756,17 @@ function EventExplorer() {
           ...(search.sessionId === undefined ? {} : { sessionId: search.sessionId }),
           ...(search.pageId === undefined ? {} : { pageId: search.pageId }),
           ...(search.fingerprint === undefined ? {} : { fingerprint: search.fingerprint }),
+          ...(search.userId === undefined ? {} : { userId: search.userId }),
+          ...(search.anonymousId === undefined ? {} : { anonymousId: search.anonymousId }),
+          ...(search.pagePath === undefined ? {} : { pagePath: search.pagePath }),
+          ...(search.traceId === undefined ? {} : { traceId: search.traceId }),
+          ...(search.tagKey === undefined || search.tagValue === undefined
+            ? {}
+            : { tagKey: search.tagKey, tagValue: search.tagValue }),
+          ...(search.browserName === undefined ? {} : { browserName: search.browserName }),
+          ...(search.osName === undefined ? {} : { osName: search.osName }),
+          ...(search.deviceType === undefined ? {} : { deviceType: search.deviceType }),
+          ...(search.query === undefined || !querySearchAllowed ? {} : { query: search.query }),
           ...(pageParam === undefined ? {} : { cursor: pageParam }),
         },
         token,
@@ -685,7 +781,77 @@ function EventExplorer() {
     () => eventsQuery.data?.pages.flatMap((page) => page.data) ?? [],
     [eventsQuery.data],
   );
+
+  const eventsTimeseriesQuery = useQuery({
+    queryKey: [
+      'events-timeseries',
+      search.project,
+      search.environment,
+      search.range,
+      queryWindow.isCustom ? queryWindow.from : null,
+      queryWindow.isCustom ? queryWindow.to : null,
+      search.source,
+      search.type,
+      search.name,
+      search.release,
+      search.sessionId,
+      search.pageId,
+      search.fingerprint,
+      search.userId,
+      search.anonymousId,
+      search.pagePath,
+      search.traceId,
+      search.tagKey,
+      search.tagValue,
+      search.browserName,
+      search.osName,
+      search.deviceType,
+      search.query,
+      queryAnchor,
+      credentialVersion,
+    ],
+    queryFn: async ({ signal }) => {
+      if (search.source === 'illustrative') {
+        return createIllustrativeEventsTimeseries({
+          from: queryWindow.from,
+          to: queryWindow.to,
+          events: filteredIllustrativePage(search, queryWindow).data,
+        });
+      }
+      return fetchEventsTimeseries({
+        query: {
+          projectId: search.project,
+          environment: search.environment,
+          from: queryWindow.from,
+          to: queryWindow.to,
+          ...(search.type === undefined ? {} : { type: search.type }),
+          ...(search.name === undefined ? {} : { name: search.name }),
+          ...(search.release === undefined ? {} : { release: search.release }),
+          ...(search.sessionId === undefined ? {} : { sessionId: search.sessionId }),
+          ...(search.pageId === undefined ? {} : { pageId: search.pageId }),
+          ...(search.fingerprint === undefined ? {} : { fingerprint: search.fingerprint }),
+          ...(search.userId === undefined ? {} : { userId: search.userId }),
+          ...(search.anonymousId === undefined ? {} : { anonymousId: search.anonymousId }),
+          ...(search.pagePath === undefined ? {} : { pagePath: search.pagePath }),
+          ...(search.traceId === undefined ? {} : { traceId: search.traceId }),
+          ...(search.tagKey === undefined || search.tagValue === undefined
+            ? {}
+            : { tagKey: search.tagKey, tagValue: search.tagValue }),
+          ...(search.browserName === undefined ? {} : { browserName: search.browserName }),
+          ...(search.osName === undefined ? {} : { osName: search.osName }),
+          ...(search.deviceType === undefined ? {} : { deviceType: search.deviceType }),
+          ...(search.query === undefined || !querySearchAllowed ? {} : { query: search.query }),
+        },
+        token,
+        signal,
+      });
+    },
+    enabled: search.source === 'illustrative' || token.length > 0,
+  });
+
   const selectedEvent = events.find((item) => item.event.id === search.event) ?? events[0];
+  const ts = eventsTimeseriesQuery.data;
+  const totalBucketEvents = ts?.buckets.reduce((sum, bucket) => sum + bucket.count, 0) ?? 0;
 
   return (
     <ConsoleShell title="Events" search={search}>
@@ -701,7 +867,9 @@ function EventExplorer() {
           token={token}
           onProjectCommit={(project) => updateFilter({ project })}
           onEnvironmentCommit={(environment) => updateFilter({ environment })}
-          onRangeChange={(nextRange) => updateFilter({ range: nextRange })}
+          onRangeChange={(nextRange) =>
+            updateFilter({ range: nextRange, from: undefined, to: undefined })
+          }
           onRefresh={refresh}
           onToggleConnection={() => setConnectionOpen((value) => !value)}
         />
@@ -721,11 +889,47 @@ function EventExplorer() {
           onConnectClick={() => setConnectionOpen(true)}
         />
 
-        <EventRuler
-          endTime={queryAnchor}
-          events={events}
-          selectedEvent={selectedEvent}
-          rangeLabel={range.label}
+        <TrendChartPanel
+          title="Event volume"
+          summary={`${totalBucketEvents.toLocaleString()} matching events across ${queryWindow.label.toLowerCase()}. Drag or use bucket controls to zoom.`}
+          ariaLabel={`Event volume over ${queryWindow.label}`}
+          interval={ts?.interval ?? '5m'}
+          timestamps={ts?.buckets.map((bucket) => bucket.timestamp) ?? []}
+          series={[
+            {
+              id: 'events',
+              name: 'Events',
+              type: 'bar',
+              data: ts?.buckets.map((bucket) => bucket.count) ?? [],
+              unit: 'events',
+              tone: 'neutral',
+            },
+            {
+              id: 'sessions',
+              name: 'Affected sessions',
+              type: 'line',
+              data: ts?.buckets.map((bucket) => bucket.affectedSessionCount) ?? [],
+              unit: 'sessions',
+              tone: 'primary',
+            },
+          ]}
+          tableColumns={[
+            {
+              key: 'count',
+              label: 'Events',
+              format: (index) => String(ts?.buckets[index]?.count ?? 0),
+            },
+            {
+              key: 'sessions',
+              label: 'Affected sessions',
+              format: (index) => String(ts?.buckets[index]?.affectedSessionCount ?? 0),
+            },
+          ]}
+          isCustomWindow={queryWindow.isCustom}
+          isLoading={eventsTimeseriesQuery.isLoading}
+          errorMessage={eventsTimeseriesQuery.error?.message}
+          onSelectRange={(from, to) => updateFilter({ from, to })}
+          onResetWindow={() => updateFilter({ from: undefined, to: undefined })}
         />
 
         <section className="filter-deck" aria-label="Event filters">
@@ -749,7 +953,13 @@ function EventExplorer() {
               value={search.type ?? ''}
               onChange={(event) => {
                 const value = event.currentTarget.value;
-                updateFilter({ type: isEventType(value) ? value : undefined });
+                const nextType = isEventType(value) ? value : undefined;
+                updateFilter({
+                  type: nextType,
+                  ...(nextType === 'error' || nextType === 'interaction'
+                    ? {}
+                    : { query: undefined }),
+                });
               }}
             >
               <option value="">All event types</option>
@@ -765,15 +975,8 @@ function EventExplorer() {
             <summary>
               <SpectroIcon name="filter" />
               More filters
-              {[search.release, search.sessionId, search.pageId, search.fingerprint].filter(Boolean)
-                .length > 0 ? (
-                <span className="filter-count">
-                  {
-                    [search.release, search.sessionId, search.pageId, search.fingerprint].filter(
-                      Boolean,
-                    ).length
-                  }
-                </span>
+              {activeFilterCount > 0 ? (
+                <span className="filter-count">{activeFilterCount}</span>
               ) : null}
             </summary>
             <div className="filter-popover">
@@ -820,6 +1023,13 @@ function EventExplorer() {
                   }
                 />
               </label>
+              <EnrichedFilterFields
+                idPrefix="event"
+                filters={search}
+                queryMode="error_or_interaction"
+                queryEnabled={querySearchAllowed}
+                onChange={(patch) => updateFilter(patch)}
+              />
             </div>
           </details>
           <button
@@ -833,7 +1043,10 @@ function EventExplorer() {
                 sessionId: undefined,
                 pageId: undefined,
                 fingerprint: undefined,
+                from: undefined,
+                to: undefined,
                 event: undefined,
+                ...EMPTY_ENRICHED_FILTERS,
               })
             }
           >
@@ -901,12 +1114,21 @@ function SessionExplorer() {
     onConnect: () => updateSearch({ source: 'live', event: undefined }),
   });
 
+  const queryWindow = resolveQueryWindow({
+    custom: search,
+    presetMs: range.milliseconds,
+    presetLabel: range.label,
+    anchor: queryAnchor,
+  });
+
   const eventsQuery = useInfiniteQuery({
     queryKey: [
       'session-events',
       search.project,
       search.environment,
       search.range,
+      queryWindow.isCustom ? queryWindow.from : null,
+      queryWindow.isCustom ? queryWindow.to : null,
       search.source,
       sessionId,
       queryAnchor,
@@ -915,14 +1137,17 @@ function SessionExplorer() {
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) => {
       if (search.source === 'illustrative') {
-        return filteredIllustrativePage({ ...search, sessionId }, queryAnchor);
+        return filteredIllustrativePage(
+          { ...search, sessionId },
+          { from: queryWindow.from, to: queryWindow.to },
+        );
       }
       return fetchEventPage({
         query: {
           projectId: search.project,
           environment: search.environment,
-          from: queryAnchor - range.milliseconds,
-          to: queryAnchor,
+          from: queryWindow.from,
+          to: queryWindow.to,
           sessionId,
           limit: 100,
           ...(pageParam === undefined ? {} : { cursor: pageParam }),
@@ -965,7 +1190,12 @@ function SessionExplorer() {
             <TimeRangeSelect
               value={search.range}
               onChange={(nextRange) => {
-                updateSearch({ range: nextRange, event: undefined });
+                updateSearch({
+                  range: nextRange,
+                  from: undefined,
+                  to: undefined,
+                  event: undefined,
+                });
                 refresh();
               }}
             />
@@ -1153,34 +1383,72 @@ function IssuesExplorer() {
     onDisconnect: () => updateSearch({ source: 'illustrative', issue: undefined }),
   });
 
+  const queryWindow = resolveQueryWindow({
+    custom: search,
+    presetMs: range.milliseconds,
+    presetLabel: range.label,
+    anchor: queryAnchor,
+  });
+
   const issuesQuery = useInfiniteQuery({
     queryKey: [
       'issues',
       search.project,
       search.environment,
       search.range,
+      queryWindow.isCustom ? queryWindow.from : null,
+      queryWindow.isCustom ? queryWindow.to : null,
       search.source,
       search.name,
       search.release,
       search.status,
+      search.userId,
+      search.anonymousId,
+      search.pagePath,
+      search.traceId,
+      search.tagKey,
+      search.tagValue,
+      search.browserName,
+      search.osName,
+      search.deviceType,
+      search.query,
       queryAnchor,
       credentialVersion,
     ],
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) => {
       if (search.source === 'illustrative') {
-        return { data: createIllustrativeIssues(queryAnchor, search) } satisfies IssuePage;
+        const needle = search.query?.toLowerCase();
+        return {
+          data: createIllustrativeIssues(queryAnchor, search).filter(
+            (issue) =>
+              needle === undefined ||
+              issue.message.toLowerCase().includes(needle) ||
+              (issue.name ?? '').toLowerCase().includes(needle),
+          ),
+        } satisfies IssuePage;
       }
       return fetchIssuePage({
         query: {
           projectId: search.project,
           environment: search.environment,
-          from: queryAnchor - range.milliseconds,
-          to: queryAnchor,
+          from: queryWindow.from,
+          to: queryWindow.to,
           limit: 50,
           ...(search.name === undefined ? {} : { name: search.name }),
           ...(search.release === undefined ? {} : { release: search.release }),
           ...(search.status === undefined ? {} : { status: search.status }),
+          ...(search.userId === undefined ? {} : { userId: search.userId }),
+          ...(search.anonymousId === undefined ? {} : { anonymousId: search.anonymousId }),
+          ...(search.pagePath === undefined ? {} : { pagePath: search.pagePath }),
+          ...(search.traceId === undefined ? {} : { traceId: search.traceId }),
+          ...(search.tagKey === undefined || search.tagValue === undefined
+            ? {}
+            : { tagKey: search.tagKey, tagValue: search.tagValue }),
+          ...(search.browserName === undefined ? {} : { browserName: search.browserName }),
+          ...(search.osName === undefined ? {} : { osName: search.osName }),
+          ...(search.deviceType === undefined ? {} : { deviceType: search.deviceType }),
+          ...(search.query === undefined ? {} : { query: search.query }),
           ...(pageParam === undefined ? {} : { cursor: pageParam }),
         },
         token,
@@ -1195,9 +1463,69 @@ function IssuesExplorer() {
     () => issuesQuery.data?.pages.flatMap((page) => page.data) ?? [],
     [issuesQuery.data],
   );
+  const issuesTimeseriesQuery = useQuery({
+    queryKey: [
+      'issues-timeseries',
+      search.project,
+      search.environment,
+      search.range,
+      queryWindow.isCustom ? queryWindow.from : null,
+      queryWindow.isCustom ? queryWindow.to : null,
+      search.source,
+      search.name,
+      search.release,
+      search.userId,
+      search.anonymousId,
+      search.pagePath,
+      search.traceId,
+      search.tagKey,
+      search.tagValue,
+      search.browserName,
+      search.osName,
+      search.deviceType,
+      search.query,
+      queryAnchor,
+      credentialVersion,
+    ],
+    queryFn: async ({ signal }) => {
+      if (search.source === 'illustrative') {
+        return createIllustrativeIssuesTimeseries({
+          from: queryWindow.from,
+          to: queryWindow.to,
+          issues,
+        });
+      }
+      return fetchIssuesTimeseries({
+        query: {
+          projectId: search.project,
+          environment: search.environment,
+          from: queryWindow.from,
+          to: queryWindow.to,
+          ...(search.name === undefined ? {} : { name: search.name }),
+          ...(search.release === undefined ? {} : { release: search.release }),
+          ...(search.userId === undefined ? {} : { userId: search.userId }),
+          ...(search.anonymousId === undefined ? {} : { anonymousId: search.anonymousId }),
+          ...(search.pagePath === undefined ? {} : { pagePath: search.pagePath }),
+          ...(search.traceId === undefined ? {} : { traceId: search.traceId }),
+          ...(search.tagKey === undefined || search.tagValue === undefined
+            ? {}
+            : { tagKey: search.tagKey, tagValue: search.tagValue }),
+          ...(search.browserName === undefined ? {} : { browserName: search.browserName }),
+          ...(search.osName === undefined ? {} : { osName: search.osName }),
+          ...(search.deviceType === undefined ? {} : { deviceType: search.deviceType }),
+          ...(search.query === undefined ? {} : { query: search.query }),
+        },
+        token,
+        signal,
+      });
+    },
+    enabled: search.source === 'illustrative' || token.length > 0,
+  });
+
   const selectedIssue = issues.find((issue) => issue.fingerprint === search.issue) ?? issues[0];
   const occurrenceCount = issues.reduce((total, issue) => total + issue.occurrenceCount, 0);
   const sessionCount = issues.reduce((total, issue) => total + issue.affectedSessionCount, 0);
+  const issueTs = issuesTimeseriesQuery.data;
 
   return (
     <ConsoleShell title="Issues" search={search}>
@@ -1214,7 +1542,9 @@ function IssuesExplorer() {
           token={token}
           onProjectCommit={(project) => updateFilter({ project })}
           onEnvironmentCommit={(environment) => updateFilter({ environment })}
-          onRangeChange={(nextRange) => updateFilter({ range: nextRange })}
+          onRangeChange={(nextRange) =>
+            updateFilter({ range: nextRange, from: undefined, to: undefined })
+          }
           onRefresh={refresh}
           onToggleConnection={() => setConnectionOpen((value) => !value)}
         />
@@ -1246,8 +1576,65 @@ function IssuesExplorer() {
             <strong>{sessionCount}</strong>
             <span>affected sessions</span>
           </div>
-          <p>Counts reflect the selected {range.label.toLowerCase()} window.</p>
+          <p>Counts reflect the selected {queryWindow.label.toLowerCase()} window.</p>
         </section>
+
+        <TrendChartPanel
+          title="Error occurrence trend"
+          summary={`${issueTs?.buckets.reduce((sum, bucket) => sum + bucket.occurrenceCount, 0) ?? 0} error occurrences across ${queryWindow.label.toLowerCase()}.`}
+          ariaLabel={`Issue occurrences over ${queryWindow.label}`}
+          interval={issueTs?.interval ?? '1h'}
+          timestamps={issueTs?.buckets.map((bucket) => bucket.timestamp) ?? []}
+          series={[
+            {
+              id: 'occurrences',
+              name: 'Occurrences',
+              type: 'bar',
+              data: issueTs?.buckets.map((bucket) => bucket.occurrenceCount) ?? [],
+              unit: 'errors',
+              tone: 'danger',
+            },
+            {
+              id: 'issues',
+              name: 'Distinct issues',
+              type: 'line',
+              data: issueTs?.buckets.map((bucket) => bucket.issueCount) ?? [],
+              unit: 'issues',
+              tone: 'primary',
+            },
+            {
+              id: 'sessions',
+              name: 'Affected sessions',
+              type: 'line',
+              data: issueTs?.buckets.map((bucket) => bucket.affectedSessionCount) ?? [],
+              unit: 'sessions',
+              tone: 'secondary',
+              dashed: true,
+            },
+          ]}
+          tableColumns={[
+            {
+              key: 'occurrences',
+              label: 'Occurrences',
+              format: (index) => String(issueTs?.buckets[index]?.occurrenceCount ?? 0),
+            },
+            {
+              key: 'issues',
+              label: 'Distinct issues',
+              format: (index) => String(issueTs?.buckets[index]?.issueCount ?? 0),
+            },
+            {
+              key: 'sessions',
+              label: 'Affected sessions',
+              format: (index) => String(issueTs?.buckets[index]?.affectedSessionCount ?? 0),
+            },
+          ]}
+          isCustomWindow={queryWindow.isCustom}
+          isLoading={issuesTimeseriesQuery.isLoading}
+          errorMessage={issuesTimeseriesQuery.error?.message}
+          onSelectRange={(from, to) => updateFilter({ from, to })}
+          onResetWindow={() => updateFilter({ from: undefined, to: undefined })}
+        />
 
         <section className="issue-filters" aria-label="Issue filters">
           <label className="search-field" htmlFor="issue-name-filter">
@@ -1296,10 +1683,37 @@ function IssuesExplorer() {
               <option value="ignored">Ignored</option>
             </select>
           </label>
+          <details className="more-filters">
+            <summary>
+              <SpectroIcon name="filter" />
+              More filters
+              {countActiveEnrichedFilters(search) > 0 ? (
+                <span className="filter-count">{countActiveEnrichedFilters(search)}</span>
+              ) : null}
+            </summary>
+            <div className="filter-popover">
+              <EnrichedFilterFields
+                idPrefix="issue"
+                filters={search}
+                queryMode="always"
+                onChange={(patch) => updateFilter(patch)}
+              />
+            </div>
+          </details>
           <button
             className="clear-button"
             type="button"
-            onClick={() => updateSearch({ name: undefined, release: undefined, issue: undefined })}
+            onClick={() =>
+              updateSearch({
+                name: undefined,
+                release: undefined,
+                status: undefined,
+                issue: undefined,
+                from: undefined,
+                to: undefined,
+                ...EMPTY_ENRICHED_FILTERS,
+              })
+            }
           >
             Clear
           </button>
@@ -1559,12 +1973,11 @@ function IssueDetail({
         className="occurrence-link"
         to="/"
         search={{
-          ...(search.organization === undefined ? {} : { organization: search.organization }),
-          project: search.project,
-          environment: search.environment,
-          range: search.range,
-          source: search.source,
+          ...pickBaseSearch(search),
+          ...pickEnrichedFilterSearch(search, { includeQuery: true }),
           type: 'error',
+          ...(search.name === undefined ? {} : { name: search.name }),
+          ...(search.release === undefined ? {} : { release: search.release }),
           fingerprint: issue.fingerprint,
           event: issue.latestEventId,
         }}
@@ -1577,67 +1990,6 @@ function IssueDetail({
         ownership is not part of this version.
       </p>
     </aside>
-  );
-}
-
-function EventRuler({
-  endTime,
-  events,
-  selectedEvent,
-  rangeLabel,
-}: {
-  readonly endTime: number;
-  readonly events: readonly EventListItem[];
-  readonly selectedEvent: EventListItem | undefined;
-  readonly rangeLabel: string;
-}) {
-  const bins = rulerBinIds.map((id) => ({ id, count: 0 }));
-  const timestamps = events.map(({ event }) => event.timestamp);
-  const maximum = Math.max(...timestamps, endTime);
-  const minimum = Math.min(...timestamps, maximum - 1);
-  const span = Math.max(1, maximum - minimum);
-  for (const timestamp of timestamps) {
-    const index = Math.min(
-      bins.length - 1,
-      Math.floor(((timestamp - minimum) / span) * bins.length),
-    );
-    const bin = bins[index];
-    if (bin) bin.count += 1;
-  }
-  const highest = Math.max(...bins.map((bin) => bin.count), 1);
-  const selectedPosition = selectedEvent
-    ? ((selectedEvent.event.timestamp - minimum) / span) * 100
-    : undefined;
-
-  return (
-    <figure className="event-ruler">
-      <figcaption>
-        <strong>Loaded event activity</strong>
-        <span>
-          {events.length} {events.length === 1 ? 'event' : 'events'} · {rangeLabel.toLowerCase()}
-        </span>
-      </figcaption>
-      <div className="ruler-plot" aria-label="Distribution of currently loaded events over time">
-        {bins.map((bin) => (
-          <span
-            className={`ruler-bar ${bin.count > 0 ? 'active' : ''}`}
-            key={bin.id}
-            style={{ height: `${Math.max(5, (bin.count / highest) * 86)}%` }}
-          />
-        ))}
-        {selectedPosition === undefined ? null : (
-          <span
-            className="selected-marker"
-            style={{ left: `${selectedPosition}%` }}
-            aria-hidden="true"
-          />
-        )}
-      </div>
-      <div className="ruler-labels" aria-hidden="true">
-        <span>Earlier</span>
-        <span>Now</span>
-      </div>
-    </figure>
   );
 }
 
@@ -1737,13 +2089,7 @@ function EventLedger({
                           to="/sessions/$sessionId"
                           params={{ sessionId: item.event.context.session.id }}
                           search={{
-                            ...(search.organization === undefined
-                              ? {}
-                              : { organization: search.organization }),
-                            project: search.project,
-                            environment: search.environment,
-                            range: search.range,
-                            source: search.source,
+                            ...pickBaseSearch(search),
                             event: item.event.id,
                           }}
                         >

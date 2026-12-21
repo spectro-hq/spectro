@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
-import type { EventListItem, ExplorerSearch } from './event-query.js';
+import { pickBaseSearch, type EventListItem, type ExplorerSearch } from './event-query.js';
 
 import { formatSessionMetric } from './session-timeline.js';
 import { PayloadViewer } from './payload-viewer.js';
@@ -324,13 +324,7 @@ export function EventDetail({
                       to="/sessions/$sessionId"
                       params={{ sessionId: context.session.id }}
                       search={{
-                        ...(search.organization === undefined
-                          ? {}
-                          : { organization: search.organization }),
-                        project: search.project,
-                        environment: search.environment,
-                        range: search.range,
-                        source: search.source,
+                        ...pickBaseSearch(search),
                         event: event.event.id,
                       }}
                     >

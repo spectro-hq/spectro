@@ -8,10 +8,15 @@ import {
   type IssueQueryStore,
 } from './issues.js';
 import {
+  appendDimensionFilterClauses,
+  appendSubstringSearchClause,
   baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
+  clickHouseExecutionSettingsClause,
   nonNegativeSafeIntegerSchema,
   paginateClickHouseRows,
+  resolveClickHouseExecutionGuards,
+  type ClickHouseExecutionGuards,
   type ClickHouseJsonEachRowClient,
 } from './clickhouse-shared.js';
 
@@ -51,9 +56,11 @@ function toIssue(row: z.infer<typeof issueRowSchema>): ErrorIssueSummary {
 
 export class ClickHouseIssueQueryStore implements IssueQueryStore {
   readonly #client: ClickHouseIssueQueryClient;
+  readonly #guards: ClickHouseExecutionGuards;
 
-  constructor(client: ClickHouseIssueQueryClient) {
+  constructor(client: ClickHouseIssueQueryClient, guards: Partial<ClickHouseExecutionGuards> = {}) {
     this.#client = client;
+    this.#guards = resolveClickHouseExecutionGuards(guards);
   }
 
   async list(query: IssueListQuery): Promise<IssueListPage> {
@@ -75,6 +82,10 @@ export class ClickHouseIssueQueryStore implements IssueQueryStore {
       conditions.push('release_version = {releaseVersion:String}');
       parameters.releaseVersion = query.release;
     }
+    appendDimensionFilterClauses(conditions, parameters, query);
+    if (query.query !== undefined) {
+      appendSubstringSearchClause(conditions, parameters, 'error', query.query);
+    }
 
     const cursorClause =
       query.cursor === undefined
@@ -85,7 +96,6 @@ export class ClickHouseIssueQueryStore implements IssueQueryStore {
       parameters.cursorLastSeen = String(query.cursor.lastSeen);
       parameters.cursorFingerprint = query.cursor.fingerprint;
     }
-
     const result = await this.#client.query({
       query: `
         SELECT
@@ -106,6 +116,7 @@ export class ClickHouseIssueQueryStore implements IssueQueryStore {
         ${cursorClause}
         ORDER BY last_seen_ms DESC, error_fingerprint DESC
         LIMIT {rowLimit:UInt16}
+        ${clickHouseExecutionSettingsClause(this.#guards)}
       `,
       query_params: parameters,
       format: 'JSONEachRow',

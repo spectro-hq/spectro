@@ -4,11 +4,15 @@ The product API owns authorized read access to Spectro data. Its current query s
 
 ```http
 GET /v1/projects/:projectId/events
+GET /v1/projects/:projectId/events/timeseries
 GET /v1/projects/:projectId/issues
+GET /v1/projects/:projectId/issues/timeseries
 PATCH /v1/projects/:projectId/issues/:fingerprint
 GET /v1/projects/:projectId/issues/:fingerprint/history
 GET /v1/projects/:projectId/performance
+GET /v1/projects/:projectId/performance/timeseries
 GET /v1/projects/:projectId/network
+GET /v1/projects/:projectId/network/timeseries
 GET /v1/projects/:projectId/releases
 GET /v1/projects/:projectId/live
 ```
@@ -23,7 +27,21 @@ Each response contains `data`, `from`, `to`, `observedAt`, and optional `nextCur
 
 The Console targets a three-second poll cadence, rechecks a 60-second overlap, deduplicates IDs, and drains at most five pages/8 MiB per update. This is bounded, best-effort observation, **not lossless streaming**. Long disconnections, delayed storage visibility beyond overlap, or load limits may miss arrivals; Events remains the historical investigation path. See [ADR-051](../../docs/adr/ADR-051_LIVE_EVENT_OBSERVATION.md).
 
-The event list accepts optional exact filters for `type`, `name`, `release`, `sessionId`, `pageId`, and the server-generated 32-character hexadecimal `fingerprint`. The issue list groups error events by that fingerprint inside the selected project, environment, and time window; it accepts optional exact `name`, `release`, and lifecycle `status` filters. Each issue reports occurrence, affected-session, and affected-user counts plus first/latest evidence and its PostgreSQL-backed lifecycle status.
+The event list accepts optional exact filters for `type`, `name`, `release`, `sessionId`, `pageId`, `fingerprint` (32-character hexadecimal), `userId`, `anonymousId`, `pagePath`, `traceId`, a single paired `tagKey`/`tagValue` filter (`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`, matched via `mapContains(tags, ...)`), and the additive materialized context columns `browserName`, `osName`, and `deviceType` (`desktop`, `mobile`, `tablet`, `unknown`). It also accepts a bounded `query` (trimmed 1–128 characters) for case-insensitive substring matching strictly when `type=error` (error message) or `type=interaction` (target `monitorId`); providing `query` without `type=error` or `type=interaction` returns `400 invalid_query`. The issue list accepts the same dimension filters and `query` over error messages. Performance and network lists accept the same dimension filters (`userId`, `anonymousId`, `pagePath`, `traceId`, `tagKey`/`tagValue`, `browserName`, `osName`, `deviceType`).
+
+## Bounded UTC time-series queries
+
+The four `/timeseries` routes (`events`, `issues`, `performance`, `network`) accept the same authorization (Console session `project:read` or `telemetry:read` machine token), 31-day inclusive `[from, to]` cap, and domain filters as their list counterparts.
+
+- Fixed `interval` values are `1m`, `5m`, `15m`, `1h`, and `1d` (UTC-aligned epoch-millisecond buckets). Omitting `interval` selects the finest fixed interval yielding at most 366 buckets; any explicit combination producing more than 366 buckets returns `400 invalid_query`.
+- Empty count buckets are zero-filled (`0`); empty percentile (`p75`, `p95`) and `failureRate` buckets return `null`.
+- `/events/timeseries` returns `count` and `affectedSessionCount` and supports optional `groupBy=type` or `groupBy=release` capped at the top 8 series (`truncatedSeriesCount` reports omitted groups).
+- `/issues/timeseries` returns `occurrenceCount`, `issueCount`, and `affectedSessionCount`.
+- `/performance/timeseries` returns `sampleCount`, rating counts (`goodCount`, `needsImprovementCount`, `poorCount`), and `p75`/`p95` with explicit `unit` (`ms` or `score`) when `metric` is provided (when `metric` is omitted, `unit`, `p75`, and `p95` are `null` so units are never mixed).
+- `/network/timeseries` returns `requestCount`, `failureCount`, `failureRate` (`ratio` or `null`), and `p75Duration`/`p95Duration` (`ms` or `null`).
+- Queries execute against `spectro.events_v1 FINAL` with parameterized SQL and ClickHouse execution guards (`max_execution_time = 2`, `max_rows_to_read = 2000000`, `max_bytes_to_read = 268435456`, `read_overflow_mode = 'throw'`). Guard violations, timeouts, and storage outages fail closed with `503 query_unavailable`.
+
+The issue list groups error events by that fingerprint inside the selected project, environment, and time window; it accepts optional exact `name`, `release`, and lifecycle `status` filters. Each issue reports occurrence, affected-session, and affected-user counts plus first/latest evidence and its PostgreSQL-backed lifecycle status.
 
 The performance list groups field measurements by metric and page path. It accepts optional exact `metric`, `pagePath`, and `release` filters and reports sample and affected-session counts, average, p75, p95, rating distribution, first/latest evidence, and the latest release. Its opaque cursor orders groups by latest evidence, metric, and page path.
 
@@ -137,7 +155,7 @@ POST and DELETE require the exact Console `Origin` and session-bound `X-CSRF-Tok
 
 Automation sends `Authorization: Bearer spk_<secret>`. The initial scopes are exactly:
 
-- `telemetry:read`: read-only GET access to `/events`, `/issues`, `/issues/:fingerprint/history`, `/performance`, `/network`, `/releases`, and `/live` under a project, subject to the token allowlists and the existing query bounds.
+- `telemetry:read`: read-only GET access to `/events`, `/events/timeseries`, `/issues`, `/issues/timeseries`, `/issues/:fingerprint/history`, `/performance`, `/performance/timeseries`, `/network`, `/network/timeseries`, `/releases`, and `/live` under a project, subject to the token allowlists and the existing query bounds.
 - `releases:write`: CI two-phase release artifact upload under `/v1/projects/:projectId/releases/:releaseVersion/artifacts/stage` and `/:stagingId/finalize`, plus read-only artifact metadata listing (`GET .../artifacts`). Browser write keys and Console session cookies are rejected on upload routes, and this scope grants no telemetry read access.
 
 ## Release artifacts and source maps
