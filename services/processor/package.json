@@ -24,8 +24,10 @@
   "dependencies": {
     "@clickhouse/client": "catalog:",
     "@nats-io/transport-node": "catalog:",
+    "@spectro/artifacts": "workspace:*",
     "@spectro/pipeline": "workspace:*",
-    "@spectro/protocol": "workspace:*"
+    "@spectro/protocol": "workspace:*",
+    "postgres": "^3.4.9"
   },
   "devDependencies": {
     "@types/node": "catalog:",

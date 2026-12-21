@@ -36,7 +36,9 @@ export class ProcessorWorker {
     }
 
     try {
-      const result = await this.#processor.process(delivery.admitted.envelope);
+      const result = await this.#processor.process(delivery.admitted.envelope, {
+        admittedAt: delivery.admitted.admittedAt,
+      });
       delivery.acknowledge();
       return {
         status: 'processed',

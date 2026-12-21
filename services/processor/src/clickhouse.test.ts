@@ -33,8 +33,9 @@ const event: SpectroEvent<'custom'> = {
 const processed: ProcessedEvent = {
   event,
   processing: {
-    version: 1,
+    version: 2,
     envelopeSentAt: 1_789_368_124_000,
+    admittedAt: 1_789_368_124_500,
     processedAt: 1_789_368_130_000,
   },
 };
@@ -47,7 +48,9 @@ describe('ClickHouseProcessedEventWriter', () => {
       event_name: 'checkout_started',
       timestamp_ms: '1789368123456',
       envelope_sent_at_ms: '1789368124000',
+      admitted_at_ms: '1789368124500',
       processed_at_ms: '1789368130000',
+      processing_version: 2,
       project_id: 'prj_checkout',
       environment: 'production',
       session_id: 'ses_01',
@@ -58,6 +61,10 @@ describe('ClickHouseProcessedEventWriter', () => {
       trace_id: 'trace_01',
       tags: { region: 'cn-east' },
       error_fingerprint: '',
+      fingerprint_version: 1,
+      symbolication_status: '',
+      selected_artifact_id: '',
+      symbolicated_frames_json: '',
       context_json: JSON.stringify(event.context),
       payload_json: JSON.stringify(event.payload),
     });

@@ -103,7 +103,11 @@ services:
 
   api:
     <<: *runtime
-    environment: *api-env
+    environment:
+      <<: *api-env
+      SPECTRO_ARTIFACTS_DIR: /var/lib/spectro/artifacts
+    volumes:
+      - artifacts-data:/var/lib/spectro/artifacts
     command: ['node', 'apps/api/dist/server.js']
     depends_on:
       grant-ingest: { condition: service_completed_successfully }
@@ -153,7 +157,12 @@ services:
       SPECTRO_CLICKHOUSE_URL: http://clickhouse:8123
       SPECTRO_CLICKHOUSE_USER: spectro_processor
       SPECTRO_CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PROCESSOR_PASSWORD:?}
+      SPECTRO_POSTGRES_URL: postgres://spectro_api:${POSTGRES_API_PASSWORD:?}@postgres:5432/spectro
+      SPECTRO_ARTIFACTS_DIR: /var/lib/spectro/artifacts
+    volumes:
+      - artifacts-data:/var/lib/spectro/artifacts
     depends_on:
+      grant-ingest: { condition: service_completed_successfully }
       nats: { condition: service_healthy }
       clickhouse: { condition: service_healthy }
 
@@ -180,5 +189,6 @@ volumes:
   postgres-data:
   clickhouse-data:
   nats-data:
+  artifacts-data:
   caddy-data:
   caddy-config:

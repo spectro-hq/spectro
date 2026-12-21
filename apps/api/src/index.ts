@@ -24,4 +24,6 @@ export * from './postgres-project-write-keys.js';
 export * from './workspaces.js';
 export * from './postgres-issue-lifecycle.js';
 export * from './performance.js';
+export * from './postgres-release-artifacts.js';
+export * from './release-artifacts.js';
 export * from './releases.js';

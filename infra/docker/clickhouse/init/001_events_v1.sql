@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS spectro.events_v1
     timestamp_ms UInt64,
     event_time DateTime64(3, 'UTC') MATERIALIZED fromUnixTimestamp64Milli(timestamp_ms),
     envelope_sent_at_ms UInt64,
+    admitted_at_ms UInt64 DEFAULT 0,
     processed_at_ms UInt64,
     processed_at DateTime64(3, 'UTC') MATERIALIZED fromUnixTimestamp64Milli(processed_at_ms),
     processing_version UInt16,
@@ -26,6 +27,10 @@ CREATE TABLE IF NOT EXISTS spectro.events_v1
     trace_id String,
     tags Map(String, String),
     error_fingerprint String,
+    fingerprint_version UInt16 DEFAULT 1,
+    symbolication_status LowCardinality(String) DEFAULT '',
+    selected_artifact_id String DEFAULT '',
+    symbolicated_frames_json String DEFAULT '' CODEC(ZSTD(3)),
     context_json String CODEC(ZSTD(3)),
     payload_json String CODEC(ZSTD(3))
 )

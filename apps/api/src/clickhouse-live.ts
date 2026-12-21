@@ -35,8 +35,9 @@ export class ClickHouseLiveEventStore implements LiveEventStore {
     }
     const result = await this.client.query({
       query: `SELECT event_id, event_version, event_type, event_name, timestamp_ms,
-        envelope_sent_at_ms, processed_at_ms, processing_version, project_id,
-        environment, error_fingerprint, context_json, payload_json
+        envelope_sent_at_ms, admitted_at_ms, processed_at_ms, processing_version, project_id,
+        environment, error_fingerprint, fingerprint_version, symbolication_status,
+        selected_artifact_id, symbolicated_frames_json, context_json, payload_json
         FROM ${CLICKHOUSE_EVENTS_TABLE} FINAL
         WHERE ${conditions.join(' AND ')}
         ORDER BY processed_at_ms DESC, event_id DESC LIMIT 101

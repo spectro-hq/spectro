@@ -208,6 +208,9 @@ importers:
       '@fastify/cors':
         specifier: 'catalog:'
         version: 11.3.0
+      '@spectro/artifacts':
+        specifier: workspace:*
+        version: link:../../packages/artifacts
       '@spectro/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -238,7 +241,7 @@ importers:
         version: 14.0.2
       vitest:
         specifier: 'catalog:'
-        version: 5.0.0(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
+        version: 5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
 
   apps/ingest:
     dependencies:
@@ -275,7 +278,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 'catalog:'
-        version: 5.0.0(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
+        version: 5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
 
   apps/web:
     dependencies:
@@ -324,7 +327,19 @@ importers:
         version: 8.3.0(@types/node@22.20.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)
       vitest:
         specifier: 'catalog:'
-        version: 5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13))
+        version: 5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
+
+  packages/artifacts:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.2
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
 
   packages/browser:
     dependencies:
@@ -352,7 +367,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 'catalog:'
-        version: 5.0.0(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
+        version: 5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
 
   packages/core:
     dependencies:
@@ -371,7 +386,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 'catalog:'
-        version: 5.0.0(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
+        version: 5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
 
   packages/pipeline:
     dependencies:
@@ -393,7 +408,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 'catalog:'
-        version: 5.0.0(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
+        version: 5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
 
   packages/protocol:
     dependencies:
@@ -406,7 +421,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 'catalog:'
-        version: 5.0.0(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
+        version: 5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
 
   packages/types:
     dependencies:
@@ -426,12 +441,18 @@ importers:
       '@nats-io/transport-node':
         specifier: 'catalog:'
         version: 3.4.0
+      '@spectro/artifacts':
+        specifier: workspace:*
+        version: link:../../packages/artifacts
       '@spectro/pipeline':
         specifier: workspace:*
         version: link:../../packages/pipeline
       '@spectro/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      postgres:
+        specifier: ^3.4.9
+        version: 3.4.9
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -444,7 +465,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 'catalog:'
-        version: 5.0.0(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
+        version: 5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
 
   tests/browser-acceptance:
     dependencies:
@@ -460,7 +481,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 'catalog:'
-        version: 5.0.0(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
+        version: 5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
 
   tests/integration:
     dependencies:
@@ -473,6 +494,9 @@ importers:
       '@spectro/api':
         specifier: workspace:*
         version: link:../../apps/api
+      '@spectro/artifacts':
+        specifier: workspace:*
+        version: link:../../packages/artifacts
       '@spectro/browser':
         specifier: workspace:*
         version: link:../../packages/browser
@@ -506,7 +530,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 'catalog:'
-        version: 5.0.0(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
+        version: 5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
 
 packages:
 
@@ -2548,15 +2572,6 @@ snapshots:
     optionalDependencies:
       vite: 8.3.0(@types/node@22.20.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)
 
-  '@vitest/mocker@5.0.0(vite@8.3.0)':
-    dependencies:
-      '@jridgewell/trace-mapping': 0.3.31
-      '@vitest/spy': 5.0.0
-      estree-walker: 3.0.3
-      magic-string: 1.3.1
-    optionalDependencies:
-      vite: 8.3.0(@types/node@22.20.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)
-
   '@vitest/spy@5.0.0': {}
 
   abstract-logging@2.0.1: {}
@@ -3089,7 +3104,7 @@ snapshots:
       jiti: 2.7.0
       tsx: 4.23.13
 
-  vitest@5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)):
+  vitest@5.0.0(@types/node@22.20.2)(happy-dom@20.14.3)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.0.0(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13))
@@ -3108,27 +3123,6 @@ snapshots:
     optionalDependencies:
       '@types/node': 22.20.2
       happy-dom: 20.14.3
-    transitivePeerDependencies:
-      - msw
-
-  vitest@5.0.0(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(jiti@2.7.0)(tsx@4.23.13)):
-    dependencies:
-      '@types/chai': 5.2.3
-      '@vitest/mocker': 5.0.0(vite@8.3.0)
-      chai: 6.2.2
-      es-module-lexer: 2.3.2
-      expect-type: 1.4.0
-      magic-string: 1.3.1
-      obug: 2.2.1
-      picomatch: 4.0.7
-      std-env: 4.2.0
-      tinybench: 6.1.4
-      tinyexec: 1.3.0
-      tinyglobby: 0.2.17
-      vite: 8.3.0(@types/node@22.20.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)
-      why-is-node-running: 2.3.0
-    optionalDependencies:
-      '@types/node': 22.20.2
     transitivePeerDependencies:
       - msw
 
