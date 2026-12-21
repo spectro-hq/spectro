@@ -1,8 +1,10 @@
 import { Link, useSearch } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 
+import { writeClipboard } from './clipboard.js';
 import { ConsoleShell } from './console-shell.js';
 import { pickBaseSearch } from './event-query.js';
+import { mcpConfigExample } from './mcp-copy.js';
 
 export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
@@ -96,12 +98,26 @@ export function ApiGuide(): ReactNode {
   const search = useSearch({ from: '/api-guide' });
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
+  const [mcpCopied, setMcpCopied] = useState(false);
+  const [mcpCopyError, setMcpCopyError] = useState(false);
   const origin = typeof window === 'undefined' ? '' : window.location.origin;
   const example = eventsCurlExample({
     origin,
     projectId: search.project,
     environment: search.environment,
   });
+  const mcpConfig = mcpConfigExample({ origin });
+
+  async function copyMcpConfig(): Promise<void> {
+    const ok = await writeClipboard(mcpConfig);
+    if (ok) {
+      setMcpCopied(true);
+      setMcpCopyError(false);
+      window.setTimeout(() => setMcpCopied(false), 1_800);
+    } else {
+      setMcpCopyError(true);
+    }
+  }
 
   async function copyExample(): Promise<void> {
     try {
@@ -169,6 +185,35 @@ export function ApiGuide(): ReactNode {
               cookie. Browser write keys, human-only organization routes, and issue mutations cannot
               be used as machine Product API credentials.
             </p>
+          </section>
+
+          <section className="settings-key-panel" aria-labelledby="api-mcp-title">
+            <div className="settings-section-heading">
+              <div>
+                <h2 id="api-mcp-title">Local read-only MCP server</h2>
+                <p>
+                  Copy a stdio MCP client configuration for the locally built CLI. @spectro/mcp is
+                  private and not published; build it with{' '}
+                  <code>pnpm --filter @spectro/mcp build</code> and replace the path placeholder
+                  with your local checkout path.
+                </p>
+              </div>
+              <button
+                className="secondary-button"
+                type="button"
+                onClick={() => void copyMcpConfig()}
+              >
+                {mcpCopied ? 'Copied' : 'Copy MCP config'}
+              </button>
+            </div>
+            {mcpCopyError ? (
+              <p className="settings-form-error" role="alert">
+                Clipboard access was denied. Select and copy the configuration manually.
+              </p>
+            ) : null}
+            <pre className="sdk-snippet">
+              <code>{mcpConfig}</code>
+            </pre>
           </section>
 
           <section className="settings-key-panel" aria-labelledby="api-example-title">

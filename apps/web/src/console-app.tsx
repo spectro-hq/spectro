@@ -62,6 +62,7 @@ import {
   eventSummary,
   type DetailTab,
 } from './event-detail.js';
+import { IssueInvestigationPromptButton } from './mcp-copy-control.js';
 import { ProjectSettings } from './project-settings.js';
 import { parseNetworkSearch } from './network-query.js';
 import { parsePerformanceSearch } from './performance-query.js';
@@ -1876,7 +1877,9 @@ function IssueDetail({
       </aside>
     );
   }
-
+  const rangeMs = TIME_RANGES[search.range].milliseconds;
+  const promptWindowFrom = search.from ?? anchor - rangeMs;
+  const promptWindowTo = search.to ?? anchor;
   return (
     <aside className="issue-detail" aria-labelledby="selected-issue-name">
       <header className="issue-detail-heading">
@@ -1886,6 +1889,15 @@ function IssueDetail({
           <p>{issue.message}</p>
         </div>
       </header>
+      {search.source === 'live' ? (
+        <IssueInvestigationPromptButton
+          projectId={search.project}
+          environment={search.environment}
+          fingerprint={issue.fingerprint}
+          from={promptWindowFrom}
+          to={promptWindowTo}
+        />
+      ) : null}
       <div className="issue-statline">
         <div>
           <strong>{issue.occurrenceCount}</strong>
