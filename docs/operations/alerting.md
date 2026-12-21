@@ -4,7 +4,7 @@
 
 Ingestion remains a synchronous validation and durable-admission edge. It does not evaluate rules or perform notification network I/O. The processor writes each batch to ClickHouse first, then records error observations and lifecycle decisions in PostgreSQL, and only then acknowledges JetStream. A projection failure therefore causes ordinary redelivery; ClickHouse `ReplacingMergeTree` and the observation key `(project_id, environment, fingerprint, event_id)` converge the retry.
 
-Outbound delivery is a separate bounded worker loop. Rule evaluation, delivery leases, retries, and suppression audit are control-plane state. External side effects are at least once: every notification carries its stable delivery ID, and receivers should deduplicate it.
+Outbound delivery and threshold evaluation run in an independently scheduled bounded worker loop, so provider or DNS timeouts never block JetStream event processing. Each iteration waits for completion plus a bounded cadence, avoiding a busy loop on idle or failure. Coordinated shutdown waits for both the current event pull and in-flight alert work before closing dependencies. Rule evaluation, delivery leases, retries, and suppression audit are control-plane state. External side effects are at least once: every notification carries its stable delivery ID, and receivers should deduplicate it.
 
 ## Regression ordering and offline outbox guard
 
@@ -50,7 +50,7 @@ X-Spectro-Signature: sha256=<HMAC-SHA256(secret, "<unix-seconds>.<body>")>
 X-Spectro-Delivery-Id: dlv_...
 ```
 
-Bodies contain bounded rule/project/environment/fingerprint/release/window metadata and an authorized `/app/...` evidence link, not raw events, traits, source maps, request/response bodies, or secrets. Redirects are rejected by default. DNS answers and every connection/redirect target are revalidated; the request lookup is pinned to the validated answer. Loopback, private, CGNAT, link-local, metadata, documentation, multicast, unspecified, IPv4-mapped, unique-local, and other special-use addresses are denied. Connect/read/total timeouts and response reads are bounded.
+Bodies contain bounded rule/project/environment/fingerprint/release/window metadata and an authorized `/app/...` evidence link, not raw events, traits, source maps, request/response bodies, or secrets. Redirects are rejected by default. One total deadline covers initial DNS resolution, every redirect resolution, connection, read, and response time; each transport receives only the remaining time and an abort signal, and no transport starts after expiration. DNS answers and every connection/redirect target are revalidated; the request lookup is pinned to the validated answer. Loopback, private, CGNAT, link-local, metadata, documentation, multicast, unspecified, IPv4-mapped, unique-local, and other special-use addresses are denied. Connect/read/total timeouts and response reads are bounded.
 
 ### Slack
 
@@ -69,7 +69,7 @@ Production refuses SMTP without TLS. With no SMTP settings, email alerts remain 
 
 ## Delivery states and operations
 
-`queued → sending → delivered` is the success path. Retryable provider/HTTP 429/5xx/timeout failures become `retrying` with bounded exponential backoff and jitter. The same row and idempotency key are reused, up to five attempts. Nonretryable destination/validation/HTTP failures become `failed`. Each item is claimed immediately before its own send rather than pre-claiming a batch. The worker atomically rechecks lease ownership and rule/channel authorization before external I/O, so slow earlier requests cannot expire unstarted tail claims and revocation suppresses unstarted work. Sending leases expire after at most five minutes (60 seconds by default), allowing another worker to recover a crashed attempt without creating a new logical delivery. An expired fifth-attempt lease becomes `failed / attempts_exhausted` instead of remaining stuck. Only safe error codes are stored; provider response bodies and secrets are not logged.
+`queued → sending → delivered` is the success path. Retryable provider/HTTP 429/5xx/timeout failures become `retrying` with bounded exponential backoff and jitter. The same row and idempotency key are reused, up to five attempts. Nonretryable destination/validation/HTTP failures become `failed`. Each item is claimed immediately before its own send rather than pre-claiming a batch. The worker atomically rechecks lease ownership and rule/channel authorization before external I/O, so slow earlier requests cannot expire unstarted tail claims and revocation suppresses unstarted work. Removing a destination from a rule suppresses its queued, retrying, and claimed-but-unstarted deliveries while retaining other channels; claims also require the current rule-channel attachment. Sending leases expire after at most five minutes (60 seconds by default), allowing another worker to recover a crashed attempt without creating a new logical delivery. An expired fifth-attempt lease becomes `failed / attempts_exhausted` instead of remaining stuck. Only safe error codes are stored; provider response bodies and secrets are not logged.
 
 Rollback switches are independent:
 

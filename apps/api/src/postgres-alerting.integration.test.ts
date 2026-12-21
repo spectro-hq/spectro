@@ -153,6 +153,58 @@ describe('PostgresAlertingStore integration', () => {
     expect(JSON.stringify(audit)).not.toContain('plaintext-signing-secret');
   });
 
+  it('suppresses only detached destinations across queued, retrying, and claimed states', async () => {
+    const scope = { userId: ownerId, projectId, environment };
+    const retained = await store.createChannel({
+      ...scope,
+      type: 'email',
+      label: 'Retained destination',
+      secret: { type: 'email', to: 'retained@example.test' },
+    });
+    await store.updateRule({ ...scope, ruleId, channelIds: [channelId, retained.id] });
+    const fixtures = [
+      { state: 'queued', channelId, suffix: 'a-queued' },
+      { state: 'retrying', channelId, suffix: 'a-retrying' },
+      { state: 'sending', channelId, suffix: 'a-claimed' },
+      { state: 'queued', channelId: retained.id, suffix: 'b-queued' },
+    ] as const;
+    const ids: string[] = [];
+    for (const fixture of fixtures) {
+      const id = `dlv_detach_${fixture.suffix}_${suffix}`;
+      ids.push(id);
+      // oxlint-disable-next-line no-await-in-loop -- each state fixture is inserted explicitly for this race matrix.
+      await sql`
+        INSERT INTO alert_deliveries (
+          id, organization_id, project_id, environment, rule_id, rule_revision, channel_id,
+          idempotency_key, rule_type, payload_json, state, attempt_count, lease_owner, lease_expires_at
+        ) VALUES (
+          ${id}, ${organizationId}, ${projectId}, ${environment}, ${ruleId}, 1, ${fixture.channelId},
+          ${id}, 'new_issue', jsonb_build_object('bounded', true), ${fixture.state},
+          ${fixture.state === 'queued' ? 0 : 1},
+          ${fixture.state === 'sending' ? 'claimed-worker' : null},
+          ${fixture.state === 'sending' ? new Date(Date.now() + 60_000) : null}
+        )
+      `;
+    }
+    await store.updateRule({ ...scope, ruleId, channelIds: [retained.id] });
+    const deliveries = await sql<{ id: string; state: string; last_error_code: string | null }[]>`
+      SELECT id, state, last_error_code FROM alert_deliveries WHERE id IN ${sql(ids)}
+      ORDER BY id
+    `;
+    expect(deliveries).toEqual([
+      { id: ids[2], state: 'suppressed', last_error_code: 'destination_detached' },
+      { id: ids[0], state: 'suppressed', last_error_code: 'destination_detached' },
+      { id: ids[1], state: 'suppressed', last_error_code: 'destination_detached' },
+      { id: ids[3], state: 'queued', last_error_code: null },
+    ]);
+    const [retainedChannel] = await sql<{ enabled: boolean; deleted_at: Date | null }[]>`
+      SELECT enabled, deleted_at FROM notification_channels WHERE id = ${retained.id}
+    `;
+    expect(retainedChannel).toMatchObject({ enabled: true, deleted_at: null });
+    await sql`DELETE FROM alert_deliveries WHERE id IN ${sql(ids)}`;
+    await store.updateRule({ ...scope, ruleId, channelIds: [channelId] });
+  });
+
   it('denies alert tables to a scoped read role and restores the complete alerting schema from a real dump', async () => {
     const role = `spectro_reader_${suffix}`;
     await sql.unsafe(`CREATE ROLE "${role}" NOLOGIN`);

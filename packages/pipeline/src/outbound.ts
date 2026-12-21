@@ -231,6 +231,7 @@ export interface OutboundRequest {
   readonly headers: Readonly<Record<string, string>>;
   readonly address: ResolvedAddress;
   readonly timeoutMs: number;
+  readonly signal: AbortSignal;
 }
 
 export interface OutboundResponse {
@@ -257,6 +258,7 @@ const httpsTransport: OutboundTransport = (input) =>
           callback(null, input.address.address, input.address.family);
         },
         servername: input.url.hostname.replace(/^\[|\]$/g, ''),
+        signal: input.signal,
       },
       (response) => {
         let bytes = 0;
@@ -269,6 +271,7 @@ const httpsTransport: OutboundTransport = (input) =>
         response.on('error', () => fail(new OutboundDeliveryError('transport_failed', true)));
         response.on('end', () => {
           if (settled) return;
+          clearTimeout(totalTimer);
           settled = true;
           resolve({ status: response.statusCode ?? 0, headers: response.headers });
         });
@@ -305,6 +308,26 @@ const httpsTransport: OutboundTransport = (input) =>
     request.end(input.body);
   });
 
+function remainingDeadlineMs(deadline: number): number {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new OutboundDeliveryError('timeout', true);
+  return remaining;
+}
+
+async function withinDeadline<T>(operation: () => Promise<T>, deadline: number): Promise<T> {
+  const remaining = remainingDeadlineMs(deadline);
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new OutboundDeliveryError('timeout', true)), remaining);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([operation(), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 function redirectLocation(response: OutboundResponse): string | undefined {
   const location = response.headers.location;
   return typeof location === 'string' ? location : location?.[0];
@@ -332,38 +355,65 @@ export async function sendOutboundJson(input: {
   }
   const timestamp = input.timestamp ?? String(Math.floor(Date.now() / 1_000));
   let url = normalizeHttpsDestination(input.destination);
+  const deadline = Date.now() + timeoutMs;
+  const abortController = new AbortController();
+  const deadlineTimer = setTimeout(() => abortController.abort(), timeoutMs);
+  deadlineTimer.unref();
   const originalOrigin = url.origin;
   const transport = input.transport ?? httpsTransport;
   const maxRedirects = input.maxRedirects ?? 0;
-  for (let redirect = 0; redirect <= maxRedirects; redirect += 1) {
-    if (url.origin !== originalOrigin && !input.allowCrossOriginSignature) {
-      throw new OutboundDeliveryError('redirect_cross_origin', false);
+  try {
+    for (let redirect = 0; redirect <= maxRedirects; redirect += 1) {
+      if (url.origin !== originalOrigin && !input.allowCrossOriginSignature) {
+        throw new OutboundDeliveryError('redirect_cross_origin', false);
+      }
+      // DNS consumes the same deadline as every later redirect and transport.
+      // oxlint-disable-next-line no-await-in-loop -- every redirect target is resolved and validated before the next request.
+      const addresses = await withinDeadline(
+        () => resolvePublicAddresses(url.hostname, input.resolver),
+        deadline,
+      );
+      const address = addresses[0];
+      if (address === undefined) throw new OutboundDeliveryError('private_address', false);
+      const headers: Record<string, string> = {
+        'content-type': 'application/json',
+        'content-length': String(Buffer.byteLength(input.body, 'utf8')),
+        'user-agent': 'Spectro-Alerts/1',
+        'x-spectro-delivery-id': input.deliveryId,
+        ...input.headers,
+      };
+      if (input.signingSecret !== undefined) {
+        headers['x-spectro-timestamp'] = timestamp;
+        headers['x-spectro-signature'] = signWebhookBody(
+          input.signingSecret,
+          timestamp,
+          input.body,
+        );
+      }
+      // Each attempt uses one resolver result and the request lookup callback is
+      // pinned to it. A later DNS answer cannot silently select another address.
+      // oxlint-disable-next-line no-await-in-loop -- redirects are bounded and revalidated sequentially.
+      const response = await withinDeadline(
+        () =>
+          transport({
+            url,
+            body: input.body,
+            headers,
+            address,
+            timeoutMs: remainingDeadlineMs(deadline),
+            signal: abortController.signal,
+          }),
+        deadline,
+      );
+      if (response.status < 300 || response.status >= 400) return response;
+      const location = redirectLocation(response);
+      if (location === undefined || redirect === maxRedirects) {
+        throw new OutboundDeliveryError('redirect_rejected', false);
+      }
+      url = normalizeHttpsDestination(new URL(location, url).href);
     }
-    // oxlint-disable-next-line no-await-in-loop -- every redirect target is resolved and validated before the next request.
-    const addresses = await resolvePublicAddresses(url.hostname, input.resolver);
-    const address = addresses[0];
-    if (address === undefined) throw new OutboundDeliveryError('private_address', false);
-    const headers: Record<string, string> = {
-      'content-type': 'application/json',
-      'content-length': String(Buffer.byteLength(input.body, 'utf8')),
-      'user-agent': 'Spectro-Alerts/1',
-      'x-spectro-delivery-id': input.deliveryId,
-      ...input.headers,
-    };
-    if (input.signingSecret !== undefined) {
-      headers['x-spectro-timestamp'] = timestamp;
-      headers['x-spectro-signature'] = signWebhookBody(input.signingSecret, timestamp, input.body);
-    }
-    // Each attempt uses one resolver result and the request lookup callback is
-    // pinned to it. A later DNS answer cannot silently select another address.
-    // oxlint-disable-next-line no-await-in-loop -- redirects are bounded and revalidated sequentially.
-    const response = await transport({ url, body: input.body, headers, address, timeoutMs });
-    if (response.status < 300 || response.status >= 400) return response;
-    const location = redirectLocation(response);
-    if (location === undefined || redirect === maxRedirects) {
-      throw new OutboundDeliveryError('redirect_rejected', false);
-    }
-    url = normalizeHttpsDestination(new URL(location, url).href);
+    throw new OutboundDeliveryError('redirect_rejected', false);
+  } finally {
+    clearTimeout(deadlineTimer);
   }
-  throw new OutboundDeliveryError('redirect_rejected', false);
 }

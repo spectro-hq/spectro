@@ -907,6 +907,75 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
     expect(new Set([...slowSent, ...otherSent])).toEqual(new Set(ids));
   });
 
+  it('rechecks rule attachments and sends only to retained destinations', async () => {
+    const detachedRuleId = thresholdRuleIds[0];
+    if (detachedRuleId === undefined) throw new Error('Missing detachment rule fixture');
+    const scope = { userId: ownerId, projectId, environment: thresholdEnvironment };
+    const retained = await alerting.createChannel({
+      ...scope,
+      type: 'email',
+      label: 'Retained destination',
+      secret: { type: 'email', to: 'retained@example.test' },
+    });
+    await alerting.updateRule({
+      ...scope,
+      ruleId: detachedRuleId,
+      channelIds: [thresholdChannelId, retained.id],
+    });
+    const deliveries = await sql<{ id: string }[]>`
+      SELECT id FROM alert_deliveries WHERE rule_id = ${detachedRuleId}
+      ORDER BY delivery_sequence LIMIT 2
+    `;
+    expect(deliveries).toHaveLength(2);
+    const ids = deliveries.map((row) => row.id);
+    const firstId = ids[0];
+    const secondId = ids[1];
+    if (firstId === undefined || secondId === undefined) {
+      throw new Error('Missing detachment delivery fixtures');
+    }
+    await sql`
+      UPDATE alert_deliveries SET state = 'queued', channel_id = ${thresholdChannelId},
+        attempt_count = 0, next_attempt_at = now() - interval '1 second', delivered_at = NULL,
+        lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL
+      WHERE id = ${firstId}
+    `;
+    await sql`
+      UPDATE alert_deliveries SET state = 'queued', channel_id = ${retained.id},
+        attempt_count = 0, next_attempt_at = now() - interval '1 second', delivered_at = NULL,
+        lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL
+      WHERE id = ${secondId}
+    `;
+    await alerting.updateRule({ ...scope, ruleId: detachedRuleId, channelIds: [retained.id] });
+    const recipients: string[] = [];
+    const worker = new AlertDeliveryWorker({
+      sql,
+      clickhouse,
+      gateway: new NotificationDeliveryGateway({
+        publicOrigin: 'https://console.example',
+        email: {
+          send: async (message) => {
+            recipients.push(message.to);
+          },
+        },
+      }),
+      secrets: secretBox,
+    });
+    expect(await worker.deliverPending()).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(recipients).toEqual(['retained@example.test']);
+    const states = await sql<{ id: string; state: string }[]>`
+      SELECT id, state FROM alert_deliveries WHERE id IN ${sql(ids)} ORDER BY delivery_sequence
+    `;
+    expect(states).toEqual([
+      { id: firstId, state: 'suppressed' },
+      { id: secondId, state: 'delivered' },
+    ]);
+    await alerting.updateRule({
+      ...scope,
+      ruleId: detachedRuleId,
+      channelIds: [thresholdChannelId],
+    });
+  });
+
   it('does not send unstarted claims after a channel is revoked during a slow send', async () => {
     const deliveries = await sql<{ id: string }[]>`
       SELECT id FROM alert_deliveries WHERE rule_id IN ${sql(thresholdRuleIds)}

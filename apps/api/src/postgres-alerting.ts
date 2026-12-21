@@ -375,13 +375,12 @@ export class PostgresAlertingStore implements AlertingStore {
         input.config === undefined
           ? parseAlertRuleConfig(current.type, current.config_json)
           : parseAlertRuleConfig(current.type, input.config);
-      const channelIds =
-        input.channelIds ??
-        (
-          await sql<{ readonly channel_id: string }[]>`
-            SELECT channel_id FROM alert_rule_channels WHERE rule_id = ${current.id} ORDER BY channel_id
-          `
-        ).map((row) => row.channel_id);
+      const currentChannelIds = (
+        await sql<{ readonly channel_id: string }[]>`
+          SELECT channel_id FROM alert_rule_channels WHERE rule_id = ${current.id} ORDER BY channel_id
+        `
+      ).map((row) => row.channel_id);
+      const channelIds = input.channelIds ?? currentChannelIds;
       await this.#requireChannels(sql, { ...input, channelIds });
       const [row] = await sql<RuleRow[]>`
         UPDATE alert_rules SET
@@ -395,6 +394,15 @@ export class PostgresAlertingStore implements AlertingStore {
       `;
       if (row === undefined) throw new Error('Alert rule update returned no row.');
       if (input.channelIds !== undefined) {
+        const detachedChannelIds = currentChannelIds.filter((id) => !channelIds.includes(id));
+        if (detachedChannelIds.length > 0) {
+          await sql`
+            UPDATE alert_deliveries SET state = 'suppressed', updated_at = now(),
+              lease_owner = NULL, lease_expires_at = NULL, last_error_code = 'destination_detached'
+            WHERE rule_id = ${current.id} AND channel_id IN ${sql(detachedChannelIds)}
+              AND state IN ('queued', 'retrying', 'sending')
+          `;
+        }
         await sql`DELETE FROM alert_rule_channels WHERE rule_id = ${current.id}`;
         for (const channelId of input.channelIds) {
           // oxlint-disable-next-line no-await-in-loop -- a small bounded set is replaced atomically.

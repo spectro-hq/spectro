@@ -167,7 +167,14 @@ export class AlertDeliveryWorker {
       FROM alert_rules AS rule, notification_channels AS channel
       WHERE delivery.rule_id = rule.id AND delivery.channel_id = channel.id
         AND delivery.state IN ('queued', 'retrying')
-        AND (NOT rule.enabled OR rule.deleted_at IS NOT NULL OR NOT channel.enabled OR channel.deleted_at IS NOT NULL)
+        AND (
+          NOT rule.enabled OR rule.deleted_at IS NOT NULL OR NOT channel.enabled OR channel.deleted_at IS NOT NULL
+          OR NOT EXISTS (
+            SELECT 1 FROM alert_rule_channels AS attached
+            WHERE attached.rule_id = delivery.rule_id AND attached.channel_id = delivery.channel_id
+              AND attached.project_id = delivery.project_id AND attached.environment = delivery.environment
+          )
+        )
     `;
     const exhausted = await this.#sql<{ readonly id: string }[]>`
       UPDATE alert_deliveries SET state = 'failed', last_error_code = 'attempts_exhausted',
@@ -239,6 +246,11 @@ export class AlertDeliveryWorker {
         ) AND delivery.attempt_count < 5
           AND rule.enabled AND rule.deleted_at IS NULL
           AND channel.enabled AND channel.deleted_at IS NULL
+          AND EXISTS (
+            SELECT 1 FROM alert_rule_channels AS attached
+            WHERE attached.rule_id = delivery.rule_id AND attached.channel_id = delivery.channel_id
+              AND attached.project_id = delivery.project_id AND attached.environment = delivery.environment
+          )
         ORDER BY delivery.delivery_sequence
         FOR UPDATE OF delivery SKIP LOCKED
         LIMIT 1
@@ -260,7 +272,12 @@ export class AlertDeliveryWorker {
     return this.#sql.begin(async (sql) => {
       const [claim] = await sql<{ readonly enabled: boolean }[]>`
         SELECT (rule.enabled AND rule.deleted_at IS NULL
-          AND channel.enabled AND channel.deleted_at IS NULL) AS enabled
+          AND channel.enabled AND channel.deleted_at IS NULL
+          AND EXISTS (
+            SELECT 1 FROM alert_rule_channels AS attached
+            WHERE attached.rule_id = delivery.rule_id AND attached.channel_id = delivery.channel_id
+              AND attached.project_id = delivery.project_id AND attached.environment = delivery.environment
+          )) AS enabled
         FROM alert_deliveries AS delivery
         JOIN alert_rules AS rule ON rule.id = delivery.rule_id
         JOIN notification_channels AS channel ON channel.id = delivery.channel_id

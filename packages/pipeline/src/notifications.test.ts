@@ -166,6 +166,73 @@ describe('outbound SSRF boundaries', () => {
     ).rejects.toMatchObject({ code: 'redirect_cross_origin' });
   });
 
+  it('enforces one total deadline across DNS and never sends after a late resolver finishes', async () => {
+    let transports = 0;
+    let finishResolver!: () => void;
+    const resolverFinished = new Promise<void>((resolve) => {
+      finishResolver = resolve;
+    });
+    const startedAt = Date.now();
+    const pending = sendOutboundJson({
+      destination: 'https://alerts.example/hook',
+      body: '{}',
+      deliveryId: 'dlv_test',
+      timeoutMs: 100,
+      resolver: async () => {
+        await new Promise<void>((resolve) => {
+          setTimeout(() => {
+            finishResolver();
+            resolve();
+          }, 150);
+        });
+        return [publicAddress];
+      },
+      transport: async () => {
+        transports += 1;
+        return { status: 204, headers: {} };
+      },
+    });
+    await expect(pending).rejects.toMatchObject({ code: 'timeout', retryable: true });
+    expect(Date.now() - startedAt).toBeLessThan(500);
+    await resolverFinished;
+    expect(transports).toBe(0);
+  });
+
+  it('does not reset the total deadline or issue a late transport after a redirect DNS delay', async () => {
+    let lookups = 0;
+    let transports = 0;
+    let finishSecondLookup!: () => void;
+    const secondLookupFinished = new Promise<void>((resolve) => {
+      finishSecondLookup = resolve;
+    });
+    const pending = sendOutboundJson({
+      destination: 'https://alerts.example/first',
+      body: '{}',
+      deliveryId: 'dlv_test',
+      timeoutMs: 100,
+      maxRedirects: 1,
+      resolver: async () => {
+        lookups += 1;
+        if (lookups > 1) {
+          await new Promise<void>((resolve) => {
+            setTimeout(() => {
+              finishSecondLookup();
+              resolve();
+            }, 150);
+          });
+        }
+        return [publicAddress];
+      },
+      transport: async () => {
+        transports += 1;
+        return { status: 302, headers: { location: '/second' } };
+      },
+    });
+    await expect(pending).rejects.toMatchObject({ code: 'timeout', retryable: true });
+    await secondLookupFinished;
+    expect(transports).toBe(1);
+  });
+
   it('classifies timeout as retryable without exposing destination details', () => {
     const error = new OutboundDeliveryError('timeout', true);
     expect(error.retryable).toBe(true);

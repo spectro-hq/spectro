@@ -15,6 +15,7 @@ import { ClickHouseProcessedEventWriter } from './clickhouse.js';
 import { resolveProcessorAlertingConfig, resolveProcessorSymbolicationConfig } from './config.js';
 import { AlertDeliveryWorker } from './alert-worker.js';
 import { EventProcessor } from './processor.js';
+import { runProcessorServiceLoops } from './orchestration.js';
 import { PostgresIssueOccurrenceObserver } from './regression.js';
 import { PostgresSymbolicationStore, SymbolicationService } from './symbolication.js';
 import { ProcessorWorker } from './worker.js';
@@ -116,26 +117,14 @@ try {
     }
   });
 
-  while (!abortController.signal.aborted) {
-    try {
-      // oxlint-disable-next-line no-await-in-loop -- pull consumption is intentionally sequential per worker.
-      await worker.runOnce(1_000);
-    } catch {
-      process.stderr.write(
-        `${JSON.stringify({ service: 'spectro-processor', code: 'processor_iteration_failed' })}\n`,
-      );
-    }
-    if (alertWorker !== undefined && !abortController.signal.aborted) {
-      try {
-        // oxlint-disable-next-line no-await-in-loop -- alert batches are bounded and intentionally sequential.
-        await alertWorker.runOnce();
-      } catch {
-        process.stderr.write(
-          `${JSON.stringify({ service: 'spectro-processor', code: 'alert_worker_iteration_failed' })}\n`,
-        );
-      }
-    }
-  }
+  await runProcessorServiceLoops({
+    eventWorker: worker,
+    ...(alertWorker === undefined ? {} : { alertWorker }),
+    signal: abortController.signal,
+    onError: (code) => {
+      process.stderr.write(`${JSON.stringify({ service: 'spectro-processor', code })}\n`);
+    },
+  });
 
   await connection.drain();
 } catch (error) {

@@ -3,6 +3,7 @@ export * from './alert-worker.js';
 export * from './clickhouse.js';
 export * from './config.js';
 export * from './fingerprint.js';
+export * from './orchestration.js';
 export * from './processor.js';
 export * from './regression.js';
 export * from './symbolication.js';
