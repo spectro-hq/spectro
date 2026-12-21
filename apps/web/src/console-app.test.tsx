@@ -29,9 +29,28 @@ afterEach(() => {
   delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
 });
 
+// Flush each React commit separately so router and query notifications can
+// schedule the next render. Keep the assertion outside act, after the commit.
+async function waitForRender(assertReady: () => void): Promise<void> {
+  const { act } = await import('react');
+  await vi.waitFor(
+    async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      assertReady();
+    },
+    { timeout: 3000, interval: 5 },
+  );
+}
+
 // Mounts the hosted (PROD) console against a stubbed fetch so gate behavior —
 // session load, workspace resolution, scope normalization — runs for real.
-async function mountHostedConsole(initialEntry: string, projects: ProjectSummary[]) {
+async function mountHostedConsole(
+  initialEntry: string,
+  projects: ProjectSummary[],
+  projectDelayMs = 0,
+) {
   vi.stubEnv('PROD', true);
   vi.resetModules();
 
@@ -39,6 +58,9 @@ async function mountHostedConsole(initialEntry: string, projects: ProjectSummary
   vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
     const url = input instanceof URL ? input.href : typeof input === 'string' ? input : input.url;
     requests.push(url);
+    if (projectDelayMs > 0 && url.includes('/projects?')) {
+      await new Promise((resolve) => setTimeout(resolve, projectDelayMs));
+    }
     const invitation = {
       organizationId: 'org_one',
       organizationName: 'Org One',
@@ -90,9 +112,6 @@ async function mountHostedConsole(initialEntry: string, projects: ProjectSummary
         <RouterProvider router={router} />
       </QueryClientProvider>,
     );
-  });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
   });
 
   const teardown = async (): Promise<void> => {
@@ -194,10 +213,14 @@ describe('console router navigation', () => {
     const mounted = await mountHostedConsole(
       '/issues?project=prj_ghost&environment=production&range=24h&source=live&organization=org_one',
       [projectFixture],
+      100,
     );
 
+    await waitForRender(() => {
+      expect(mounted.router.state.location.search).toMatchObject({ project: 'prj_one' });
+      expect(mounted.requests.some((url) => url.includes('/prj_one/issues?'))).toBe(true);
+    });
     expect(mounted.router.state.location.pathname).toBe('/issues');
-    expect(mounted.router.state.location.search).toMatchObject({ project: 'prj_one' });
     expect(mounted.requests.some((url) => url.includes('prj_ghost'))).toBe(false);
 
     await mounted.teardown();
@@ -206,7 +229,7 @@ describe('console router navigation', () => {
   it('reaches organization members from a deep link when no project exists', async () => {
     const mounted = await mountHostedConsole('/settings?section=members&organization=org_one', []);
 
-    expect(mounted.container.textContent).toContain('Members');
+    await waitForRender(() => expect(mounted.container.textContent).toContain('Members'));
     expect(mounted.container.querySelector('.workspace-setup-panel')).toBeNull();
     expect(mounted.router.state.location.pathname).toBe('/settings');
 
@@ -216,7 +239,9 @@ describe('console router navigation', () => {
   it('reaches organization token settings from a deep link when no project exists', async () => {
     const mounted = await mountHostedConsole('/settings?section=tokens&organization=org_one', []);
 
-    expect(mounted.container.textContent).toContain('Machine API tokens');
+    await waitForRender(() =>
+      expect(mounted.container.textContent).toContain('Machine API tokens'),
+    );
     expect(mounted.container.querySelector('.workspace-setup-panel')).toBeNull();
     expect(mounted.router.state.location.pathname).toBe('/settings');
 
@@ -227,6 +252,9 @@ describe('console router navigation', () => {
     const mounted = await mountHostedConsole(`/issues?${liveScope}`, [projectFixture]);
     const { act } = await import('react');
 
+    await waitForRender(() =>
+      expect(mounted.requests.some((url) => url.includes('/prj_one/issues?'))).toBe(true),
+    );
     await act(async () => {
       await mounted.router.navigate({ href: `/settings?${liveScope}&section=project` });
     });
@@ -234,16 +262,16 @@ describe('console router navigation', () => {
       await mounted.router.navigate({
         href: '/issues?project=prj_ghost&environment=production&range=24h&source=live&organization=org_one',
       });
-      await new Promise((resolve) => setTimeout(resolve, 50));
     });
-    expect(mounted.router.state.location.search).toMatchObject({ project: 'prj_one' });
+    await waitForRender(() =>
+      expect(mounted.router.state.location.search).toMatchObject({ project: 'prj_one' }),
+    );
     expect(mounted.requests.some((url) => url.includes('prj_ghost'))).toBe(false);
 
     await act(async () => {
       mounted.router.history.back();
-      await new Promise((resolve) => setTimeout(resolve, 50));
     });
-    expect(mounted.router.state.location.pathname).toBe('/settings');
+    await waitForRender(() => expect(mounted.router.state.location.pathname).toBe('/settings'));
     expect(mounted.router.state.location.search).toMatchObject({
       project: 'prj_one',
       section: 'project',
@@ -256,14 +284,17 @@ describe('console router navigation', () => {
     const mounted = await mountHostedConsole(`/issues?${liveScope}`, [projectFixture]);
     const { act } = await import('react');
 
+    await waitForRender(() =>
+      expect(mounted.container.querySelector('a[href^="/app/settings"]')).not.toBeNull(),
+    );
     const settingsLink = mounted.container.querySelector('a[href^="/app/settings"]');
-    expect(settingsLink).not.toBeNull();
     await act(async () => {
       settingsLink?.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-      await new Promise((resolve) => setTimeout(resolve, 50));
     });
-
-    expect(mounted.router.state.location.pathname).toBe('/settings');
+    await waitForRender(() => {
+      expect(mounted.router.state.location.pathname).toBe('/settings');
+      expect(mounted.container.textContent).toContain('Settings');
+    });
     expect(mounted.router.state.location.search).toMatchObject({
       organization: 'org_one',
       project: 'prj_one',
@@ -271,7 +302,6 @@ describe('console router navigation', () => {
       source: 'live',
       section: 'project',
     });
-    expect(mounted.container.textContent).toContain('Settings');
 
     await mounted.teardown();
   });
@@ -280,18 +310,22 @@ describe('console router navigation', () => {
     const mounted = await mountHostedConsole('/invite', []);
     const { act } = await import('react');
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+    await waitForRender(() =>
+      expect(mounted.container.querySelector('button.primary-button')?.textContent).toBe(
+        'Accept invitation',
+      ),
+    );
     const accept = mounted.container.querySelector('button.primary-button');
-    expect(accept?.textContent).toBe('Accept invitation');
     const organizationsBefore = mounted.requests.filter((url) =>
       url.includes('/v1/organizations?'),
     ).length;
 
     await act(async () => {
       accept?.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    await waitForRender(() => {
+      expect(mounted.router.state.location.search).toMatchObject({ section: 'members' });
+      expect(mounted.container.textContent).toContain('Members');
     });
 
     expect(mounted.requests.some((url) => url.includes('/v1/invitations/accept'))).toBe(true);
@@ -305,7 +339,6 @@ describe('console router navigation', () => {
       section: 'members',
       source: 'live',
     });
-    expect(mounted.container.textContent).toContain('Members');
 
     await mounted.teardown();
   });
@@ -473,44 +506,37 @@ describe('custom from/to window preservation across session drill-down', () => {
           </QueryClientProvider>,
         );
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
-      });
+      await waitForRender(() => expect(container.querySelector('a.session-link')).not.toBeNull());
 
       const sessionLink = container.querySelector('a.session-link') as HTMLAnchorElement | null;
-      expect(sessionLink).not.toBeNull();
       expect(sessionLink?.textContent).toBe('ses_hist_42');
 
       eventRequests.length = 0;
       await act(async () => {
         sessionLink?.click();
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
+      await waitForRender(() => {
+        expect(router.state.location.pathname).toBe('/sessions/ses_hist_42');
+        expect(eventRequests.length).toBeGreaterThan(0);
+        expect(container.textContent).toContain('Historical timeout');
+        expect(container.querySelector('a.back-link')).not.toBeNull();
       });
 
-      expect(router.state.location.pathname).toBe('/sessions/ses_hist_42');
       expect(router.state.location.search).toMatchObject({
         from: customFrom,
         to: customTo,
       });
-      expect(eventRequests.length).toBeGreaterThanOrEqual(1);
       const sessionParams = new URL(eventRequests[0]!, 'https://console.test').searchParams;
       expect(sessionParams.get('from')).toBe(String(customFrom));
       expect(sessionParams.get('to')).toBe(String(customTo));
       expect(sessionParams.get('sessionId')).toBe('ses_hist_42');
-      expect(container.textContent).toContain('Historical timeout');
 
       const backLink = container.querySelector('a.back-link') as HTMLAnchorElement | null;
-      expect(backLink).not.toBeNull();
       await act(async () => {
         backLink?.click();
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      });
+      await waitForRender(() => expect(router.state.location.pathname).toBe('/'));
 
-      expect(router.state.location.pathname).toBe('/');
       expect(router.state.location.search).toMatchObject({
         from: customFrom,
         to: customTo,
@@ -542,6 +568,9 @@ describe('custom from/to window preservation across session drill-down', () => {
           status: 200,
           headers: { 'content-type': 'application/json' },
         });
+      }
+      if (url.includes('/v1/projects/prj_one/issues?')) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
       }
       const body = url.includes('/v1/auth/session')
         ? { userId: 'usr_1', csrfToken: 'csrf_1' }
@@ -644,22 +673,21 @@ describe('custom from/to window preservation across session drill-down', () => {
           </QueryClientProvider>,
         );
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
-      });
+      await waitForRender(() =>
+        expect(container.querySelector('a.occurrence-link')).not.toBeNull(),
+      );
 
       const drillLink = container.querySelector('a.occurrence-link') as HTMLAnchorElement | null;
-      expect(drillLink).not.toBeNull();
       expect(drillLink?.textContent).toContain('View matching events');
 
       await act(async () => {
         drillLink?.click();
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
+      await waitForRender(() => {
+        expect(router.state.location.pathname).toBe('/');
+        expect(eventRequests.length).toBeGreaterThan(0);
       });
 
-      expect(router.state.location.pathname).toBe('/');
       expect(router.state.location.search).toMatchObject({
         type: 'error',
         fingerprint,
@@ -678,7 +706,6 @@ describe('custom from/to window preservation across session drill-down', () => {
         deviceType: 'desktop',
         query: 'checkout',
       });
-      expect(eventRequests.length).toBeGreaterThanOrEqual(1);
       const requestParams = new URL(eventRequests[0]!, 'https://console.test').searchParams;
       expect(requestParams.get('type')).toBe('error');
       expect(requestParams.get('fingerprint')).toBe(fingerprint);
