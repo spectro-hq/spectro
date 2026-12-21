@@ -29,6 +29,11 @@ export interface ProcessedEventWriter {
   append(events: readonly ProcessedEvent[]): Promise<void>;
 }
 
+export interface ProcessedEventObserver {
+  /** Runs after event-plane durability and before broker acknowledgement. */
+  observeAll(events: readonly ProcessedEvent[]): Promise<void>;
+}
+
 export interface ProcessEnvelopeOptions {
   admittedAt?: number;
 }
@@ -85,15 +90,18 @@ export class EventProcessor {
   readonly #writer: ProcessedEventWriter;
   readonly #clock: ProcessorClock;
   readonly #symbolication: SymbolicationService | undefined;
+  readonly #observer: ProcessedEventObserver | undefined;
 
   constructor(
     writer: ProcessedEventWriter,
     clock: ProcessorClock = Date.now,
     symbolication?: SymbolicationService,
+    observer?: ProcessedEventObserver,
   ) {
     this.#writer = writer;
     this.#clock = clock;
     this.#symbolication = symbolication;
+    this.#observer = observer;
   }
 
   async process(
@@ -115,6 +123,7 @@ export class EventProcessor {
       );
     }
     await this.#writer.append(events);
+    await this.#observer?.observeAll(events);
     return { processed: events.length };
   }
 }

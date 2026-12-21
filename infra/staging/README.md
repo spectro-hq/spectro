@@ -10,7 +10,7 @@ From the repository root, generate credentials on the server:
 docker run --rm -v "$PWD/infra/staging:/setup" node:22-bookworm-slim node /setup/prepare.mjs
 ```
 
-Edit `infra/staging/.env` locally on that server. Confirm `SPECTRO_OIDC_CLIENT_ID` matches the Auth0 application, and fill `SPECTRO_OIDC_CLIENT_SECRET`. Quote values containing `$` or `#` using single quotes. Keep mode 0600. Never paste the file into a chat, commit it, or run `docker compose config` without `--quiet`, since expanded configuration contains credentials. Preparation refuses to overwrite an existing file. Generated credentials are safe for connection URLs and initialization SQL.
+Edit `infra/staging/.env` locally on that server. Confirm `SPECTRO_OIDC_CLIENT_ID` matches the Auth0 application, and fill `SPECTRO_OIDC_CLIENT_SECRET`. Quote values containing `$` or `#` using single quotes. Keep mode 0600. Never paste the file into a chat, commit it, or run `docker compose config` without `--quiet`, since expanded configuration contains credentials. Preparation refuses to overwrite an existing file. Generated credentials are safe for connection URLs and initialization SQL. When upgrading an environment created before ADR-062, generate and add a new independent 32-byte `SPECTRO_ALERT_SECRET_KEY` before starting the API or processor; do not rotate existing database or OIDC credentials. SMTP settings are optional, but production SMTP requires TLS.
 
 ## Build and start
 
@@ -21,7 +21,7 @@ docker compose -f infra/staging/compose.yaml up -d
 docker compose -f infra/staging/compose.yaml ps
 ```
 
-Compose reads `.env` adjacent to its first configuration file. PostgreSQL bootstrap creates scoped roles only on a fresh volume. The migration job uses the API schema-owner account and its ordered ledger. The grant job then permits ingestion to read only `project_write_keys`. ClickHouse bootstrap creates the event table and separate SELECT/INSERT users only on a fresh volume. Never change generated database passwords in `.env` without an explicit database credential rotation; restarting containers does not update persisted users.
+Compose reads `.env` adjacent to its first configuration file. PostgreSQL bootstrap creates scoped roles only on a fresh volume. The migration job uses the API schema-owner account and its ordered ledger. The grant job then permits ingestion to read only `project_write_keys`. ClickHouse bootstrap creates the event table and separate SELECT/INSERT users only on a fresh volume; the processor has both privileges only on `spectro.events_v1` for durable writes and bounded threshold reads. Rolling deployment applies `clickhouse-alert-grants.sql` to upgrade existing volumes with the idempotent processor SELECT grant without recreating users or data containers. Never change generated database passwords in `.env` without an explicit database credential rotation; restarting containers does not update persisted users.
 
 Caddy serves the static landing page at `/`, the built console SPA under `/app/`, and routes `/v1/*` to the API on the Console HTTPS host.
 

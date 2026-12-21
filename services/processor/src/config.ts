@@ -1,5 +1,48 @@
 import { createArtifactBlobStoreFromEnv, type ArtifactBlobStore } from '@spectro/artifacts';
 
+export type ProcessorAlertingConfig =
+  | {
+      readonly enabled: false;
+      readonly projectionEnabled: false;
+      readonly deliveryEnabled: false;
+    }
+  | {
+      readonly enabled: true;
+      readonly projectionEnabled: boolean;
+      readonly deliveryEnabled: boolean;
+      readonly allowedClientClockSkewMs: number;
+    };
+
+export function resolveProcessorAlertingConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): ProcessorAlertingConfig {
+  const mode = env.SPECTRO_ALERTING_MODE;
+  const projectionMode = env.SPECTRO_REGRESSION_PROJECTION_MODE;
+  const deliveryMode = env.SPECTRO_ALERT_DELIVERY_MODE;
+  for (const [name, value] of [
+    ['SPECTRO_ALERTING_MODE', mode],
+    ['SPECTRO_REGRESSION_PROJECTION_MODE', projectionMode],
+    ['SPECTRO_ALERT_DELIVERY_MODE', deliveryMode],
+  ] as const) {
+    if (value !== undefined && value !== 'enabled' && value !== 'disabled') {
+      throw new Error(`${name} must be enabled or disabled.`);
+    }
+  }
+  if (mode === 'disabled') {
+    return { enabled: false, projectionEnabled: false, deliveryEnabled: false };
+  }
+  const projectionEnabled = projectionMode !== 'disabled';
+  const deliveryEnabled = deliveryMode !== 'disabled';
+  if (!projectionEnabled && !deliveryEnabled) {
+    return { enabled: false, projectionEnabled: false, deliveryEnabled: false };
+  }
+  const skew = Number(env.SPECTRO_ALERT_CLIENT_CLOCK_SKEW_MS ?? '300000');
+  if (!Number.isInteger(skew) || skew < 0 || skew > 900_000) {
+    throw new Error('SPECTRO_ALERT_CLIENT_CLOCK_SKEW_MS must be between 0 and 900000.');
+  }
+  return { enabled: true, projectionEnabled, deliveryEnabled, allowedClientClockSkewMs: skew };
+}
+
 export type ProcessorSymbolicationConfig =
   | { readonly enabled: false }
   | {

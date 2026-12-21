@@ -33,6 +33,10 @@ BEGIN
     'SELECT 1 FROM public.console_sessions LIMIT 0',
     'SELECT 1 FROM public.organizations LIMIT 0',
     'SELECT 1 FROM public.projects LIMIT 0',
+    'SELECT 1 FROM public.notification_channels LIMIT 0',
+    'SELECT 1 FROM public.alert_rules LIMIT 0',
+    'SELECT 1 FROM public.alert_deliveries LIMIT 0',
+    'SELECT 1 FROM public.issue_occurrence_observations LIMIT 0',
     'UPDATE public.project_write_keys SET label=label WHERE false',
     'DELETE FROM public.project_write_keys WHERE false',
     'CREATE TABLE public.spectro_acl_forbidden_probe(id integer)'
@@ -45,7 +49,7 @@ BEGIN
     END;
     IF NOT denied THEN RAISE EXCEPTION 'Unexpectedly permitted: %', statement; END IF;
   END LOOP;
-  RAISE NOTICE 'PASS: seven prohibited ingestion operations denied';
+  RAISE NOTICE 'PASS: prohibited ingestion operations denied';
 END $$;
 ROLLBACK;
 
@@ -55,6 +59,9 @@ SELECT 'PASS: API restored-table reads', count(*) FROM public.projects;
 -- No-op write checks authorization without modifying records; rollback regardless.
 UPDATE public.projects SET name=name WHERE false;
 UPDATE public.issue_lifecycle SET status=status WHERE false;
+UPDATE public.notification_channels SET label=label WHERE false;
+UPDATE public.alert_rules SET label=label WHERE false;
+UPDATE public.issue_occurrence_observations SET release_version=release_version WHERE false;
 CREATE TABLE public.spectro_acl_api_probe(id integer);
 ROLLBACK;
 

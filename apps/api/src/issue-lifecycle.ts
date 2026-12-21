@@ -11,6 +11,7 @@ export const issueLifecyclePathSchema = z.object({
 export const issueLifecycleBodySchema = z.object({
   environment: z.string().min(1).max(64),
   status: issueStatusSchema,
+  resolvedReleaseVersion: z.string().trim().min(1).max(128).optional(),
 });
 
 export const issueLifecycleHistoryQuerySchema = z.object({
@@ -30,6 +31,10 @@ export interface IssueLifecycleHistoryRecord {
   readonly previousStatus?: IssueStatus;
   readonly status: IssueStatus;
   readonly actorId?: string;
+  readonly action?: 'status_change' | 'regression';
+  readonly sourceEventId?: string;
+  readonly sourceAdmittedAt?: number;
+  readonly sourceReleaseVersion?: string;
   readonly changedAt: string;
 }
 
@@ -44,6 +49,7 @@ export interface IssueLifecycleStore {
     readonly environment: string;
     readonly fingerprint: string;
     readonly status: IssueStatus;
+    readonly resolvedReleaseVersion?: string;
     readonly actorId?: string;
   }): Promise<IssueLifecycleRecord>;
   history(input: {

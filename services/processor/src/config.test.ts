@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveProcessorSymbolicationConfig } from './config.js';
+import { resolveProcessorAlertingConfig, resolveProcessorSymbolicationConfig } from './config.js';
 
 describe('resolveProcessorSymbolicationConfig', () => {
   it('fails closed when PostgreSQL URL or artifact blob store configuration is missing', () => {
@@ -39,5 +39,38 @@ describe('resolveProcessorSymbolicationConfig', () => {
       SPECTRO_ARTIFACTS_DIR: '/var/lib/spectro/artifacts',
     });
     expect(config.enabled).toBe(true);
+  });
+});
+
+describe('resolveProcessorAlertingConfig', () => {
+  it('supports independent projection and delivery rollback switches', () => {
+    expect(
+      resolveProcessorAlertingConfig({ SPECTRO_REGRESSION_PROJECTION_MODE: 'disabled' }),
+    ).toMatchObject({
+      enabled: true,
+      projectionEnabled: false,
+      deliveryEnabled: true,
+    });
+    expect(
+      resolveProcessorAlertingConfig({ SPECTRO_ALERT_DELIVERY_MODE: 'disabled' }),
+    ).toMatchObject({
+      enabled: true,
+      projectionEnabled: true,
+      deliveryEnabled: false,
+    });
+    expect(resolveProcessorAlertingConfig({ SPECTRO_ALERTING_MODE: 'disabled' })).toEqual({
+      enabled: false,
+      projectionEnabled: false,
+      deliveryEnabled: false,
+    });
+  });
+
+  it('bounds client clock tolerance and rejects unknown switches', () => {
+    expect(() =>
+      resolveProcessorAlertingConfig({ SPECTRO_ALERT_CLIENT_CLOCK_SKEW_MS: '900001' }),
+    ).toThrow(/between 0 and 900000/);
+    expect(() =>
+      resolveProcessorAlertingConfig({ SPECTRO_ALERT_DELIVERY_MODE: 'optional' }),
+    ).toThrow(/enabled or disabled/);
   });
 });

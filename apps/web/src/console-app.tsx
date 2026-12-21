@@ -288,7 +288,8 @@ export function buildWorkspaceSelectionHref(input: {
     : new URLSearchParams(input.searchStr);
   if (input.pathname === '/settings') {
     const section = new URLSearchParams(input.searchStr).get('section');
-    if (section === 'members' || section === 'tokens') parameters.set('section', section);
+    if (section === 'alerts' || section === 'members' || section === 'tokens')
+      parameters.set('section', section);
   }
   parameters.set('organization', input.project.organizationId);
   parameters.set('project', input.project.id);

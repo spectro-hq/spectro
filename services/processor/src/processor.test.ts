@@ -8,7 +8,12 @@ import {
 } from '@spectro/protocol';
 
 import { createErrorFingerprint } from './fingerprint.js';
-import { EventProcessor, type ProcessedEvent, type ProcessedEventWriter } from './processor.js';
+import {
+  EventProcessor,
+  type ProcessedEvent,
+  type ProcessedEventObserver,
+  type ProcessedEventWriter,
+} from './processor.js';
 
 const context = {
   sdk: { name: '@spectro/browser', version: '0.1.0' },
@@ -122,5 +127,33 @@ describe('EventProcessor', () => {
       failure,
     );
     expect(append).toHaveBeenCalledOnce();
+  });
+
+  it('observes only after event-plane durability and propagates projection failure for redelivery', async () => {
+    const order: string[] = [];
+    const writer: ProcessedEventWriter = {
+      append: async () => {
+        order.push('durable');
+      },
+    };
+    const observeAll = vi.fn<ProcessedEventObserver['observeAll']>(async () => {
+      order.push('observed');
+    });
+    const processor = new EventProcessor(writer, Date.now, undefined, { observeAll });
+    await processor.process(envelopeOf(errorEvent('Checkout failed')), {
+      admittedAt: 1_789_368_125_000,
+    });
+    expect(order).toEqual(['durable', 'observed']);
+    expect(observeAll).toHaveBeenCalledOnce();
+
+    const failure = new Error('control plane unavailable');
+    const failing = new EventProcessor(writer, Date.now, undefined, {
+      observeAll: async () => Promise.reject(failure),
+    });
+    await expect(
+      failing.process(envelopeOf(errorEvent('Checkout failed')), {
+        admittedAt: 1_789_368_125_000,
+      }),
+    ).rejects.toBe(failure);
   });
 });

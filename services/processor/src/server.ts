@@ -3,14 +3,20 @@ import { connect } from '@nats-io/transport-node';
 import postgres from 'postgres';
 
 import {
+  createSmtpEmailDeliveryPortFromEnv,
   JetStreamAdmissionSource,
+  NotificationDeliveryGateway,
+  NotificationSecretBox,
   ensureJetStreamPipeline,
   observeAdmissionFailureAdvisories,
 } from '@spectro/pipeline';
 
 import { ClickHouseProcessedEventWriter } from './clickhouse.js';
-import { resolveProcessorSymbolicationConfig } from './config.js';
+import { resolveProcessorAlertingConfig, resolveProcessorSymbolicationConfig } from './config.js';
+import { AlertDeliveryWorker } from './alert-worker.js';
 import { EventProcessor } from './processor.js';
+import { runProcessorServiceLoops } from './orchestration.js';
+import { PostgresIssueOccurrenceObserver } from './regression.js';
 import { PostgresSymbolicationStore, SymbolicationService } from './symbolication.js';
 import { ProcessorWorker } from './worker.js';
 
@@ -21,20 +27,59 @@ process.once('SIGTERM', stop);
 
 const natsServers = process.env.SPECTRO_NATS_URL ?? 'nats://localhost:4222';
 const symbolicationConfig = resolveProcessorSymbolicationConfig(process.env);
+const alertingConfig = resolveProcessorAlertingConfig(process.env);
 const clickhouse = createClient({
   url: process.env.SPECTRO_CLICKHOUSE_URL ?? 'http://localhost:8123',
   username: process.env.SPECTRO_CLICKHOUSE_USER ?? 'spectro',
   password: process.env.SPECTRO_CLICKHOUSE_PASSWORD ?? 'spectro_local',
   database: process.env.SPECTRO_CLICKHOUSE_DATABASE ?? 'spectro',
 });
-const controlPlaneSql = symbolicationConfig.enabled
-  ? postgres(symbolicationConfig.postgresUrl, { max: 5 })
+const postgresUrl = symbolicationConfig.enabled
+  ? symbolicationConfig.postgresUrl
+  : process.env.SPECTRO_POSTGRES_URL;
+const controlPlaneSql =
+  (symbolicationConfig.enabled || alertingConfig.enabled) && postgresUrl !== undefined
+    ? postgres(postgresUrl, { max: 10 })
+    : undefined;
+if ((symbolicationConfig.enabled || alertingConfig.enabled) && controlPlaneSql === undefined) {
+  throw new Error(
+    'SPECTRO_POSTGRES_URL is required by the enabled processor control-plane features.',
+  );
+}
+const alertSecrets = alertingConfig.deliveryEnabled
+  ? NotificationSecretBox.fromEnv(process.env)
+  : undefined;
+const publicOrigin = process.env.SPECTRO_PUBLIC_ORIGIN;
+if (alertingConfig.deliveryEnabled && publicOrigin === undefined) {
+  throw new Error('SPECTRO_PUBLIC_ORIGIN is required for alert evidence links.');
+}
+const emailDelivery = alertingConfig.deliveryEnabled
+  ? createSmtpEmailDeliveryPortFromEnv(process.env)
   : undefined;
 const symbolication =
   symbolicationConfig.enabled && controlPlaneSql !== undefined
     ? new SymbolicationService({
         store: new PostgresSymbolicationStore(controlPlaneSql),
         blobStore: symbolicationConfig.blobStore,
+      })
+    : undefined;
+const occurrenceObserver =
+  alertingConfig.projectionEnabled && controlPlaneSql !== undefined
+    ? new PostgresIssueOccurrenceObserver(controlPlaneSql, alertingConfig.allowedClientClockSkewMs)
+    : undefined;
+const alertWorker =
+  alertingConfig.deliveryEnabled &&
+  controlPlaneSql !== undefined &&
+  alertSecrets !== undefined &&
+  publicOrigin !== undefined
+    ? new AlertDeliveryWorker({
+        sql: controlPlaneSql,
+        clickhouse,
+        gateway: new NotificationDeliveryGateway({
+          publicOrigin,
+          ...(emailDelivery === undefined ? {} : { email: emailDelivery }),
+        }),
+        secrets: alertSecrets,
       })
     : undefined;
 
@@ -53,6 +98,7 @@ try {
     new ClickHouseProcessedEventWriter(clickhouse),
     Date.now,
     symbolication,
+    occurrenceObserver,
   );
   const worker = new ProcessorWorker(source, processor, 1_000, (notice) => {
     process.stderr.write(
@@ -71,16 +117,14 @@ try {
     }
   });
 
-  while (!abortController.signal.aborted) {
-    try {
-      // oxlint-disable-next-line no-await-in-loop -- pull consumption is intentionally sequential per worker.
-      await worker.runOnce(1_000);
-    } catch {
-      process.stderr.write(
-        `${JSON.stringify({ service: 'spectro-processor', code: 'processor_iteration_failed' })}\n`,
-      );
-    }
-  }
+  await runProcessorServiceLoops({
+    eventWorker: worker,
+    ...(alertWorker === undefined ? {} : { alertWorker }),
+    signal: abortController.signal,
+    onError: (code) => {
+      process.stderr.write(`${JSON.stringify({ service: 'spectro-processor', code })}\n`);
+    },
+  });
 
   await connection.drain();
 } catch (error) {
@@ -89,5 +133,5 @@ try {
   );
   process.exitCode = 1;
 } finally {
-  await Promise.all([clickhouse.close(), controlPlaneSql?.end()]);
+  await Promise.all([clickhouse.close(), controlPlaneSql?.end(), emailDelivery?.close()]);
 }

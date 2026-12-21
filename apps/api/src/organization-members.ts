@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { EmailDeliveryPort } from '@spectro/pipeline';
 import { z } from 'zod';
 
 import {
@@ -121,6 +122,7 @@ export function registerOrganizationMemberRoutes(
   app: FastifyInstance,
   auth: HostedAuthOptions,
   store: OrganizationMemberStore | undefined,
+  options: { readonly emailDelivery?: EmailDeliveryPort } = {},
 ): void {
   function failure(reply: FastifyReply, error: unknown): unknown {
     if (error instanceof MembershipError) {
@@ -183,7 +185,25 @@ export function registerOrganizationMemberRoutes(
       const { token, ...invitation } = result;
       const link = new URL('/app/invite', auth.publicOrigin);
       link.hash = new URLSearchParams({ token }).toString();
-      return reply.code(201).send({ ...invitation, link: link.href });
+      let emailDelivery: 'sent' | 'failed' | 'not_configured' = 'not_configured';
+      if (options.emailDelivery !== undefined) {
+        try {
+          await options.emailDelivery.send({
+            to: invitation.email,
+            subject: 'Your Spectro workspace invitation',
+            text: [
+              'You have been invited to a Spectro workspace.',
+              `Open this single-use invitation link: ${link.href}`,
+              `This invitation expires at ${invitation.expiresAt}.`,
+              'If you did not expect this invitation, ignore this email.',
+            ].join('\n'),
+          });
+          emailDelivery = 'sent';
+        } catch {
+          emailDelivery = 'failed';
+        }
+      }
+      return reply.code(201).send({ ...invitation, link: link.href, emailDelivery });
     }),
   );
   app.delete('/v1/organizations/:organizationId/invitations/:invitationId', (request, reply) =>

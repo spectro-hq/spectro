@@ -22,3 +22,5 @@ The credentials are local-only defaults. Production injects credentials and does
 Named volumes preserve local data across `down`. Run `down --volumes` only when intentionally discarding local event and control-plane data.
 
 PostgreSQL volumes contain data only; the API migration runner applies the numbered schema changes and records applied filenames in `control_plane_migrations`. Run `pnpm --filter @spectro/api migrate` after starting the infrastructure, for both fresh and existing volumes.
+
+For hosted alert management, configure a local-only 32-byte `SPECTRO_ALERT_SECRET_KEY` on the API and processor plus `SPECTRO_PUBLIC_ORIGIN` on the processor. Optional SMTP uses the settings in [alerting operations](../../docs/operations/alerting.md). Integration tests use injected/local delivery ports only and never require external Slack, webhook, or email delivery.

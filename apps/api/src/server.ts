@@ -1,4 +1,5 @@
 import { createArtifactBlobStoreFromEnv } from '@spectro/artifacts';
+import { createSmtpEmailDeliveryPortFromEnv, NotificationSecretBox } from '@spectro/pipeline';
 import { createClient } from '@clickhouse/client';
 import postgres from 'postgres';
 
@@ -19,6 +20,7 @@ import { ClickHousePerformanceQueryStore } from './clickhouse-performance.js';
 import { ClickHouseReleaseQueryStore } from './clickhouse-releases.js';
 import { ClickHouseTimeseriesQueryStore } from './clickhouse-timeseries.js';
 import { createPostgresIssueLifecycleStore } from './postgres-issue-lifecycle.js';
+import { PostgresAlertingStore } from './postgres-alerting.js';
 
 const clickhouse = createClient({
   url: process.env.SPECTRO_CLICKHOUSE_URL ?? 'http://localhost:8123',
@@ -79,6 +81,11 @@ const apiTokens =
   controlPlaneSql === undefined ? undefined : new PostgresApiTokenStore(controlPlaneSql);
 const releaseArtifacts =
   controlPlaneSql === undefined ? undefined : new PostgresReleaseArtifactStore(controlPlaneSql);
+const alerting =
+  controlPlaneSql === undefined
+    ? undefined
+    : new PostgresAlertingStore(controlPlaneSql, NotificationSecretBox.fromEnv(process.env));
+const emailDelivery = createSmtpEmailDeliveryPortFromEnv(process.env);
 const artifactBlobStore = createArtifactBlobStoreFromEnv(process.env);
 const hostedAuth: HostedAuthOptions | undefined =
   controlPlane === undefined
@@ -112,6 +119,7 @@ const app = createApiApp({
         workspaceStore: new PostgresWorkspaceStore(controlPlaneSql),
         organizationMemberStore: new PostgresOrganizationMemberStore(controlPlaneSql),
       }),
+  ...(alerting === undefined ? {} : { alertingStore: alerting }),
   ...(controlPlaneSql === undefined
     ? {}
     : { projectWriteKeyStore: new PostgresProjectWriteKeyStore(controlPlaneSql) }),
@@ -120,6 +128,7 @@ const app = createApiApp({
     : { apiTokenStore: apiTokens, machineTokenAuthorizer: apiTokens }),
   ...(releaseArtifacts === undefined ? {} : { releaseArtifactStore: releaseArtifacts }),
   ...(artifactBlobStore === undefined ? {} : { artifactBlobStore }),
+  ...(emailDelivery === undefined ? {} : { emailDelivery }),
   ...(ingestionEndpoint === undefined ? {} : { ingestionEndpoint }),
   ...(hostedAuth === undefined
     ? { authorizer: createLocalProjectAuthorizer(authMode === 'local' ? process.env : {}) }
@@ -134,7 +143,12 @@ const app = createApiApp({
   issueLifecycleStore,
 });
 app.addHook('onClose', async () => {
-  await Promise.all([clickhouse.close(), issueLifecycleStore.close(), controlPlane?.close()]);
+  await Promise.all([
+    clickhouse.close(),
+    issueLifecycleStore.close(),
+    controlPlane?.close(),
+    emailDelivery?.close(),
+  ]);
 });
 const port = Number(process.env.SPECTRO_API_PORT ?? 4400);
 const host = process.env.SPECTRO_API_HOST ?? '0.0.0.0';
