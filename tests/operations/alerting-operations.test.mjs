@@ -78,6 +78,10 @@ test('minimal Compose SMTP environment starts with blank optional port and crede
     SPECTRO_OIDC_ISSUER: 'https://issuer.example.test/',
     SPECTRO_OIDC_CLIENT_ID: 'synthetic-client',
     SPECTRO_OIDC_CLIENT_SECRET: 'synthetic-oidc',
+    SPECTRO_SMTP_PORT: '',
+    SPECTRO_SMTP_USERNAME: '',
+    SPECTRO_SMTP_PASSWORD: '',
+    SPECTRO_SMTP_TOTAL_TIMEOUT_MS: '',
     SPECTRO_SMTP_HOST: 'smtp.example.test',
     SPECTRO_EMAIL_FROM: 'alerts@example.test',
   };
@@ -92,23 +96,35 @@ test('minimal Compose SMTP environment starts with blank optional port and crede
   assert.equal(processorEnvironment.SPECTRO_SMTP_USERNAME, '');
   assert.equal(processorEnvironment.SPECTRO_SMTP_PASSWORD, '');
   assert.equal(processorEnvironment.SPECTRO_SMTP_TOTAL_TIMEOUT_MS, '');
+  // Exercise the same built entry point as the services, without global CLI tools.
   const startup = spawnSync(
-    'pnpm',
+    process.execPath,
     [
-      '--filter',
-      '@spectro/pipeline',
-      'exec',
-      'tsx',
-      '-e',
-      "import { createSmtpEmailDeliveryPortFromEnv } from './src/email.ts'; const port = createSmtpEmailDeliveryPortFromEnv(JSON.parse(process.env.SPECTRO_TEST_SMTP_ENV)); if (!port) throw new Error('missing adapter'); void port.close();",
+      '--input-type=module',
+      '--eval',
+      `
+        import { createSmtpEmailDeliveryPortFromEnv } from '@spectro/pipeline';
+        const port = createSmtpEmailDeliveryPortFromEnv(process.env);
+        if (!port) throw new Error('missing adapter');
+        await port.close();
+      `,
     ],
     {
-      cwd: new URL('../..', import.meta.url),
-      env: { ...environment, SPECTRO_TEST_SMTP_ENV: JSON.stringify(processorEnvironment) },
+      cwd: new URL('../../packages/pipeline/', import.meta.url),
+      env: {
+        PATH: '',
+        ...Object.fromEntries(
+          Object.entries(processorEnvironment).filter(
+            ([key]) =>
+              key.startsWith('SPECTRO_SMTP_') || key === 'SPECTRO_EMAIL_FROM' || key === 'NODE_ENV',
+          ),
+        ),
+      },
       encoding: 'utf8',
     },
   );
-  assert.equal(startup.status, 0, startup.stderr);
+  if (startup.error) throw startup.error;
+  assert.equal(startup.status, 0, [startup.stdout, startup.stderr].join('\n'));
 });
 
 test('staging Compose accepts independent alert encryption and optional SMTP configuration', () => {
