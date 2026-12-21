@@ -1,11 +1,11 @@
 # ADR-065: Bounded React component summaries in error events
 
-- Status: proposed technical decision; independent review and merge required
+- Status: proposed pending independent technical APPROVE; the approved revision becomes accepted and effective upon merge
 - Date: 2026-12-22
 - Owner direction: component summaries use a separate protocol ADR, approved with the PR #31 recommendations on 2026-12-22
 - Related: [ADR-064](./ADR-064_REACT_ADAPTER.md), [ADR-066](./ADR-066_BROWSER_ERROR_BOUNDARY_DEDUPLICATION.md)
 
-Owner approval settles the direction, not this field-level technical design. Until this ADR is independently reviewed and merged, no schema, public type, producer, consumer, or release implementation is authorized by it.
+Owner approval settles the direction, not this field-level technical design. Independent technical APPROVE followed by merge of the approved revision makes this ADR accepted and effective without a later status-only edit. Until that transition, no schema, public type, producer, consumer, or release implementation is authorized by it.
 
 ## Context
 

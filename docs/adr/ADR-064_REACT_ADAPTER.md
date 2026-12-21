@@ -1,11 +1,11 @@
 # ADR-064: React adapter package, lifecycle helpers, and explicit interaction ergonomics
 
-- Status: proposed for independent technical review and merge; owner direction approved
+- Status: proposed pending independent technical APPROVE; the approved revision becomes accepted and effective upon merge
 - Date: proposed 2026-12-21; owner direction approved 2026-12-22
 - Baseline: `fc8080f3c50fdc52e5e49161cdda2233c0abb68d`
 - Tracking: [Issue #21](https://github.com/spectro-hq/spectro/issues/21) (WS-2B)
 
-The owner approved the PR #31 recommendations on 2026-12-22. This records that direction as settled, not as independent technical acceptance. ADR-064, [ADR-065](./ADR-065_REACT_COMPONENT_STACK.md), [ADR-066](./ADR-066_BROWSER_ERROR_BOUNDARY_DEDUPLICATION.md), and the companion plan remain proposed until their technical review and merge. This documentation change creates no package, license file, schema, workflow, release, or deployment.
+The owner approved the PR #31 recommendations on 2026-12-22. This records that direction as settled, not as independent technical acceptance. ADR-064, [ADR-065](./ADR-065_REACT_COMPONENT_STACK.md), [ADR-066](./ADR-066_BROWSER_ERROR_BOUNDARY_DEDUPLICATION.md), and the companion plan become accepted and effective only when their independently APPROVEd revisions merge; that merge is the acceptance transition, with no further status-only edit required. This documentation change creates no package, license file, schema, workflow, release, or deployment.
 
 ## Context
 
@@ -13,7 +13,7 @@ WS-2B requests an official React adapter, safe error-boundary reporting, lifecyc
 
 The current npm artifact also trails workspace source. On 2026-12-22 the registry still listed only `0.0.0-stage` and `0.1.0-alpha.0` for each existing SDK package; `@spectro/react` was absent. The published `0.1.0-alpha.0` browser declarations predate ADR-060 identity APIs. Existing immutable versions cannot be reused for the adapter.
 
-A Chrome StrictMode probe additionally disproved identity-only React deduplication. React 18.2/18.3 development emitted two global observations before the boundary. With a fresh `Error` from each render, those observations and the boundary received three distinct objects. React 18 production and React 19.3.1 development/production emitted only the boundary observation. ADR-066 specifies the resulting browser coordination contract.
+A Chrome StrictMode probe disproved identity-only React deduplication. React 18.2/18.3 development emitted two global observations before the boundary; fresh renders produced three distinct objects. Running the captured stacks through the actual browser `parseBrowserStack()` also disproved universal full-stack equality: the identical global pair contained guarded-replay frames absent from the boundary and diverged first at frame 4. ADR-066 therefore preserves exact identity/full-stack paths and adds only an exact, bounded guarded-replay exception with fail-open negative controls. React 18 production and React 19.3.1 development/production emitted only the boundary observation.
 
 ## Decision
 
@@ -90,9 +90,9 @@ No identifier may be derived from `aria-label`, visible text, labels, roles, `id
 
 ## Verification and implementation gates
 
-Independent technical review and merge of ADR-064 through ADR-066 are required before their corresponding implementation. The [companion plan](../architecture/REACT_ADAPTER_PLAN_2026-12.md) defines the complete matrix and candidate release. Required vertical evidence includes:
+Independent technical APPROVE and merge of ADR-064 through ADR-066 are required before their corresponding implementation. The [companion plan](../architecture/REACT_ADAPTER_PLAN_2026-12.md) defines the complete matrix and candidate release. Required vertical evidence includes:
 
-- React 18.2/18.3 and 19.3.1 development/production, fresh/shared errors, StrictMode, reset, nested boundaries, and unrelated global-error preservation;
+- React 18.2/18.3 and 19.3.1 development/production, actual-normalizer stack evidence, fresh/shared errors, StrictMode, reset, nested boundaries, guarded-replay negative controls, and unrelated global-error preservation;
 - ADR-065 valid/invalid protocol fixtures, allowlist/privacy canaries, strict ingestion, unchanged fingerprints, and processor/API round trips;
 - ADR-066 forced runtime-first and boundary-first ordering, false-suppression cases, `beforeSend`, sampling, lifecycle, flush, unload, and teardown;
 - real TanStack Router 1.x and React Router 6/7 History integration, including initial mount, push/replace/back, sanitized query/hash behavior, StrictMode, disabled lifecycle, and unmount;
