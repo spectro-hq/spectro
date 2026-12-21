@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { realpath } from 'node:fs/promises';
 
 import { NotificationSecretBox } from '@spectro/pipeline';
 import postgres from 'postgres';
@@ -46,7 +46,8 @@ async function run(command: string, args: readonly string[], input?: Buffer): Pr
 }
 
 async function composeDatabaseCommand(command: readonly string[], input?: Buffer): Promise<Buffer> {
-  const compose = fileURLToPath(new URL('../../infra/docker/compose.yaml', import.meta.url));
+  // Compose can skip reading -f when COMPOSE_PROJECT_NAME is set. Verify the file either way.
+  const compose = await realpath(new URL('../../../infra/docker/compose.yaml', import.meta.url));
   return run(
     'docker',
     ['compose', '-f', compose, 'exec', '-T', '-e', 'PGPASSWORD', 'postgres', ...command],
