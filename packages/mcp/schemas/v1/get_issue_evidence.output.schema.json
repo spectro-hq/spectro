@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://spectro.dev/schemas/mcp/v1/get_issue_evidence.output.schema.json",
   "title": "get_issue_evidence output v1",
-  "description": "Versioned output for get_issue_evidence. Occurrences are returned newest first (API event order) with minified and original stack evidence merged by frame index. Symbolication metadata is reported as stored; missing or partial mappings are never fabricated.",
+  "description": "Versioned output for get_issue_evidence. Occurrences are returned newest first (API event order) with minified and original stack evidence merged by frame index. evidenceFound is true only when at least one occurrence or lifecycle history record was returned; when false, lifecycle is omitted and the bridge does not claim the issue exists. Symbolication metadata is reported as stored; missing or partial mappings are never fabricated.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -15,7 +15,7 @@
     "truncation",
     "links",
     "fingerprint",
-    "lifecycle",
+    "evidenceFound",
     "lifecycleHistoryComplete",
     "lifecycleHistory",
     "observedReleases",
@@ -25,13 +25,21 @@
     "contractVersion": {
       "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/contractVersion"
     },
-    "tool": { "const": "get_issue_evidence" },
-    "scope": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/scope" },
-    "window": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/window" },
+    "tool": {
+      "const": "get_issue_evidence"
+    },
+    "scope": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/scope"
+    },
+    "window": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/window"
+    },
     "evidenceTrust": {
       "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/evidenceTrust"
     },
-    "budget": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/budget" },
+    "budget": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/budget"
+    },
     "truncation": {
       "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/truncation"
     },
@@ -39,16 +47,22 @@
       "type": "array",
       "minItems": 1,
       "maxItems": 2,
-      "items": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deepLink" }
+      "items": {
+        "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deepLink"
+      }
     },
     "fingerprint": {
       "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/fingerprint"
+    },
+    "evidenceFound": {
+      "type": "boolean",
+      "description": "True iff occurrences is non-empty or lifecycleHistory is non-empty. False means no matching evidence was returned in this window/history query; do not assert that the issue exists."
     },
     "lifecycle": {
       "type": "object",
       "additionalProperties": false,
       "required": ["status"],
-      "description": "Latest lifecycle status derived from the first lifecycle history record, or open when no record exists.",
+      "description": "Latest lifecycle status: the status of the first lifecycle history record, or open when occurrences exist and no history record exists. Present only when evidenceFound is true.",
       "properties": {
         "status": {
           "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/issueStatus"
@@ -125,7 +139,9 @@
             "type": "string",
             "enum": ["runtime", "promise", "resource", "manual"]
           },
-          "handled": { "type": "boolean" },
+          "handled": {
+            "type": "boolean"
+          },
           "source": {
             "type": "object",
             "additionalProperties": false,
@@ -165,7 +181,9 @@
               "totalFrames": {
                 "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
               },
-              "truncated": { "type": "boolean" },
+              "truncated": {
+                "type": "boolean"
+              },
               "omittedFrames": {
                 "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
               }
@@ -188,5 +206,46 @@
     "nextOccurrenceCursor": {
       "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/cursor512"
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "evidenceFound": {
+            "const": true
+          }
+        },
+        "required": ["evidenceFound"]
+      },
+      "then": {
+        "required": ["lifecycle"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "evidenceFound": {
+            "const": false
+          }
+        },
+        "required": ["evidenceFound"]
+      },
+      "then": {
+        "not": {
+          "required": ["lifecycle"]
+        },
+        "properties": {
+          "occurrences": {
+            "maxItems": 0
+          },
+          "lifecycleHistory": {
+            "maxItems": 0
+          },
+          "observedReleases": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
 }

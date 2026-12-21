@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://spectro.dev/schemas/mcp/v1/get_release_health.input.schema.json",
   "title": "get_release_health input v1",
-  "description": "Strict input for get_release_health. Select exactly one or two release versions. Because GET /releases has only bounded cursor pagination and no release filter, the bridge scans at most 10 pages of 50 release groups and reports whether the scan completed. The inclusive [from, to] epoch-millisecond window is semantically capped at 31 days.",
+  "description": "Strict input for get_release_health. Select exactly one or two release versions. Because GET /releases has only bounded cursor pagination and no release filter, the bridge scans at most 10 pages of 50 release groups and reports whether the scan started from the beginning and whether it exhausted the remaining pages. A resumed cursor (startedFromBeginning=false) cannot prove absence in the unscanned prefix and must return not_found_scan_incomplete for unmatched releases. The inclusive [from, to] epoch-millisecond window is semantically capped at 31 days.",
   "type": "object",
   "additionalProperties": false,
   "required": ["projectId", "environment", "from", "to", "releases"],
@@ -13,8 +13,12 @@
     "environment": {
       "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/environment"
     },
-    "from": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs" },
-    "to": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs" },
+    "from": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs"
+    },
+    "to": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs"
+    },
     "releases": {
       "type": "array",
       "minItems": 1,
@@ -24,12 +28,15 @@
         "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/releaseVersion"
       }
     },
-    "cursor": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/cursor4096" }
+    "cursor": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/cursor4096"
+    }
   },
   "x-spectro-maxWindowMs": 2678400000,
   "x-spectro-scan": {
     "pageSize": 50,
-    "maxPages": 10
+    "maxPages": 10,
+    "resumeNeverProvesAbsence": true
   },
   "x-spectro-api": {
     "method": "GET",

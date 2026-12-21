@@ -66,11 +66,11 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
           "usedBytes": 1328,
           "maxTokens": 16000,
-          "usedTokens": 332
+          "usedTokens": 664
         },
         "truncation": {
           "truncated": false,
@@ -126,8 +126,8 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
           "usedBytes": 1024,
           "maxTokens": 16000,
           "usedTokens": 300
@@ -164,8 +164,8 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
           "usedBytes": 1024,
           "maxTokens": 16000,
           "usedTokens": 300
@@ -230,11 +230,11 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
-          "usedBytes": 2621,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
+          "usedBytes": 2643,
           "maxTokens": 16000,
-          "usedTokens": 656
+          "usedTokens": 1322
         },
         "truncation": {
           "truncated": false,
@@ -356,7 +356,8 @@
               }
             ]
           }
-        ]
+        ],
+        "evidenceFound": true
       }
     },
     {
@@ -378,8 +379,8 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
           "usedBytes": 2048,
           "maxTokens": 16000,
           "usedTokens": 600
@@ -479,11 +480,11 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
           "usedBytes": 5555,
           "maxTokens": 16000,
-          "usedTokens": 1389
+          "usedTokens": 2778
         },
         "truncation": {
           "truncated": false,
@@ -814,8 +815,8 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
           "usedBytes": 1024,
           "maxTokens": 16000,
           "usedTokens": 300
@@ -916,11 +917,11 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
-          "usedBytes": 1724,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
+          "usedBytes": 1752,
           "maxTokens": 16000,
-          "usedTokens": 431
+          "usedTokens": 876
         },
         "truncation": {
           "truncated": false,
@@ -979,7 +980,8 @@
           "status": "page_limit_reached",
           "pagesScanned": 10,
           "releasesScanned": 500,
-          "nextCursor": "eyJsYXN0U2VlbiI6MTcwMDAwMDAwMDAwMCwicmVsZWFzZSI6IjEuNC4wIn0"
+          "nextCursor": "eyJsYXN0U2VlbiI6MTcwMDAwMDAwMDAwMCwicmVsZWFzZSI6IjEuNC4wIn0",
+          "startedFromBeginning": true
         }
       }
     },
@@ -1002,11 +1004,11 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
-          "usedBytes": 902,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
+          "usedBytes": 930,
           "maxTokens": 16000,
-          "usedTokens": 226
+          "usedTokens": 465
         },
         "truncation": {
           "truncated": false,
@@ -1035,7 +1037,8 @@
         "scan": {
           "status": "complete",
           "pagesScanned": 1,
-          "releasesScanned": 0
+          "releasesScanned": 0,
+          "startedFromBeginning": true
         }
       }
     },
@@ -1058,11 +1061,11 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
-          "usedBytes": 1294,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
+          "usedBytes": 1322,
           "maxTokens": 16000,
-          "usedTokens": 324
+          "usedTokens": 661
         },
         "truncation": {
           "truncated": false,
@@ -1108,7 +1111,8 @@
         "scan": {
           "status": "all_requested_found",
           "pagesScanned": 2,
-          "releasesScanned": 63
+          "releasesScanned": 63,
+          "startedFromBeginning": true
         }
       }
     },
@@ -1131,8 +1135,8 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
           "usedBytes": 1024,
           "maxTokens": 16000,
           "usedTokens": 300
@@ -1188,8 +1192,8 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
           "usedBytes": 1024,
           "maxTokens": 16000,
           "usedTokens": 300
@@ -1221,7 +1225,8 @@
         "scan": {
           "status": "complete",
           "pagesScanned": 1,
-          "releasesScanned": 4
+          "releasesScanned": 4,
+          "startedFromBeginning": true
         }
       }
     },
@@ -1271,11 +1276,11 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
           "usedBytes": 1456,
           "maxTokens": 16000,
-          "usedTokens": 364
+          "usedTokens": 728
         },
         "truncation": {
           "truncated": false,
@@ -1354,11 +1359,11 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
           "usedBytes": 1701,
           "maxTokens": 16000,
-          "usedTokens": 426
+          "usedTokens": 851
         },
         "truncation": {
           "truncated": false,
@@ -1427,8 +1432,8 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
           "usedBytes": 1500,
           "maxTokens": 16000,
           "usedTokens": 420
@@ -1471,6 +1476,209 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "name": "get_issue_evidence output reports no evidence without claiming the issue exists",
+      "schema": "get_issue_evidence.output.schema.json",
+      "valid": true,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_issue_evidence",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
+          "usedBytes": 751,
+          "maxTokens": 16000,
+          "usedTokens": 376
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_issues",
+            "url": "https://console.example/app/issues?project=prj_checkout&environment=production&range=24h&source=live&from=1700000000000&to=1700003600000"
+          }
+        ],
+        "fingerprint": "0123456789abcdef0123456789abcdef",
+        "evidenceFound": false,
+        "lifecycleHistoryComplete": true,
+        "lifecycleHistory": [],
+        "observedReleases": [],
+        "occurrences": []
+      }
+    },
+    {
+      "name": "get_issue_evidence output rejects a lifecycle claim without occurred or historical evidence",
+      "schema": "get_issue_evidence.output.schema.json",
+      "valid": false,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_issue_evidence",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
+          "usedBytes": 0,
+          "maxTokens": 16000,
+          "usedTokens": 0
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_issues",
+            "url": "https://console.example/app/issues?project=prj_checkout"
+          }
+        ],
+        "fingerprint": "0123456789abcdef0123456789abcdef",
+        "evidenceFound": false,
+        "lifecycle": {
+          "status": "open"
+        },
+        "lifecycleHistoryComplete": true,
+        "lifecycleHistory": [],
+        "observedReleases": [],
+        "occurrences": []
+      }
+    },
+    {
+      "name": "get_release_health output resumed scan exhaustion never reports no data",
+      "schema": "get_release_health.output.schema.json",
+      "valid": true,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_release_health",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
+          "usedBytes": 938,
+          "maxTokens": 16000,
+          "usedTokens": 469
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_releases",
+            "url": "https://console.example/app/releases?project=prj_checkout&environment=production&range=24h&source=live"
+          }
+        ],
+        "units": {
+          "eventCount": "events",
+          "errorCount": "error_events",
+          "affectedSessionCount": "sessions",
+          "poorPerformanceCount": "poor_performance_events",
+          "networkFailureCount": "network_failure_events",
+          "timestamps": "ms"
+        },
+        "releases": [
+          {
+            "requestedRelease": "1.4.1",
+            "status": "not_found_scan_incomplete"
+          }
+        ],
+        "scan": {
+          "startedFromBeginning": false,
+          "status": "complete",
+          "pagesScanned": 2,
+          "releasesScanned": 30
+        }
+      }
+    },
+    {
+      "name": "get_release_health output rejects resumed scan claiming not_found_in_window",
+      "schema": "get_release_health.output.schema.json",
+      "valid": false,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_release_health",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
+          "usedBytes": 0,
+          "maxTokens": 16000,
+          "usedTokens": 0
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_releases",
+            "url": "https://console.example/app/releases?project=prj_checkout"
+          }
+        ],
+        "units": {
+          "eventCount": "events",
+          "errorCount": "error_events",
+          "affectedSessionCount": "sessions",
+          "poorPerformanceCount": "poor_performance_events",
+          "networkFailureCount": "network_failure_events",
+          "timestamps": "ms"
+        },
+        "releases": [
+          {
+            "requestedRelease": "1.4.1",
+            "status": "not_found_in_window"
+          }
+        ],
+        "scan": {
+          "startedFromBeginning": false,
+          "status": "complete",
+          "pagesScanned": 2,
+          "releasesScanned": 30
+        }
       }
     },
     {
@@ -1527,8 +1735,8 @@
         },
         "evidenceTrust": "untrusted_telemetry",
         "budget": {
-          "tokenizer": "spectro-mcp-tokens/v1",
-          "maxBytes": 65536,
+          "tokenizer": "spectro-mcp-tokens/v2",
+          "maxBytes": 32768,
           "usedBytes": 70000,
           "maxTokens": 16000,
           "usedTokens": 300

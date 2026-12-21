@@ -10,7 +10,9 @@
     "contractVersion": {
       "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/contractVersion"
     },
-    "ok": { "const": false },
+    "ok": {
+      "const": false
+    },
     "error": {
       "type": "object",
       "additionalProperties": false,
@@ -26,7 +28,6 @@
             "configuration_invalid",
             "missing_token",
             "invalid_token",
-            "insecure_token_source",
             "forbidden",
             "rate_limited",
             "api_unavailable",
@@ -45,9 +46,19 @@
           "maxLength": 256,
           "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
         },
-        "retryable": { "type": "boolean" },
-        "httpStatus": { "type": "integer", "minimum": 100, "maximum": 599 },
-        "retryAfterSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "retryable": {
+          "type": "boolean"
+        },
+        "httpStatus": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "retryAfterSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        },
         "issues": {
           "type": "array",
           "maxItems": 10,

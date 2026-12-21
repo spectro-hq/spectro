@@ -1,6 +1,6 @@
 # Spectro read-only MCP and CLI contract V1
 
-Status: contract published for implementation review (step 1 of issue #20). No `@spectro/mcp` package, CLI command, or Console copy control is implemented by this document and schema set. This is not a production acceptance record.
+Status: contract published for implementation (issue #20). Implementation status and verified evidence are tracked in [README.md](./README.md) and [TEST_PLAN_V1.md](./TEST_PLAN_V1.md). This is not a production acceptance or npm publication record.
 
 Baseline: `e8b63be986778f87c3420fd2df9931b3bcd6c141`.  
 Contract version: `spectro-mcp/v1` (tool schemas version independently of Event Protocol V1).  
@@ -34,7 +34,7 @@ ADR-063 names supersede the older working names in issue #20. v1 exposes exactly
 
 ## 3. Input contract
 
-All inputs are strict JSON Schema 2020-12 objects with `additionalProperties: false`. Schemas live in [`schemas/mcp/v1/`](../../schemas/mcp/v1/README.md).
+All inputs are strict JSON Schema 2020-12 objects with `additionalProperties: false`. Schemas live in [`packages/mcp/schemas/v1/`](../../packages/mcp/schemas/v1/README.md).
 
 - Unknown arguments — including `token`, `authorization`, `apiKey`, `apiOrigin`, `baseUrl`, `path`, `method`, `headers`, or `project` as an alias for `projectId` — fail validation before any network request. Nested unknown fields likewise fail.
 - Secrets and origins are never tool arguments. They come only from the process configuration described in [API_BOUNDARY_V1.md](./API_BOUNDARY_V1.md#3-credentials-origin-and-http-client-rules).
@@ -71,8 +71,8 @@ Every successful output validates against its tool's output schema and contains:
   "window": { "from": 0, "to": 0, "unit": "ms", "inclusive": true },
   "evidenceTrust": "untrusted_telemetry",
   "budget": {
-    "tokenizer": "spectro-mcp-tokens/v1",
-    "maxBytes": 65536,
+    "tokenizer": "spectro-mcp-tokens/v2",
+    "maxBytes": 32768,
     "usedBytes": 0,
     "maxTokens": 16000,
     "usedTokens": 0
@@ -91,17 +91,18 @@ Every successful output validates against its tool's output schema and contains:
 
 ### 4.2 Tokenizer and budget
 
-`spectro-mcp-tokens/v1` is a deterministic, dependency-free budget tokenizer, not a model-specific BPE promise:
+`spectro-mcp-tokens/v2` is a deterministic, dependency-free conservative byte-level tokenizer with an explicit splitting rule, not a model-specific BPE promise:
 
 ```text
-input: UTF-8 JSON text of the final compact document
-ascii = count of Unicode code points U+0000..U+007F
-nonAscii = count of Unicode code points above U+007F
-usedTokens = ceil(ascii / 4) + nonAscii
+input: UTF-8 bytes of the final compact JSON document
+split: consecutive tokens of 2 bytes from left to right; the final token may be 1 byte
+usedTokens = ceil(usedBytes / 2)
 usedBytes = UTF-8 byte length of the same text
 ```
 
-Ceilings are hard: `usedBytes <= 65536` and `usedTokens <= 16000`. Both are checked before returning any success document. Non-ASCII code points count one token each, making the budget conservative for double-byte scripts. The tokenizer name is part of every output; changing the algorithm requires a new contract version.
+Ceilings are hard: `usedBytes <= 32768` and `usedTokens <= 16000`. Both are checked before returning any success document; the 16,000-token ceiling bounds payloads to at most 32,000 bytes even though `usedBytes` allows 32,768. This deliberately over-counts relative to typical model tokenizers. The tokenizer name is part of every output; changing the algorithm requires a new tokenizer version.
+
+MCP response serialization adds duplicate wrapping: the compact JSON text is embedded in `content[0].text` and may be mirrored in `structuredContent`. The adapter therefore enforces a separate hard ceiling on the final newline-delimited JSON-RPC response line: `<= 131072` UTF-8 bytes and `<= 65536` tokens under the same `spectro-mcp-tokens/v2` split rule. If the line would exceed either ceiling, the adapter first omits the optional `structuredContent` mirror and remeasures; if it still exceeds the ceiling, it returns a small `output_budget_exceeded` error result instead of an oversized message. Tests must measure the actual serialized stdout line.
 
 ### 4.3 Bounded text, fields, frames, and properties
 
@@ -148,28 +149,29 @@ A response with a removed cursor never hands back a cursor that would skip omitt
 
 ### 5.1 `list_issues`
 
-- Input: [`list_issues.input.schema.json`](../../schemas/mcp/v1/list_issues.input.schema.json). Output: [`list_issues.output.schema.json`](../../schemas/mcp/v1/list_issues.output.schema.json).
+- Input: [`list_issues.input.schema.json`](../../packages/mcp/schemas/v1/list_issues.input.schema.json). Output: [`list_issues.output.schema.json`](../../packages/mcp/schemas/v1/list_issues.output.schema.json).
 - API: one `GET /v1/projects/:projectId/issues` request per call. All validated filters, `limit` (default 10), and `cursor` map directly to API query parameters. `status` is the API lifecycle filter; the enriched API response supplies `status` (default `open`) and `statusUpdatedAt`.
 - Ordering: exactly API order, `(lastSeen DESC, fingerprint DESC)`. Pass `to`, project, environment, and filters unchanged while walking `nextCursor`.
-- Output `issues` contains bounded items from [common.schema.json](../../schemas/mcp/v1/common.schema.json). Counts are window-scoped error occurrences, sessions, and users. `latestPagePath`/`message`/`name` truncation uses item `truncation.fields`. `links` has one `console_issue` deep link selecting the fingerprint.
+- Output `issues` contains bounded items from [common.schema.json](../../packages/mcp/schemas/v1/common.schema.json). Counts are window-scoped error occurrences, sessions, and users. `latestPagePath`/`message`/`name` truncation uses item `truncation.fields`. `links` has one `console_issue` deep link selecting the fingerprint.
 - Top-level `links` has one `console_issues` link carrying the scope, window, and API filters.
 
 ### 5.2 `get_issue_evidence`
 
-- Input: [`get_issue_evidence.input.schema.json`](../../schemas/mcp/v1/get_issue_evidence.input.schema.json). Output: [`get_issue_evidence.output.schema.json`](../../schemas/mcp/v1/get_issue_evidence.output.schema.json).
+- Input: [`get_issue_evidence.input.schema.json`](../../packages/mcp/schemas/v1/get_issue_evidence.input.schema.json). Output: [`get_issue_evidence.output.schema.json`](../../packages/mcp/schemas/v1/get_issue_evidence.output.schema.json).
 - API: exactly two requests in deterministic order:
   1. `GET /v1/projects/:projectId/events` with `environment`, `from`, `to`, `type=error`, `fingerprint`, `limit=occurrenceLimit` (default 2), optional `release`, optional `cursor=occurrenceCursor`.
   2. `GET /v1/projects/:projectId/issues/:fingerprint/history` with `environment` and `limit=historyLimit` (default 10).
 - Occurrences are returned newest first, matching the API event order. Each occurrence merges `event.payload.stack[i]` (minified location) with `event.processing.symbolication.frames[i]` (original location) by index. `mapped` comes from the symbolicated frame; when processing has no symbolication metadata, frames have only `minified` and `mapped: false`. Missing or partial mappings never receive fabricated original locations.
 - `processing` carries processing metadata plus `symbolication: { status, artifactId? }`; full frame copies stay in `stack` only. `symbolication.frames` is intentionally not duplicated under `processing`.
-- `lifecycle.status` is the `status` of the first (latest) history record, or `open` when none exists. `updatedAt` is that record's `changedAt` when present. `lifecycleHistoryComplete` and the `history_limit` truncation reason follow section 4.3.
+- `evidenceFound` is true iff `occurrences` is non-empty or `lifecycleHistory` is non-empty. When false, `lifecycle` is omitted and the bridge does not claim the issue exists or invent a lifecycle status; `observedReleases` and both evidence arrays are empty.
+- When `evidenceFound` is true, `lifecycle.status` is the `status` of the first (latest) history record, or `open` when occurrences exist and no history record exists. `updatedAt` is that record's `changedAt` when present. `lifecycleHistoryComplete` and the `history_limit` truncation reason follow section 4.3.
 - `observedReleases` is the sorted unique set of `context.release` values observed across the returned occurrences only. It is not a window-complete release list; the API has no affected-releases aggregate per fingerprint.
 - Per-occurrence `links` contain `console_event` and, when a session ID exists, `console_session`. Top-level `links` contain `console_issue` and `console_events`.
 - `nextOccurrenceCursor` is the API cursor for older occurrences when the API supplied one and no budget trimming removed occurrences.
 
 ### 5.3 `get_session_timeline`
 
-- Input: [`get_session_timeline.input.schema.json`](../../schemas/mcp/v1/get_session_timeline.input.schema.json). Output: [`get_session_timeline.output.schema.json`](../../schemas/mcp/v1/get_session_timeline.output.schema.json).
+- Input: [`get_session_timeline.input.schema.json`](../../packages/mcp/schemas/v1/get_session_timeline.input.schema.json). Output: [`get_session_timeline.output.schema.json`](../../packages/mcp/schemas/v1/get_session_timeline.output.schema.json).
 - API: one `GET /v1/projects/:projectId/events` request per call with `environment`, `from`, `to`, `sessionId`, optional exact `type`, `name`, `pageId`, `limit` (default 10), and `cursor`.
 - Window-only anchor semantics: the Product API has no eventId filter, so the tool has no anchor-event argument. To inspect around a selected event, callers pass a narrower `[from, to]` around that event's timestamp.
 - Ordering: the API returns `(timestamp DESC, eventId DESC)`. The bridge sorts that returned page slice ascending by `(timestamp ASC, eventId ASC)` using ASCII code-point order for the UUIDv7 string, matching the Console's chronological ordering rule without locale dependence. `order` is fixed as `{ "direction": "ascending", "sort": ["timestamp", "eventId"] }`.
@@ -187,23 +189,23 @@ A response with a removed cursor never hands back a cursor that would skip omitt
 
 ### 5.4 `get_release_health`
 
-- Input: [`get_release_health.input.schema.json`](../../schemas/mcp/v1/get_release_health.input.schema.json). Output: [`get_release_health.output.schema.json`](../../schemas/mcp/v1/get_release_health.output.schema.json).
+- Input: [`get_release_health.input.schema.json`](../../packages/mcp/schemas/v1/get_release_health.input.schema.json). Output: [`get_release_health.output.schema.json`](../../packages/mcp/schemas/v1/get_release_health.output.schema.json).
 - API: `GET /v1/projects/:projectId/releases` with `environment`, `from`, `to`, `limit=50`, and `cursor` when resuming or paging. The API route has **only bounded cursor pagination and no release filter**; the bridge scans pages rather than filtering locally supplied data or bypassing the API.
 - Scan algorithm (exact):
-  1. Start from the caller `cursor` if provided; page size is always 50, maximum pages per call is 10 (at most 500 release-health rows and 10 API requests).
+  1. `scan.startedFromBeginning = (input.cursor === undefined)`. Start from the caller `cursor` if provided; page size is always 50, maximum pages per call is 10 (at most 500 release-health rows and 10 API requests).
   2. After each page, if every requested release has been matched, stop with `scan.status = "all_requested_found"` and omit `scan.nextCursor`.
-  3. If the API returns no `nextCursor`, stop with `scan.status = "complete"` and omit `scan.nextCursor`.
+  3. If the API returns no `nextCursor`, stop with `scan.status = "complete"` and omit `scan.nextCursor` (all pages from the starting cursor were exhausted).
   4. If 10 pages were scanned and a `nextCursor` remains, stop with `scan.status = "page_limit_reached"` and return that cursor as `scan.nextCursor`.
 - Result entries preserve input order and classify every requested release:
   - `found` with `health` and three drill-down links (`console_issues`, `console_performance`, `console_network`, each carrying `release=<version>`).
-  - `not_found_in_window` only when `scan.status === "complete"`: the release list for the window was exhausted and no row matched.
-  - `not_found_scan_incomplete` only when `scan.status === "page_limit_reached"`: the scan did not finish; the caller must pass `scan.nextCursor` back to continue and must not treat this as “no data”.
+  - `not_found_in_window` **only** when `scan.startedFromBeginning === true && scan.status === "complete"`: every page from the beginning of the window was scanned and no row matched. This is the only “no data in window” result.
+  - `not_found_scan_incomplete` otherwise when a requested release was not found: either `scan.status === "page_limit_reached"`, or the call resumed from a caller cursor (`startedFromBeginning === false`) and therefore did not inspect the prefix. A resumed scan must never reclassify a release found on an earlier page as no data, and must never claim absence for a release that could have appeared in the unscanned prefix. Callers merge continuation results with earlier results and keep prior `found` entries.
 - `health` copies the existing API aggregate fields without a composite score or invented comparison: release, eventCount, errorCount, affectedSessionCount, poorPerformanceCount, networkFailureCount, firstSeen, lastSeen, latestEventId. All values are scoped to the fixed window. `units` is fixed by schema.
 - Top-level `links` has `console_releases` for the scoped window. The Console releases route does not accept a selected-release URL parameter; selection is per-row in the UI, while per-release drill-down links filter Issues, Performance, and Network by `release`.
 
 ### 5.5 `list_performance_groups`
 
-- Input: [`list_performance_groups.input.schema.json`](../../schemas/mcp/v1/list_performance_groups.input.schema.json). Output: [`list_performance_groups.output.schema.json`](../../schemas/mcp/v1/list_performance_groups.output.schema.json).
+- Input: [`list_performance_groups.input.schema.json`](../../packages/mcp/schemas/v1/list_performance_groups.input.schema.json). Output: [`list_performance_groups.output.schema.json`](../../packages/mcp/schemas/v1/list_performance_groups.output.schema.json).
 - API: one `GET /v1/projects/:projectId/performance` request with validated `environment`, `from`, `to`, optional `metric`, `release`, dimension filters, `limit` (default 10), and `cursor`.
 - Output order matches the API: `(lastSeen DESC, metric DESC, pagePath DESC)`. Each group preserves `metric`, `unit` (`ms` or `score`), optional bounded `pagePath`, sample/session counts, `average`, `p75`, `p95`, rating counts, first/last seen, `latestEventId`, optional `latestRelease`, and links.
 - Per-group `links` contain `console_performance` (metric/pagePath/release filters) and `console_event` (the latest evidence event using the protocol event-name mapping in [API_BOUNDARY_V1.md](./API_BOUNDARY_V1.md#8-console-deep-links)).
@@ -211,7 +213,7 @@ A response with a removed cursor never hands back a cursor that would skip omitt
 
 ### 5.6 `list_network_groups`
 
-- Input: [`list_network_groups.input.schema.json`](../../schemas/mcp/v1/list_network_groups.input.schema.json). Output: [`list_network_groups.output.schema.json`](../../schemas/mcp/v1/list_network_groups.output.schema.json).
+- Input: [`list_network_groups.input.schema.json`](../../packages/mcp/schemas/v1/list_network_groups.input.schema.json). Output: [`list_network_groups.output.schema.json`](../../packages/mcp/schemas/v1/list_network_groups.output.schema.json).
 - API: one `GET /v1/projects/:projectId/network` request with validated `environment`, `from`, `to`, optional `initiator`, `method`, `success`, `release`, dimension filters, `limit` (default 10), and `cursor`.
 - Output order matches the API: `(lastSeen DESC, initiator DESC, method DESC, url DESC, pagePath DESC)`. `url` and optional `pagePath` are bounded to 512 bytes; the API already privacy-sanitizes network URLs (no queries, credentials, headers, or bodies).
 - Groups preserve initiator, method, URL, optional pagePath, request/failure/session counts, duration stats in `durationUnit: "ms"`, status-class and transport-failure counts, timestamps, `latestEventId`, optional `latestStatus`/`latestRelease`, and links.
@@ -220,28 +222,27 @@ A response with a removed cursor never hands back a cursor that would skip omitt
 
 ## 6. Errors and exit behavior
 
-Errors validate against [`error.schema.json`](../../schemas/mcp/v1/error.schema.json). An error document contains only stable code, static message, `retryable`, optional allowlisted HTTP status, optional retry-after seconds, and bounded validation issue paths/messages. It never includes the token, configured origin, request URL/query, upstream response body, or echoed user input values.
+Errors validate against [`error.schema.json`](../../packages/mcp/schemas/v1/error.schema.json). An error document contains only stable code, static message, `retryable`, optional allowlisted HTTP status, optional retry-after seconds, and bounded validation issue paths/messages. It never includes the token, configured origin, request URL/query, upstream response body, or echoed user input values.
 
-| Tool code                | Cause                                                                             | API mapping / trigger                                       | Retryable | CLI exit |
-| ------------------------ | --------------------------------------------------------------------------------- | ----------------------------------------------------------- | --------- | -------- |
-| `invalid_arguments`      | JSON Schema rejection, unknown property, wrong type, default bounds               | Local validation before network                             | false     | 2        |
-| `invalid_window`         | `from > to` or window exceeds tool cap                                            | Local semantic validation                                   | false     | 2        |
-| `invalid_query`          | API rejects query semantics (`400 invalid_query`) other than cursor               | API 400 `invalid_query` / `invalid_request`                 | false     | 2        |
-| `invalid_cursor`         | API cursor rejected (`issues: [{ path: "cursor" }]`)                              | API 400 with cursor issue                                   | false     | 2        |
-| `configuration_invalid`  | Missing/invalid API or Console origin, invalid config file shape                  | Local startup/request validation                            | false     | 2        |
-| `missing_token`          | No token from env, protected config, or TTY prompt                                | Local                                                       | false     | 3        |
-| `invalid_token`          | Malformed `spk_` format or API 401                                                | Local format check / API 401 `invalid_token`/`unauthorized` | false     | 3        |
-| `insecure_token_source`  | Token config file is a symlink, not owned by user, or has group/other permissions | Local file permission check                                 | false     | 3        |
-| `forbidden`              | Scope, project, environment, or organization allowlist denial                     | API 403 `forbidden`                                         | false     | 4        |
-| `rate_limited`           | API 429 rate limit                                                                | API 429 `rate_limited` + `Retry-After`                      | true      | 5        |
-| `api_unavailable`        | API 5xx or 503 `query_unavailable`/`authorization_unavailable`                    | API 5xx                                                     | true      | 6        |
-| `api_unreachable`        | DNS/connect/TLS/socket failure                                                    | Transport error                                             | true      | 6        |
-| `api_timeout`            | Per-request or tool deadline exceeded                                             | `AbortSignal.timeout`                                       | true      | 6        |
-| `redirect_rejected`      | Any 3xx response; redirects are never followed                                    | Response status 300–399                                     | false     | 6        |
-| `api_response_invalid`   | Non-JSON, wrong content type, or DTO schema violation                             | Response validation                                         | false     | 6        |
-| `api_response_too_large` | Response exceeds the client read ceiling before parsing                           | Size guard                                                  | false     | 6        |
-| `output_budget_exceeded` | A single bounded item cannot fit the hard output budget                           | Output assembly                                             | false     | 1        |
-| `internal_error`         | Unexpected implementation failure (redacted)                                      | Catch-all                                                   | false     | 1        |
+| Tool code                | Cause                                                                   | API mapping / trigger                                       | Retryable | CLI exit |
+| ------------------------ | ----------------------------------------------------------------------- | ----------------------------------------------------------- | --------- | -------- |
+| `invalid_arguments`      | JSON Schema rejection, unknown property, wrong type, default bounds     | Local validation before network                             | false     | 2        |
+| `invalid_window`         | `from > to` or window exceeds tool cap                                  | Local semantic validation                                   | false     | 2        |
+| `invalid_query`          | API rejects query semantics (`400 invalid_query`) other than cursor     | API 400 `invalid_query` / `invalid_request`                 | false     | 2        |
+| `invalid_cursor`         | API cursor rejected (`issues: [{ path: "cursor" }]`)                    | API 400 with cursor issue                                   | false     | 2        |
+| `configuration_invalid`  | Missing/invalid API or Console origin, or invalid runtime configuration | Local startup/request validation                            | false     | 2        |
+| `missing_token`          | `SPECTRO_API_TOKEN` is absent                                           | Local environment check                                     | false     | 3        |
+| `invalid_token`          | Malformed `spk_` format or API 401                                      | Local format check / API 401 `invalid_token`/`unauthorized` | false     | 3        |
+| `forbidden`              | Scope, project, environment, or organization allowlist denial           | API 403 `forbidden`                                         | false     | 4        |
+| `rate_limited`           | API 429 rate limit                                                      | API 429 `rate_limited` + `Retry-After`                      | true      | 5        |
+| `api_unavailable`        | API 5xx or 503 `query_unavailable`/`authorization_unavailable`          | API 5xx                                                     | true      | 6        |
+| `api_unreachable`        | DNS/connect/TLS/socket failure                                          | Transport error                                             | true      | 6        |
+| `api_timeout`            | Per-request or tool deadline exceeded                                   | `AbortSignal.timeout`                                       | true      | 6        |
+| `redirect_rejected`      | Any 3xx response; redirects are never followed                          | Response status 300–399                                     | false     | 6        |
+| `api_response_invalid`   | Non-JSON, wrong content type, or DTO schema violation                   | Response validation                                         | false     | 6        |
+| `api_response_too_large` | Response exceeds the client read ceiling before parsing                 | Size guard                                                  | false     | 6        |
+| `output_budget_exceeded` | A single bounded item cannot fit the hard output budget                 | Output assembly                                             | false     | 1        |
+| `internal_error`         | Unexpected implementation failure (redacted)                            | Catch-all                                                   | false     | 1        |
 
 MCP maps JSON-RPC/protocol failures (unknown method, malformed JSON-RPC, unknown tool name) to standard MCP/JSON-RPC errors. A recognized tool call that fails validation, authentication, configuration, or upstream execution returns a normal tool result with `isError: true` whose text content is the compact error document. No partial evidence accompanies an error result.
 
@@ -265,7 +266,7 @@ spectro-mcp list-network-groups [options]
   - `text`: compact deterministic text derived only from the already budgeted JSON document, with no ANSI colors, timestamps, or prose. First line: `spectro-mcp/v1 <tool> project=<projectId> environment=<environment> window=<from>-<to> truncated=<true|false>`. Common envelope fields (`contractVersion`, `tool`, `scope`, `window`, `evidenceTrust`, `budget`, `truncation`, `links`) are not repeated as record lines. Scalar top-level fields other than the common envelope render as `field <name>=<value>`. Each top-level array renders one line per item: `<record> key=value ...` with the item's keys in schema order and nested arrays/objects as compact JSON. Record names are `issue` (`issues`), `occurrence` (`occurrences`), `history` (`lifecycleHistory`), `event` (`events`), `release` (`releases`, with nested `health.*` keys flattened as `health.<key>`), and `group` (`groups`). Values encode as raw for numbers/booleans, bare for strings matching `[A-Za-z0-9_./:@+-]+`, otherwise JSON-quoted. Top-level links render as `link.<rel>=<url>`; per-item links flatten as `link.<rel>=<url>`. Then optional `observed.<value>=true` lines (for `observedReleases`), `omitted.<kind>=<n>`, `hint=<code>`, and cursor lines (`cursor.next=<value>`, `cursor.nextOlder=<value>`, `cursor.nextOccurrence=<value>`, `cursor.scan=<value>`). Truncation always prints `truncated=true` plus every reason as `reason.<reason>=true` and every hint; top-level truncation state from the JSON document controls it. Text output must not exceed the JSON document's byte ceiling after escaping.
 - `--api-origin <origin>` is the only origin flag and non-secret. `--token`, `-t`, or any secret flag is rejected as an unknown option; tokens never appear in argv, help output, URLs, logs, or outputs.
 - Failures: stdout is completely empty; stderr receives exactly one compact JSON error line (`error.schema.json` + `\n`); process exits with the table's code. `--help` prints usage to stdout and exits 0.
-- Token and origin sources are defined in [API_BOUNDARY_V1.md](./API_BOUNDARY_V1.md#3-credentials-origin-and-http-client-rules). In non-TTY contexts (CI, pipes, MCP) the CLI never prompts; missing token fails with `missing_token`. In an interactive TTY only, a missing token may be prompted without echo and never persisted unless a protected config file already exists/opted in.
+- Token and origin sources are defined in [API_BOUNDARY_V1.md](./API_BOUNDARY_V1.md#3-credentials-origin-and-http-client-rules). Credentials are environment-only: `SPECTRO_API_TOKEN`. The CLI never prompts for or persists a token; missing token fails with `missing_token` (exit 3).
 - CLI reads are one-shot and stateless; no token is written to shell history, stdout, stderr, cache files, or temp files.
 
 ## 8. Stdio MCP adapter
@@ -274,21 +275,21 @@ spectro-mcp list-network-groups [options]
 - Compatibility baseline: `initialize` / `initialized` lifecycle, protocol-version negotiation returning a supported MCP protocol version, `tools/list`, `tools/call`, cancellation notifications, ping, and standard JSON-RPC errors for unknown methods (-32601) and parse errors (-32700). The exact supported MCP protocol version range is declared by the implementation and covered by the client compatibility matrix in [TEST_PLAN_V1.md](./TEST_PLAN_V1.md#8-cli-and-mcp-stdio-compatibility-tests).
 - `tools/list` returns exactly the six v1 tools with names, descriptions, and `inputSchema` generated from the v1 input schema documents (`additionalProperties: false` preserved). Each tool advertises annotations `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: true` (the tool reads a remote Product API). v1 publishes no resources, prompts, sampling, or write tools.
 - `tools/call` validates arguments against the published input schema plus semantic window/filter checks **before** any network request. Success returns `content: [{ type: "text", text: <compact output JSON> }]`; when the client protocol negotiates structured content, `structuredContent` mirrors the same parsed JSON. `isError: true` mirrors the error document as text. Unknown tools fail as unknown-tool errors.
-- The server reads token/origin configuration from environment or protected local config at startup/request time only; tool arguments cannot override them. There is no HTTP/SSE listener in v1. No request or response bodies, headers, tokens, origins, or private payloads are logged; optional diagnostics are off by default and redacted if enabled.
+- The server reads token/origin configuration from environment variables at startup/request time only; tool arguments cannot override them. There is no HTTP/SSE listener in v1. No request or response bodies, headers, tokens, origins, or private payloads are logged; optional diagnostics are off by default and redacted if enabled.
 - Calls are independent and read-only. The server may handle concurrent requests but must not mutate shared query state; each response is deterministic for the same evidence and query. Machine-token rate limits (120 requests/60 s per API process) remain authoritative; a multi-page `get_release_health` call consumes up to 10 requests.
 
 ## 9. Console copy entry points
 
-Both entries are implementation targets for the next step; they must not claim the package is available before publication. They use the existing clipboard utility semantics (success feedback, denied-clipboard fallback/error, keyboard operation), never contain a real token, and never write to browser persistent storage.
+Both entries are implemented locally and remain usable without npm publication. They use the existing clipboard utility semantics (success feedback, denied-clipboard fallback/error, keyboard operation), never contain a real token, and never write to browser persistent storage.
 
 1. **API Guide (`/app/api-guide`) — “Copy MCP config”.**
-   - A panel near the authentication section generates a stdio MCP client snippet for the current Console origin:
+   - A panel near the authentication section generates a stdio MCP client snippet for the current Console origin using the locally built CLI. `@spectro/mcp` is private and unpublished, so the snippet never invokes `npx` or any registry package and is never hidden behind a publication gate:
      ```json
      {
        "mcpServers": {
          "spectro": {
-           "command": "npx",
-           "args": ["-y", "@spectro/mcp@<released-version>", "serve"],
+           "command": "node",
+           "args": ["<local-spectro-repo>/packages/mcp/dist/src/cli.js", "serve"],
            "env": {
              "SPECTRO_API_ORIGIN": "<window.location.origin>",
              "SPECTRO_API_TOKEN": "<replace-with-telemetry-read-token>"
@@ -297,8 +298,7 @@ Both entries are implementation targets for the next step; they must not claim t
        }
      }
      ```
-   - The command/args use the exact released package version injected by the Console build (or the installed `spectro-mcp` command when documented); no unpinned `latest` is emitted by default. `SPECTRO_API_ORIGIN` comes from `window.location.origin` and must be a valid HTTPS origin (loopback HTTP only in local dev). Token value is a placeholder; the Console never has plaintext tokens after creation and must not read/inject one here. Project and environment stay explicit per-call tool inputs (the investigation prompt supplies them); per ADR-063 the Project API token itself remains scoped by the server.
-   - The card is available only when the MCP package/CLI release gate is enabled in the Console build; until then the API Guide continues to document only implemented routes per ADR-058. Rendering the config as text must not execute or interpolate untrusted values beyond JSON-escaping the validated origin.
+   - The panel explains that `@spectro/mcp` is currently private and unpublished, that it is built locally with `pnpm --filter @spectro/mcp build`, and that the path placeholder must be replaced with the local checkout path. `SPECTRO_API_ORIGIN` comes from `window.location.origin` and must be a valid HTTPS origin (loopback HTTP only in local dev). Token value is a placeholder; the Console never has plaintext tokens after creation and must not read/inject one here. Project and environment stay explicit per-call tool inputs (the investigation prompt supplies them); per ADR-063 the token remains scoped by the server. Rendering the config as text must not execute or interpolate untrusted values beyond JSON-escaping the validated origin.
 2. **Issue detail (`/app/issues?...&issue=<fingerprint>`) — “Copy Agent investigation prompt”.**
    - Button in the selected issue detail action area (live issues only; disabled/absent for illustrative data or no selection). It copies a deterministic plain-text prompt built only from validated scope values:
      ```text

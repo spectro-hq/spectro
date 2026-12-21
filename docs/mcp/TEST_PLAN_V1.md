@@ -5,7 +5,7 @@ This plan defines the required verification for the next implementation step. No
 ## 1. Contract-level verification completed for this step
 
 - Compile all 14 v1 JSON Schema documents (`common`, `error`, six inputs, six outputs) with Ajv 2020-12 strict reference resolution from `packages/protocol`'s Ajv dependency.
-- Validate every case in [`schemas/mcp/v1/fixtures.json`](../../schemas/mcp/v1/fixtures.json): valid fixtures accepted, invalid fixtures rejected (unknown arguments including `token`/`apiOrigin`, unmatched tag pair, malformed fingerprint, three/duplicate releases, limit over cap, credential-bearing deep link, truncation without reasons, frame without location, missing required network payload, release scan contradictions, negative counts, error extra fields, budget over ceiling).
+- Validate every case in [`packages/mcp/schemas/v1/fixtures.json`](../../packages/mcp/schemas/v1/fixtures.json): valid fixtures accepted, invalid fixtures rejected (unknown arguments including `token`/`apiOrigin`, unmatched tag pair, malformed fingerprint, three/duplicate releases, limit over cap, credential-bearing deep link, truncation without reasons, frame without location, missing required network payload, release scan contradictions including resumed scans claiming no data, lifecycle claims without evidence, negative counts, error extra fields, budget over ceiling with `spectro-mcp-tokens/v2`).
 - Check that every API route in [API_BOUNDARY_V1.md](./API_BOUNDARY_V1.md#2-shared-read-only-product-api-routes) exists in `apps/api/src/app.ts` and uses `telemetry:read`; check Console deep-link query keys against `parse*Search`/query builders in `apps/web/src/`; check the release/publish allowlists in `scripts/verify-sdk-release.mjs` and `.github/workflows/sdk-release.yml` remain limited to the four ADR-055 MIT packages (`protocol`, `types`, `core`, `browser`) and exclude `@spectro/mcp`.
 - Formatting and JSON validity checks on added files; no ADR, business code, or existing test is modified.
 
@@ -43,7 +43,7 @@ For each of the six input schemas:
 - Redirects: 301/302/303/307/308 responses reject with `redirect_rejected`, no second request, Authorization not replayed to Location.
 - Response guards: non-JSON, wrong content-type, malformed JSON, extra/missing DTO fields, invalid UUID/fingerprint/status, negative counts → `api_response_invalid`; response > 4 MiB (Content-Length and streamed overflow) → `api_response_too_large`; timeout → `api_timeout`; connection/DNS/TLS error → `api_unreachable`.
 - Status mapping: 400 invalid_query → `invalid_query`; 400 cursor issue → `invalid_cursor`; 401 → `invalid_token`; 403 → `forbidden`; 429 with `Retry-After` → `rate_limited` + retryAfterSeconds, no retry; 503/5xx → `api_unavailable`; unexpected statuses bounded; assert upstream body/message sentinel never appears in errors.
-- Token sources: env wins over config; 0600 regular file owned by user accepted; group/other-readable, symlink, wrong owner (where testable via mock/stat), > 8 KiB, invalid JSON, extra keys rejected; interactive prompt only in TTY mock and never in non-TTY/MCP; `--token`/`-t` rejected; malformed token rejected locally.
+- Token source: `SPECTRO_API_TOKEN` environment variable only; missing token fails `missing_token`; malformed token fails `invalid_token` before any fetch; `--token`/`-t` rejected as unknown options; no config-file, prompt, or token-persistence path exists.
 - No automatic retries: assert one fetch call per API attempt; release scan performs at most 10 requests and stops early.
 
 ## 5. Per-tool behavior tests
@@ -58,7 +58,7 @@ For each of the six input schemas:
 - Exactly two requests: `/events` (`type=error`, `fingerprint`, `limit`, optional release/cursor) then `/issues/:fingerprint/history`.
 - Frame merge by index for all four symbolication statuses: `symbolicated`, `partial`, `missing_artifact`, `not_applicable`; missing artifact never fabricates original frames; unmapped symbolicated frames have only minified; `processing.symbolication` contains only status/artifactId (no duplicated frames).
 - `frameLimit` truncation and 8 KiB stack byte cap set `stack.truncated`, `omittedFrames`, item truncation and top-level `frame_limit`/`stack_byte_limit` reasons; `totalFrames` equals API payload stack length.
-- Message/errorName/source url caps marked; properties none; context projection excludes traits/page URL; `observedReleases` sorted/deduped from returned occurrences only; lifecycle status derivation (empty history → open; latest record wins); `lifecycleHistoryComplete` true when fewer than limit returned and false at limit (with `history_limit` reason + hint); `nextOccurrenceCursor` passthrough; links `console_event` + `console_session`.
+- Message/errorName/source url caps marked; properties none; context projection excludes traits/page URL; `observedReleases` sorted/deduped from returned occurrences only; `evidenceFound` true only when occurrences or history exist; when both empty, `evidenceFound=false`, `lifecycle` omitted, arrays empty (no fabricated issue existence/status); when evidence exists, lifecycle status derivation (history latest wins; occurrences without history → open); `lifecycleHistoryComplete` true when fewer than limit returned and false at limit (with `history_limit` reason + hint); `nextOccurrenceCursor` passthrough; links `console_event` + `console_session`.
 - No error when `source` or `errorName` absent; empty occurrences valid with links.
 
 ### `get_session_timeline`
@@ -73,10 +73,12 @@ For each of the six input schemas:
 - Scan scenarios:
   - Found on page 1 before exhaustion → `all_requested_found`, pagesScanned 1, no nextCursor, found health + 3 links.
   - Second release found on page 2 after paging with cursor → `all_requested_found`, cursor chaining exact, pagesScanned 2.
-  - Not found after API returns no nextCursor → `complete`, `not_found_in_window`; no links/health on result.
+  - Not found after API returns no nextCursor with no input cursor → `complete`, `startedFromBeginning: true`, `not_found_in_window`; no links/health on result.
+  - Resumed scan (`cursor` input) whose remaining pages exhaust without a match → `complete`, `startedFromBeginning: false`, `not_found_scan_incomplete` (never `not_found_in_window`; prior found entries are never reclassified as no data).
+  - Resumed scan that finds a release on a later page reports `found` while keeping mismatch releases incomplete.
   - Ten pages scanned with nextCursor still present and one release missing → `page_limit_reached`, `not_found_scan_incomplete`, `scan.nextCursor` returned; passing it back resumes from that cursor; still incomplete if page cap reached again.
   - Both releases found exactly on page 10 with nextCursor present → `all_requested_found` (check order: all-found check precedes page-limit check), no cursor.
-  - API empty page with no cursor → `complete`, zero pages data, `not_found_in_window`.
+  - API empty page with no cursor → `complete`, `startedFromBeginning: true`, zero pages data, `not_found_in_window`.
 - No composite score/comparison fields; units const; API never called more than 10 times; release selection exact string matching (no prefix/substring); input order preserved; duplicate/3 releases rejected before fetch.
 
 ### `list_performance_groups`
@@ -89,8 +91,9 @@ For each of the six input schemas:
 
 ## 6. Tokenizer, budget, and truncation tests
 
-- Tokenizer reference vectors: pure ASCII strings (`""`, 1/4/5 chars), non-ASCII single/two/multi-byte scripts, mixed ASCII/CJK, JSON punctuation/escapes; assert `ceil(ascii/4) + nonAscii` exactly and independently of locale.
-- For every successful tool call in tests: recompute `Buffer.byteLength(compactJson, 'utf8')` and tokenizer count on the final serialized document (with final `budget` numbers) and assert equality with `usedBytes`/`usedTokens`; assert within 65,536/16,000 always.
+- Tokenizer `spectro-mcp-tokens/v2` reference vectors: empty string (0), 1-byte, 2-byte, 3-byte, 4-byte, UTF-8 multi-byte/CJK/emoji inputs; assert the explicit splitting rule (consecutive 2-byte tokens) and `usedTokens = ceil(usedBytes / 2)` exactly and independently of locale.
+- For every successful tool call in tests: recompute `Buffer.byteLength(compactJson, 'utf8')` and `ceil(bytes/2)` on the final serialized document (with final `budget` numbers) and assert equality with `usedBytes`/`usedTokens`; assert within 32,768 bytes / 16,000 tokens always.
+- MCP wrapper budget: measure the actual serialized stdout JSON-RPC line for `tools/call` success (including both `content[0].text` escaping and `structuredContent`); assert `<= 131,072` bytes and `<= 65,536` tokens; test synthetic worst-case outputs where `structuredContent` is dropped first and an un-wrappable output returns a small `output_budget_exceeded` `isError` result while remaining schema/serialization bounded.
 - Synthetic worst-case inputs at schema maxima for each tool:
   - Field caps produce valid schema outputs with explicit item `truncation.fields` and top-level reasons/omitted counts.
   - If document exceeds budget, fallback trimming follows section 4.4 order exactly, results validate against output schema, `truncated` true, `budget_limit` reason, omitted counts match, hint correct (`reduce_limit`/`narrow_window`), and cursor omitted wherever rows were removed (never a skipping cursor).
@@ -116,8 +119,8 @@ CLI:
 
 - All six subcommands and kebab flag mapping; repeated `--release` 1–2; `--format json|text`; default `serve`; unknown command/flag/absent value → exit 2 error JSON on stderr, empty stdout.
 - JSON default emits one compact line matching output schema; text mode deterministic fixture snapshots for all six tools including truncation/cursor/hint lines, safe quoting, and no ANSI.
-- Exit code matrix: success 0; validation/config 2; missing/invalid token/insecure source 3; forbidden 4; rate limited 5; upstream/timeout/redirect/invalid/oversize 6; internal/output budget 1.
-- Token never accepted via argv; help text contains no secret; TTY prompt path mocked.
+- Exit code matrix: success 0; validation/config 2; missing/invalid token 3; forbidden 4; rate limited 5; upstream/timeout/redirect/invalid/oversize 6; internal/output budget 1.
+- Token never accepted via argv; help text contains no secret; token is read only from `SPECTRO_API_TOKEN`.
 
 MCP stdio (spawned built server):
 
@@ -128,7 +131,7 @@ MCP stdio (spawned built server):
 
 ## 9. Console copy entry tests
 
-- API Guide renders "Copy MCP config" only when the release availability gate is enabled; content parses as JSON, `SPECTRO_API_ORIGIN` equals validated `window.location.origin`, token is only the documented placeholder, no real token/spk value inserted, project/environment are not injected as hidden defaults. Copy success feedback, denied-clipboard fallback/error, keyboard operation, and no storage writes tested. When gate disabled, ADR-058 behavior remains (implemented routes only; no speculative MCP copy).
+- API Guide always renders the locally usable "Copy MCP config" panel (no publication gate); content parses as JSON, uses `node` with the local `packages/mcp/dist/src/cli.js` path placeholder (no `npx`/registry package), states `@spectro/mcp` is private/unpublished and built locally, `SPECTRO_API_ORIGIN` equals validated `window.location.origin`, token is only the documented placeholder, no real token/spk value inserted, project/environment are not injected as hidden defaults. Copy success feedback, denied-clipboard fallback/error, keyboard operation, and no storage writes tested.
 - Issue detail renders "Copy Agent investigation prompt" only for live selected issue; prompt matches the contract template exactly with validated project/environment/fingerprint/window; contains no token/API origin/issue message/telemetry text; button absent/disabled for illustrative/none; copy success/denied feedback and keyboard focus tests.
 - Clipboard utility keeps existing fallback behavior; tests assert copied string is deterministic.
 
