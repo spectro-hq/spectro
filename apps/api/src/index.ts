@@ -1,4 +1,6 @@
 export * from './app.js';
+export * from './alerting.js';
+export * from './postgres-alerting.js';
 export * from './api-tokens.js';
 export * from './postgres-api-tokens.js';
 export * from './auth.js';

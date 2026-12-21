@@ -59,6 +59,7 @@ if (!existsSync(envFile)) {
       'SPECTRO_API_PORT=4488',
       'SPECTRO_POSTGRES_URL=postgres://spectro:spectro_local@127.0.0.1:5488/spectro_auth_local',
       `SPECTRO_AUTH_CSRF_SECRET=${randomBytes(32).toString('hex')}`,
+      `SPECTRO_ALERT_SECRET_KEY=${randomBytes(32).toString('base64')}`,
       `SPECTRO_OIDC_ISSUER=${issuer}`,
       `SPECTRO_OIDC_CLIENT_ID=${clientId}`,
       '# Paste the Auth0 application Client Secret below, in quotes.',

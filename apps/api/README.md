@@ -82,7 +82,7 @@ pnpm --filter @spectro/api migrate
 
 Migrations `003_auth_control_plane.sql` and `004_oidc_login_attempts.sql` add the hosted SaaS identity, organization, project, environment, Console session, and one-time OIDC login-transaction tables from ADR-050.
 
-Hosted mode requires `SPECTRO_AUTH_MODE=hosted`, `SPECTRO_POSTGRES_URL`, `SPECTRO_PUBLIC_ORIGIN` (an HTTPS origin shared by Console and API), `SPECTRO_AUTH_CSRF_SECRET` (at least 32 bytes), `SPECTRO_OIDC_ISSUER` (HTTPS), `SPECTRO_OIDC_CLIENT_ID`, and `SPECTRO_OIDC_CLIENT_SECRET`. Register `${SPECTRO_PUBLIC_ORIGIN}/v1/auth/callback` as the provider redirect URI. Production startup refuses local or missing authentication mode. The provider must support OIDC Authorization Code, PKCE S256, and an ID token with a stable subject.
+Hosted mode requires `SPECTRO_AUTH_MODE=hosted`, `SPECTRO_POSTGRES_URL`, `SPECTRO_PUBLIC_ORIGIN` (an HTTPS origin shared by Console and API), `SPECTRO_AUTH_CSRF_SECRET` (at least 32 bytes), `SPECTRO_ALERT_SECRET_KEY` (32-byte base64 or hexadecimal key for notification channels), `SPECTRO_OIDC_ISSUER` (HTTPS), `SPECTRO_OIDC_CLIENT_ID`, and `SPECTRO_OIDC_CLIENT_SECRET`. Register `${SPECTRO_PUBLIC_ORIGIN}/v1/auth/callback` as the provider redirect URI. Production startup refuses local or missing authentication mode. The provider must support OIDC Authorization Code, PKCE S256, and an ID token with a stable subject.
 
 `GET /v1/auth/login` starts login; `GET /v1/auth/callback` consumes its browser-bound, one-time state and creates a seven-day, revocable host-only session. `GET /v1/auth/session` returns the current Spectro user ID and session-bound CSRF token (never the session credential). `POST /v1/auth/logout` requires an exact same-origin `Origin` header and `X-CSRF-Token` and revokes the session. Issue PATCH uses the same CSRF check. All hosted project reads and writes verify the live session, organization membership, project, environment, and action. Never send OIDC provider tokens to the SPA.
 
@@ -135,11 +135,15 @@ or demoting the last active Owner is rejected transactionally. Invitations expir
 after seven days, are single-use, and are capped at 100 pending per organization.
 Lists accept `limit=1..100` and an ID cursor, returning an optional `nextCursor`.
 Member email is directory/profile data, not an account identifier for merging.
-No email delivery is implemented: creators copy and send links themselves.
+When SMTP is configured, the shared `EmailDeliveryPort` sends the one-time invitation link after creation. The response retains the manual link and reports `emailDelivery: sent | failed | not_configured`; failures never accept the invitation or mutate membership. Plaintext invitation tokens are not persisted or logged.
 
 Login accepts only `returnTo=/` or `/invite`; the path is bound to OIDC state.
 Optional `prompt=login` supports reauthentication without accepting arbitrary
 provider parameters. See [membership acceptance](../../docs/operations/organization-membership.md).
+
+## Proactive alerts
+
+Migration `011_proactive_alerting_and_notifications.sql` adds occurrence observations, resolution watermarks, encrypted notification channels, deterministic alert rules, delivery idempotency/retry state, and regression history. Owner/Admin Console users manage channels, rules, and recent delivery status under **Settings → Alerts** with same-origin CSRF and audit. See [alerting operations](../../docs/operations/alerting.md) for endpoint contracts, secret management, HMAC/SSRF policy, SMTP, backup/restore, and rollback.
 
 ## Scoped machine API tokens
 

@@ -28,6 +28,7 @@
     "@fastify/cookie": "11.1.2",
     "@fastify/cors": "catalog:",
     "@spectro/artifacts": "workspace:*",
+    "@spectro/pipeline": "workspace:*",
     "@spectro/protocol": "workspace:*",
     "fastify": "catalog:",
     "openid-client": "6.8.8",

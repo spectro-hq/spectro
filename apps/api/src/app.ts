@@ -1,4 +1,5 @@
 import type { ArtifactBlobStore, ArtifactLimits } from '@spectro/artifacts';
+import type { EmailDeliveryPort } from '@spectro/pipeline';
 import cors from '@fastify/cors';
 import {
   createMachineRateLimiter,
@@ -13,6 +14,7 @@ import {
   registerOrganizationMemberRoutes,
   type OrganizationMemberStore,
 } from './organization-members.js';
+import { registerAlertingRoutes, type AlertingStore } from './alerting.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
 
@@ -111,6 +113,8 @@ export interface ApiAppOptions {
   readonly hostedAuth?: HostedAuthOptions;
   readonly workspaceStore?: WorkspaceStore;
   readonly organizationMemberStore?: OrganizationMemberStore;
+  readonly alertingStore?: AlertingStore;
+  readonly emailDelivery?: EmailDeliveryPort;
   readonly projectWriteKeyStore?: ProjectWriteKeyStore;
   readonly apiTokenStore?: ApiTokenStore;
   readonly machineTokenAuthorizer?: MachineTokenAuthorizer;
@@ -320,6 +324,9 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
   if (options.organizationMemberStore !== undefined && options.hostedAuth === undefined) {
     throw new Error('Membership management requires hosted authentication');
   }
+  if (options.alertingStore !== undefined && options.hostedAuth === undefined) {
+    throw new Error('Alert management requires hosted authentication');
+  }
   if (options.workspaceStore !== undefined && options.hostedAuth === undefined) {
     throw new Error('Workspace management requires hosted authentication');
   }
@@ -379,7 +386,13 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
   void app.register(cors, { origin: false });
   if (options.hostedAuth !== undefined) {
     registerHostedAuth(app, options.hostedAuth);
-    registerOrganizationMemberRoutes(app, options.hostedAuth, options.organizationMemberStore);
+    registerOrganizationMemberRoutes(
+      app,
+      options.hostedAuth,
+      options.organizationMemberStore,
+      options.emailDelivery === undefined ? {} : { emailDelivery: options.emailDelivery },
+    );
+    registerAlertingRoutes(app, options.hostedAuth, options.alertingStore);
     registerWorkspaceRoutes(app, options.hostedAuth, options.workspaceStore);
     registerApiTokenRoutes(app, options.hostedAuth, options.apiTokenStore);
     registerProjectWriteKeyRoutes(
@@ -786,6 +799,9 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
         fingerprint: path.data.fingerprint,
         environment: body.data.environment,
         status: body.data.status,
+        ...(body.data.resolvedReleaseVersion === undefined
+          ? {}
+          : { resolvedReleaseVersion: body.data.resolvedReleaseVersion }),
         ...(principal.userId === undefined ? {} : { actorId: principal.userId }),
       });
     } catch {

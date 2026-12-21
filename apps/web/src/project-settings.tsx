@@ -4,6 +4,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 
 import { hostedConsole } from './auth-client.js';
 import { ApiTokensSettings } from './api-tokens-settings.js';
+import { AlertSettings } from './alert-settings.js';
 import { ConsoleShell } from './console-shell.js';
 import type { ExplorerSearch } from './event-query.js';
 import { WorkspaceMembers } from './workspace-members.js';
@@ -33,6 +34,13 @@ export function ProjectSettings(): ReactNode {
           </Link>
           <Link
             to="/settings"
+            search={{ ...scopeSearch, section: 'alerts' }}
+            aria-current={search.section === 'alerts' ? 'page' : undefined}
+          >
+            Alerts
+          </Link>
+          <Link
+            to="/settings"
             search={{ ...scopeSearch, section: 'members' }}
             aria-current={search.section === 'members' ? 'page' : undefined}
           >
@@ -46,7 +54,9 @@ export function ProjectSettings(): ReactNode {
             API tokens
           </Link>
         </nav>
-        {search.section === 'members' ? (
+        {search.section === 'alerts' ? (
+          <AlertSettings search={search} />
+        ) : search.section === 'members' ? (
           <WorkspaceMembers search={search} />
         ) : search.section === 'tokens' ? (
           <ApiTokensSettings search={search} />

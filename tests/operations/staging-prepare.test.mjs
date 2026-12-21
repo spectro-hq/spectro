@@ -18,6 +18,10 @@ test('staging preparation protects credentials and refuses accidental rotation',
   assert.equal(new Set(credentials.map((match) => match[1])).size, 9);
   for (const match of credentials) assert.ok(!output.includes(match[1]));
   assert.match(before, /SPECTRO_OIDC_CLIENT_SECRET=\n/);
+  assert.match(before, /SPECTRO_ALERT_SECRET_KEY=[A-Za-z0-9+/=]{44}\n/);
+  const alertKey = before.match(/SPECTRO_ALERT_SECRET_KEY=([A-Za-z0-9+/=]{44})/)?.[1];
+  assert.equal(Buffer.from(alertKey ?? '', 'base64').byteLength, 32);
+  assert.ok(alertKey && !output.includes(alertKey));
   assert.throws(() => execFileSync(process.execPath, [script], { stdio: 'pipe' }));
   assert.equal(readFileSync(path, 'utf8'), before);
 });

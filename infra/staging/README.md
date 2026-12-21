@@ -10,7 +10,7 @@ From the repository root, generate credentials on the server:
 docker run --rm -v "$PWD/infra/staging:/setup" node:22-bookworm-slim node /setup/prepare.mjs
 ```
 
-Edit `infra/staging/.env` locally on that server. Confirm `SPECTRO_OIDC_CLIENT_ID` matches the Auth0 application, and fill `SPECTRO_OIDC_CLIENT_SECRET`. Quote values containing `$` or `#` using single quotes. Keep mode 0600. Never paste the file into a chat, commit it, or run `docker compose config` without `--quiet`, since expanded configuration contains credentials. Preparation refuses to overwrite an existing file. Generated credentials are safe for connection URLs and initialization SQL.
+Edit `infra/staging/.env` locally on that server. Confirm `SPECTRO_OIDC_CLIENT_ID` matches the Auth0 application, and fill `SPECTRO_OIDC_CLIENT_SECRET`. Quote values containing `$` or `#` using single quotes. Keep mode 0600. Never paste the file into a chat, commit it, or run `docker compose config` without `--quiet`, since expanded configuration contains credentials. Preparation refuses to overwrite an existing file. Generated credentials are safe for connection URLs and initialization SQL. When upgrading an environment created before ADR-062, generate and add a new independent 32-byte `SPECTRO_ALERT_SECRET_KEY` before starting the API or processor; do not rotate existing database or OIDC credentials. SMTP settings are optional, but production SMTP requires TLS.
 
 ## Build and start
 

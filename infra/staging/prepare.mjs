@@ -23,6 +23,7 @@ writeFileSync(
     `NATS_INGEST_PASSWORD=${secret()}`,
     `NATS_PROCESSOR_PASSWORD=${secret()}`,
     `SPECTRO_AUTH_CSRF_SECRET=${secret()}`,
+    `SPECTRO_ALERT_SECRET_KEY=${randomBytes(32).toString('base64')}`,
     'SPECTRO_OIDC_ISSUER=https://dev-d0d6unpx3uzthqly.us.auth0.com/',
     'SPECTRO_OIDC_CLIENT_ID=95I4nEuHy0XJ464GepfQxZmxiBeTHpqa',
     'SPECTRO_OIDC_CLIENT_SECRET=',
