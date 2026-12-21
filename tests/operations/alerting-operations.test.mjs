@@ -91,6 +91,7 @@ test('minimal Compose SMTP environment starts with blank optional port and crede
   assert.equal(processorEnvironment.SPECTRO_SMTP_PORT, '');
   assert.equal(processorEnvironment.SPECTRO_SMTP_USERNAME, '');
   assert.equal(processorEnvironment.SPECTRO_SMTP_PASSWORD, '');
+  assert.equal(processorEnvironment.SPECTRO_SMTP_TOTAL_TIMEOUT_MS, '');
   const startup = spawnSync(
     'pnpm',
     [

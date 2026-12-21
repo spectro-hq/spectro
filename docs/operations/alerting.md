@@ -63,9 +63,10 @@ Alerts and ADR-053 invitations share `EmailDeliveryPort`. Configure SMTP with:
 - `SPECTRO_SMTP_HOST`, optional `SPECTRO_SMTP_PORT` (465 for secure mode, otherwise 587);
 - `SPECTRO_SMTP_SECURE=true` for implicit TLS, or `SPECTRO_SMTP_REQUIRE_TLS=true` (the default) for STARTTLS;
 - optional paired `SPECTRO_SMTP_USERNAME` / `SPECTRO_SMTP_PASSWORD`;
+- optional `SPECTRO_SMTP_TOTAL_TIMEOUT_MS` (100–30000, default 20000), the single deadline for one SMTP transaction;
 - `SPECTRO_EMAIL_FROM` as a single address.
 
-Production refuses SMTP without TLS. With no SMTP settings, email alerts remain retrying as `provider_unavailable`; configure the provider before enabling email channels. Invitation creation still returns its manual fragment link and reports `emailDelivery` as `sent`, `failed`, or `not_configured`. Email failure does not accept an invitation or change membership, and manual copying remains available. Plaintext invitation secrets exist only in the established creation/delivery flow and are never persisted or logged.
+One total deadline covers queueing, DNS, connection, implicit TLS/STARTTLS, greeting, AUTH, MAIL/RCPT/DATA, and the final response; expiry actively destroys the underlying socket so no late DATA is sent. The default and maximum both stay below the default 60-second delivery lease, while connection, greeting, DNS, and inactivity timeouts remain stage bounds. Production refuses SMTP without TLS. With no SMTP settings, email alerts remain retrying as `provider_unavailable`; configure the provider before enabling email channels. Invitation creation still returns its manual fragment link and reports `emailDelivery` as `sent`, `failed`, or `not_configured`. Email failure does not accept an invitation or change membership, and manual copying remains available. Plaintext invitation secrets exist only in the established creation/delivery flow and are never persisted or logged.
 
 ## Delivery states and operations
 

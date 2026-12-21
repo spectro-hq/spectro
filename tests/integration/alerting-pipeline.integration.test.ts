@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer, type Socket } from 'node:net';
 
 import { createClient } from '@clickhouse/client';
 import { connect, type NatsConnection } from '@nats-io/transport-node';
@@ -8,6 +10,7 @@ import {
   JetStreamAdmissionSource,
   NotificationDeliveryGateway,
   NotificationSecretBox,
+  SmtpEmailDeliveryPort,
   alertNotificationSchema,
   ensureJetStreamPipeline,
   type EmailDeliveryPort,
@@ -73,6 +76,117 @@ function deliveryIdFromText(text: string): string {
   const id = /Delivery: (dlv_[A-Za-z0-9_-]+)/.exec(text)?.[1];
   if (id === undefined) throw new Error('Missing delivery ID in test message');
   return id;
+}
+
+interface LocalSmtpTrickleServer {
+  readonly port: number;
+  readonly commands: string[];
+  readonly messages: string[];
+  readonly connections: () => number;
+  readonly closedConnections: () => number;
+  setMode(mode: 'trickle' | 'normal'): void;
+  close: () => Promise<void>;
+}
+
+async function startLocalTrickleSmtpServer(): Promise<LocalSmtpTrickleServer> {
+  const commands: string[] = [];
+  const messages: string[] = [];
+  const sockets = new Set<Socket>();
+  const intervals = new Set<NodeJS.Timeout>();
+  let mode: 'trickle' | 'normal' = 'trickle';
+  let connectionCount = 0;
+  let closedCount = 0;
+  const server = createServer((socket: Socket) => {
+    sockets.add(socket);
+    connectionCount += 1;
+    socket.on('error', () => undefined);
+    socket.once('close', () => {
+      closedCount += 1;
+      sockets.delete(socket);
+    });
+    socket.write('220 localhost ESMTP test\r\n');
+    let buffer = '';
+    let receivingData = false;
+    let data = '';
+    socket.on('data', (chunk: Buffer) => {
+      buffer += chunk.toString('utf8');
+      if (receivingData) {
+        data += chunk.toString('utf8');
+        if (data.includes('\r\n.\r\n')) {
+          messages.push(data.replace(/\r\n\.\r\n$/, ''));
+          data = '';
+          receivingData = false;
+          buffer = '';
+          socket.write('250 2.0.0 queued\r\n');
+        }
+        return;
+      }
+      let newline = buffer.indexOf('\r\n');
+      while (newline >= 0) {
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 2);
+        commands.push(line);
+        if (/^(EHLO|HELO)/i.test(line)) {
+          if (mode === 'trickle') {
+            socket.write('250-localhost\r\n');
+            const interval = setInterval(() => {
+              if (!socket.destroyed) socket.write('250-trickle\r\n');
+            }, 10);
+            intervals.add(interval);
+            interval.unref();
+            socket.once('close', () => {
+              clearInterval(interval);
+              intervals.delete(interval);
+            });
+          } else {
+            socket.write('250-localhost\r\n250 PIPELINING\r\n');
+          }
+        } else if (/^(MAIL FROM|RCPT TO)/i.test(line)) {
+          socket.write('250 2.1.0 ok\r\n');
+        } else if (/^DATA/i.test(line)) {
+          receivingData = true;
+          data = '';
+          socket.write('354 End data with <CR><LF>.<CR><LF>\r\n');
+        } else if (/^QUIT/i.test(line)) {
+          socket.end('221 2.0.0 bye\r\n');
+        } else {
+          socket.write('250 ok\r\n');
+        }
+        newline = buffer.indexOf('\r\n');
+      }
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('Missing SMTP test port');
+  return {
+    port: address.port,
+    commands,
+    messages,
+    connections: () => connectionCount,
+    closedConnections: () => closedCount,
+    setMode: (next) => {
+      mode = next;
+    },
+    close: async () => {
+      for (const interval of intervals) clearInterval(interval);
+      intervals.clear();
+      for (const socket of sockets) socket.destroy();
+      sockets.clear();
+      server.close();
+      await once(server, 'close').catch(() => undefined);
+    },
+  };
+}
+
+async function waitForCondition(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for integration condition.');
+    // oxlint-disable-next-line no-await-in-loop -- short deterministic poll for local test state.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
 }
 
 function errorEvent(input: {
@@ -1049,5 +1163,161 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
       { id: ids[0], state: 'suppressed' },
       { id: ids[1], state: 'suppressed' },
     ]);
+  });
+
+  it('bounds a trickling SMTP send below the delivery lease and retries the same delivery once', async () => {
+    const scope = { userId: ownerId, projectId, environment: thresholdEnvironment };
+    const smtpChannel = await alerting.createChannel({
+      ...scope,
+      type: 'email',
+      label: 'SMTP deadline lease',
+      secret: { type: 'email', to: 'alerts@example.test' },
+    });
+    const [rule] = await sql<{ readonly id: string }[]>`
+      SELECT id FROM alert_rules
+      WHERE project_id = ${projectId} AND environment = ${thresholdEnvironment}
+      ORDER BY id LIMIT 1
+    `;
+    if (rule === undefined) throw new Error('Missing SMTP deadline rule fixture');
+    await sql`
+      INSERT INTO alert_rule_channels (rule_id, channel_id, project_id, environment)
+      VALUES (${rule.id}, ${smtpChannel.id}, ${projectId}, ${thresholdEnvironment})
+    `;
+    const deliveryId = `dlv_smtp_${suffix}`;
+    const [created] = await sql<{ readonly id: string }[]>`
+      INSERT INTO alert_deliveries (
+        id, organization_id, project_id, environment, rule_id, rule_revision, channel_id,
+        idempotency_key, rule_type, source_event_id, fingerprint, window_start, window_end,
+        payload_json, state, attempt_count, next_attempt_at
+      )
+      SELECT
+        ${deliveryId}, organization_id, project_id, environment, rule_id, rule_revision,
+        ${smtpChannel.id}, ${deliveryId}, rule_type, source_event_id, fingerprint, window_start,
+        window_end, jsonb_set(payload_json, '{deliveryId}', to_jsonb(${deliveryId}::text)),
+        'queued', 0, now() - interval '1 second'
+      FROM alert_deliveries
+      WHERE rule_id = ${rule.id}
+      ORDER BY delivery_sequence ASC
+      LIMIT 1
+      RETURNING id
+    `;
+    expect(created?.id).toBe(deliveryId);
+    await sql`
+      UPDATE alert_deliveries SET state = 'suppressed', lease_owner = NULL, lease_expires_at = NULL
+      WHERE id <> ${deliveryId} AND state IN ('queued', 'retrying')
+    `;
+
+    const smtp = await startLocalTrickleSmtpServer();
+    const emailPort = new SmtpEmailDeliveryPort({
+      host: '127.0.0.1',
+      port: smtp.port,
+      secure: false,
+      requireTls: false,
+      from: 'alerts@spectro.test',
+      totalTimeoutMs: 300,
+    });
+    try {
+      const leaseMs = 5_000;
+      const worker = new AlertDeliveryWorker({
+        sql,
+        clickhouse,
+        gateway: new NotificationDeliveryGateway({
+          publicOrigin: 'https://console.example',
+          email: emailPort,
+        }),
+        secrets: secretBox,
+        leaseMs,
+      });
+      const startedAt = Date.now();
+      const pending = worker.deliverPending();
+      await waitForCondition(() => smtp.commands.some((line) => /^EHLO /i.test(line)));
+      const [inFlight] = await sql<
+        { state: string; attempt_count: number; lease_active: boolean }[]
+      >`
+        SELECT state, attempt_count, (lease_expires_at > now()) AS lease_active
+        FROM alert_deliveries WHERE id = ${deliveryId}
+      `;
+      expect(inFlight).toEqual({ state: 'sending', attempt_count: 1, lease_active: true });
+      const rival = new AlertDeliveryWorker({
+        sql,
+        clickhouse,
+        gateway: new NotificationDeliveryGateway({
+          publicOrigin: 'https://console.example',
+          email: emailPort,
+        }),
+        secrets: secretBox,
+        leaseMs,
+      });
+      expect(await rival.deliverPending()).toMatchObject({ claimed: 0, delivered: 0 });
+      expect(await pending).toMatchObject({ claimed: 1, delivered: 0, retrying: 1, failed: 0 });
+      const elapsed = Date.now() - startedAt;
+      expect(elapsed).toBeGreaterThanOrEqual(250);
+      expect(elapsed).toBeLessThan(leaseMs);
+      const [retrying] = await sql<
+        {
+          state: string;
+          attempt_count: number;
+          last_error_code: string | null;
+          lease_owner: string | null;
+          lease_expires_at: Date | null;
+        }[]
+      >`
+        SELECT state, attempt_count, last_error_code, lease_owner, lease_expires_at
+        FROM alert_deliveries WHERE id = ${deliveryId}
+      `;
+      expect(retrying).toEqual({
+        state: 'retrying',
+        attempt_count: 1,
+        last_error_code: 'provider_unavailable',
+        lease_owner: null,
+        lease_expires_at: null,
+      });
+      await waitForCondition(() => smtp.closedConnections() >= 1);
+      expect(smtp.connections()).toBe(1);
+      expect(smtp.commands.some((line) => /^DATA\b/i.test(line))).toBe(false);
+      expect(smtp.messages).toHaveLength(0);
+      const commandsAfterTimeout = [...smtp.commands];
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(smtp.commands).toEqual(commandsAfterTimeout);
+      expect(smtp.messages).toHaveLength(0);
+
+      smtp.setMode('normal');
+      await sql`
+        UPDATE alert_deliveries SET next_attempt_at = now() - interval '1 second'
+        WHERE id = ${deliveryId}
+      `;
+      const retryWorker = new AlertDeliveryWorker({
+        sql,
+        clickhouse,
+        gateway: new NotificationDeliveryGateway({
+          publicOrigin: 'https://console.example',
+          email: emailPort,
+        }),
+        secrets: secretBox,
+        leaseMs,
+      });
+      expect(await retryWorker.deliverPending()).toMatchObject({
+        claimed: 1,
+        delivered: 1,
+        retrying: 0,
+        failed: 0,
+      });
+      const [delivered] = await sql<
+        { state: string; attempt_count: number; last_error_code: string | null }[]
+      >`
+        SELECT state, attempt_count, last_error_code
+        FROM alert_deliveries WHERE id = ${deliveryId}
+      `;
+      expect(delivered).toEqual({ state: 'delivered', attempt_count: 2, last_error_code: null });
+      expect(smtp.messages).toHaveLength(1);
+      expect(smtp.messages[0]?.replace(/=\r\n/g, '')).toContain(`Delivery: ${deliveryId}`);
+      const [logical] = await sql<{ count: number }[]>`
+        SELECT count(*)::int AS count FROM alert_deliveries WHERE id = ${deliveryId}
+      `;
+      expect(logical?.count).toBe(1);
+    } finally {
+      await emailPort.close();
+      await smtp.close();
+    }
   });
 });
