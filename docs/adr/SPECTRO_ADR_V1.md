@@ -1,6 +1,6 @@
 # Spectro Architecture Decision Records V1
 
-Status: accepted unless marked open.
+Status: accepted unless marked proposed or open.
 
 | ID      | Decision                                                                                                                                               |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -67,6 +67,7 @@ Status: accepted unless marked open.
 | ADR-061 | Add bounded time-series queries, enriched event filters, and modular Console ECharts trends.                                                           |
 | ADR-062 | Add issue regressions, deterministic alert rules, and secure outbound notifications.                                                                   |
 | ADR-063 | Add an official deterministic, read-only MCP server and CLI over the public Product API.                                                               |
+| ADR-064 | Proposed, not accepted: ESM-only React adapter with explicit browser-owned lifecycle, error, and interaction boundaries.                               |
 
 Detailed records:
 
@@ -100,6 +101,7 @@ Detailed records:
 - [ADR-061: Time-series queries, enriched search dimensions, and Console ECharts integration](./ADR-061_TIME_SERIES_QUERIES_SEARCH_AND_ECHARTS.md)
 - [ADR-062: Proactive alerting, issue regressions, and outbound notifications](./ADR-062_PROACTIVE_ALERTING_AND_NOTIFICATIONS.md)
 - [ADR-063: Official read-only MCP server and CLI observability bridge](./ADR-063_READ_ONLY_MCP_AND_CLI_BRIDGE.md)
+- [ADR-064 (proposed): React adapter package, lifecycle helpers, and explicit interaction ergonomics](./ADR-064_REACT_ADAPTER.md)
 
 ## Change rule
 
