@@ -622,6 +622,39 @@ describe('SMTP EmailDeliveryPort', () => {
     await expect(port.close()).resolves.toBeUndefined();
   });
 
+  it('rejects a send racing close synchronously before any connection or late delivery', async () => {
+    const smtp = await startSmtpTestServer({ mode: 'delayed', finalDelayMs: 2_000 });
+    const port = trackPort(
+      new SmtpEmailDeliveryPort({
+        ...endpoint(smtp.port),
+        totalTimeoutMs: 5_000,
+      }),
+    );
+    const startedAt = Date.now();
+    const pending = port.send({
+      to: 'race@example.test',
+      subject: 'Synchronous close race',
+      text: 'must not be delivered',
+    });
+    const closing = port.close();
+    const failure = await pending.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await closing;
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(failure).toBeInstanceOf(Error);
+    if (!(failure instanceof Error)) throw new Error('Expected closed delivery error');
+    expect(failure.message).toBe('SMTP delivery port is closed.');
+    expect(smtp.connections).toBe(0);
+    expect(smtp.commands).toHaveLength(0);
+    expect(smtp.messages).toHaveLength(0);
+    await delay(120);
+    expect(smtp.connections).toBe(0);
+    expect(smtp.commands).toHaveLength(0);
+    expect(smtp.messages).toHaveLength(0);
+  });
+
   it('enforces the total deadline while the server withholds its greeting', async () => {
     const silent = await startSilentTcpServer();
     const port = trackPort(

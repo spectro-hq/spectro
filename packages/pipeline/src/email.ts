@@ -134,6 +134,10 @@ export class SmtpEmailDeliveryPort implements EmailDeliveryPort {
   async #send(message: EmailMessage, deadline: number): Promise<void> {
     await this.#acquire(deadline);
     try {
+      // close() may run synchronously after send() while await #acquire() is
+      // yielding even though the slot is already granted. Re-check before any
+      // connection is opened, and keep the slot release in this finally path.
+      if (this.#closed) throw new Error('SMTP delivery port is closed.');
       await this.#sendWithConnection(message, deadline);
     } finally {
       this.#release();
