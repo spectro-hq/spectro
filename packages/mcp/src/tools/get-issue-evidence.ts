@@ -13,6 +13,7 @@ import {
   consoleIssuesLink,
   consoleSessionLink,
 } from '../deep-links.js';
+import { assertSafeIdentity, guardOpaqueCursor } from '../credentials.js';
 import { ToolError } from '../errors.js';
 import type { GetIssueEvidenceInput } from '../input.js';
 import { baseDocument, finalizeToolOutput } from '../output.js';
@@ -37,6 +38,7 @@ export async function executeGetIssueEvidence(
     },
     execution.deadlineAt,
   );
+  const nextOccurrenceCursor = guardOpaqueCursor(eventsPage.nextCursor, execution.token);
   const history = await execution.api.listIssueHistory(
     {
       projectId: input.projectId,
@@ -64,6 +66,8 @@ export async function executeGetIssueEvidence(
     if (event.type !== 'error') {
       throw new ToolError('api_response_invalid', 'The Product API returned an invalid response.');
     }
+    assertSafeIdentity(event.id, execution.token);
+    assertSafeIdentity(event.name, execution.token);
     const item = new ItemTruncation(truncation);
     const payload = event.payload;
     const occurrence: Record<string, unknown> = {
@@ -132,6 +136,10 @@ export async function executeGetIssueEvidence(
   }
 
   const lifecycleHistory: Record<string, unknown>[] = history.data.map((record) => {
+    assertSafeIdentity(record.id, execution.token);
+    assertSafeIdentity(record.fingerprint, execution.token);
+    assertSafeIdentity(record.actorId, execution.token);
+    assertSafeIdentity(record.sourceEventId, execution.token);
     const item = new ItemTruncation(truncation);
     const output: Record<string, unknown> = {
       id: boundText(record.id, 64, projection, item, '/id'),
@@ -210,9 +218,9 @@ export async function executeGetIssueEvidence(
   doc.lifecycleHistory = lifecycleHistory;
   doc.observedReleases = collectReleases();
   doc.occurrences = occurrences;
-  if (eventsPage.nextCursor !== undefined) doc.nextOccurrenceCursor = eventsPage.nextCursor;
+  if (nextOccurrenceCursor !== undefined) doc.nextOccurrenceCursor = nextOccurrenceCursor;
 
-  return finalizeToolOutput('get_issue_evidence', doc, truncation, () => {
+  return finalizeToolOutput('get_issue_evidence', doc, truncation, execution.token, () => {
     if (lifecycleHistory.length > 0) {
       lifecycleHistory.pop();
       truncation.addOmitted('historyRecords', 1);

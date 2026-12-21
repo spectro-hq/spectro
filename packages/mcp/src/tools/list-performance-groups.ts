@@ -6,6 +6,7 @@ import {
   type QueryValue,
 } from '../deep-links.js';
 import { toPerformanceQueryParams, type ListPerformanceGroupsInput } from '../input.js';
+import { assertSafeIdentity, guardOpaqueCursor } from '../credentials.js';
 import { baseDocument, finalizeToolOutput } from '../output.js';
 import type { ToolExecutionContext } from './list-issues.js';
 
@@ -46,13 +47,16 @@ export async function executeListPerformanceGroups(
     ...dimensionEntries(input),
   ]);
   const groups: Record<string, unknown>[] = page.data.map((group) => {
+    assertSafeIdentity(group.latestEventId, execution.token);
     const item = new ItemTruncation(truncation);
     const output: Record<string, unknown> = {
       metric: group.metric,
       unit: group.unit,
     };
+    let pagePathText: string | undefined;
     if (group.pagePath !== undefined && group.pagePath.length > 0) {
-      output.pagePath = boundText(group.pagePath, 512, projection, item, '/pagePath');
+      pagePathText = boundText(group.pagePath, 512, projection, item, '/pagePath');
+      output.pagePath = pagePathText;
     }
     output.sampleCount = group.sampleCount;
     output.affectedSessionCount = group.affectedSessionCount;
@@ -65,18 +69,13 @@ export async function executeListPerformanceGroups(
     output.firstSeen = group.firstSeen;
     output.lastSeen = group.lastSeen;
     output.latestEventId = group.latestEventId;
+    let releaseText: string | undefined;
     if (group.latestRelease !== undefined && group.latestRelease.length > 0) {
-      output.latestRelease = boundText(
-        group.latestRelease,
-        128,
-        projection,
-        item,
-        '/latestRelease',
-      );
+      releaseText = boundText(group.latestRelease, 128, projection, item, '/latestRelease');
+      output.latestRelease = releaseText;
     }
-    const groupPagePath =
-      group.pagePath !== undefined && group.pagePath.length > 0 ? group.pagePath : input.pagePath;
-    const groupRelease = input.release ?? group.latestRelease;
+    const groupPagePath = pagePathText ?? input.pagePath;
+    const groupRelease = input.release ?? releaseText;
     output.links = [
       consolePerformanceLink(base, [
         ['metric', group.metric],
@@ -103,9 +102,10 @@ export async function executeListPerformanceGroups(
 
   const doc = baseDocument('list_performance_groups', input, [topLink]);
   doc.groups = groups;
-  if (page.nextCursor !== undefined) doc.nextCursor = page.nextCursor;
+  const nextCursor = guardOpaqueCursor(page.nextCursor, execution.token);
+  if (nextCursor !== undefined) doc.nextCursor = nextCursor;
 
-  return finalizeToolOutput('list_performance_groups', doc, truncation, () => {
+  return finalizeToolOutput('list_performance_groups', doc, truncation, execution.token, () => {
     if (groups.length === 0) return false;
     groups.pop();
     delete doc.nextCursor;

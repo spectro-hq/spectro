@@ -7,6 +7,7 @@ import {
   type ItemTruncation,
   type ProjectionContext,
 } from './bounds.js';
+import { assertSafeIdentity } from './credentials.js';
 
 const TAG_KEY_OUTPUT_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,47}$/;
 
@@ -23,6 +24,7 @@ export function projectProcessingSummary(
   if (processing.admittedAt !== undefined) output.admittedAt = processing.admittedAt;
   output.processedAt = processing.processedAt;
   if (processing.errorFingerprint !== undefined) {
+    assertSafeIdentity(processing.errorFingerprint, ctx.token);
     output.errorFingerprint = boundText(
       processing.errorFingerprint,
       256,
@@ -39,6 +41,7 @@ export function projectProcessingSummary(
       status: processing.symbolication.status,
     };
     if (processing.symbolication.artifactId !== undefined) {
+      assertSafeIdentity(processing.symbolication.artifactId, ctx.token);
       symbolication.artifactId = boundText(
         processing.symbolication.artifactId,
         128,
@@ -65,6 +68,7 @@ export function projectContext(
   };
   const session: Record<string, unknown> = {};
   if (context.session !== undefined) {
+    assertSafeIdentity(context.session.id, ctx.token);
     session.id = boundText(context.session.id, 128, ctx, item, '/context/session/id');
     if (context.session.startedAt !== undefined) session.startedAt = context.session.startedAt;
     if (Object.keys(session).length > 0) output.session = session;
@@ -72,8 +76,10 @@ export function projectContext(
   const user: Record<string, unknown> = {};
   if (context.user !== undefined) {
     if (context.user.id !== undefined) {
+      assertSafeIdentity(context.user.id, ctx.token);
       user.id = boundText(context.user.id, 256, ctx, item, '/context/user/id');
     }
+    assertSafeIdentity(context.user.anonymousId, ctx.token);
     user.anonymousId = boundText(
       context.user.anonymousId,
       256,
@@ -85,6 +91,7 @@ export function projectContext(
   }
   const page: Record<string, unknown> = {};
   if (context.page !== undefined) {
+    assertSafeIdentity(context.page.id, ctx.token);
     page.id = boundText(context.page.id, 128, ctx, item, '/context/page/id');
     page.path = boundText(context.page.path, 512, ctx, item, '/context/page/path');
     if (Object.keys(page).length > 0) output.page = page;
@@ -95,12 +102,15 @@ export function projectContext(
   const trace: Record<string, unknown> = {};
   if (context.trace !== undefined) {
     if (context.trace.traceId !== undefined) {
+      assertSafeIdentity(context.trace.traceId, ctx.token);
       trace.traceId = boundText(context.trace.traceId, 64, ctx, item, '/context/trace');
     }
     if (context.trace.spanId !== undefined) {
+      assertSafeIdentity(context.trace.spanId, ctx.token);
       trace.spanId = boundText(context.trace.spanId, 32, ctx, item, '/context/trace');
     }
     if (context.trace.parentSpanId !== undefined) {
+      assertSafeIdentity(context.trace.parentSpanId, ctx.token);
       trace.parentSpanId = boundText(context.trace.parentSpanId, 32, ctx, item, '/context/trace');
     }
     if (Object.keys(trace).length > 0) output.trace = trace;
@@ -139,6 +149,7 @@ export function projectContext(
     const keys = Object.keys(context.tags).sort(codePointCompare);
     let changed = false;
     for (const key of keys) {
+      assertSafeIdentity(key, ctx.token);
       if (Object.keys(tags).length >= 4) {
         changed = true;
         continue;

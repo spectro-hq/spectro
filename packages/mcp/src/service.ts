@@ -1,4 +1,5 @@
 import { ProductApiClient, resolveRuntimeConfig } from './client.js';
+import { assertArgumentsContainNoCredentials } from './credentials.js';
 import { parseToolInput, type ParsedToolInput } from './input.js';
 import { isToolName, type ToolName } from './schemas.js';
 import { executeGetIssueEvidence } from './tools/get-issue-evidence.js';
@@ -49,6 +50,7 @@ export async function executeTool(
   }
   const parsed = parseToolInput(name, rawArguments);
   const env = options.env ?? process.env;
+  assertArgumentsContainNoCredentials(rawArguments, env.SPECTRO_API_TOKEN ?? '');
   const config = resolveRuntimeConfig(env, options.apiOriginFlag);
   const now = options.now ?? Date.now;
   const api = new ProductApiClient({

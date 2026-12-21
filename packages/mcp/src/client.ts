@@ -271,6 +271,39 @@ function parseRetryAfter(header: string | null): number | undefined {
   return Math.min(3600, Math.max(1, parsed));
 }
 
+function apiTimeoutError(): ToolError {
+  return new ToolError('api_timeout', 'The Product API request timed out.', { retryable: true });
+}
+
+const ABORTED = Symbol('aborted');
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+}
+
+async function awaitWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T | typeof ABORTED> {
+  if (signal.aborted) return ABORTED;
+  return await new Promise<T | typeof ABORTED>((resolve, reject) => {
+    const onAbort = (): void => {
+      resolve(ABORTED);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export interface ProductApiClientOptions {
   readonly config: McpRuntimeConfig;
   readonly fetchImpl?: typeof fetch;
@@ -298,37 +331,55 @@ export class ProductApiClient {
   async #readBounded(
     response: Response,
     limit: number,
+    signal: AbortSignal,
   ): Promise<
     | { readonly kind: 'ok'; readonly bytes: Uint8Array }
     | { readonly kind: 'too_large' }
     | { readonly kind: 'invalid' }
+    | { readonly kind: 'timeout' }
   > {
+    if (signal.aborted) return { kind: 'timeout' };
     const declared = response.headers.get('content-length');
     if (declared !== null && /^\d+$/.test(declared) && Number(declared) > limit) {
       void response.body?.cancel().catch(() => undefined);
       return { kind: 'too_large' };
     }
     if (response.body === null) {
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.byteLength > limit) return { kind: 'too_large' };
-      return { kind: 'ok', bytes };
+      try {
+        const buffered = await awaitWithAbort(response.arrayBuffer(), signal);
+        if (buffered === ABORTED || signal.aborted) return { kind: 'timeout' };
+        const bytes = new Uint8Array(buffered);
+        if (bytes.byteLength > limit) return { kind: 'too_large' };
+        return { kind: 'ok', bytes };
+      } catch (error) {
+        if (signal.aborted || isAbortError(error)) return { kind: 'timeout' };
+        return { kind: 'invalid' };
+      }
     }
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let total = 0;
     try {
       while (true) {
-        // oxlint-disable-next-line no-await-in-loop -- stream chunks must be read sequentially under the byte ceiling.
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
+        // oxlint-disable-next-line no-await-in-loop -- stream chunks must be read sequentially under the byte ceiling and deadline.
+        const read = await awaitWithAbort(reader.read(), signal);
+        if (read === ABORTED || signal.aborted) {
+          void reader.cancel().catch(() => undefined);
+          return { kind: 'timeout' };
+        }
+        if (read.done) break;
+        total += read.value.byteLength;
         if (total > limit) {
           void reader.cancel().catch(() => undefined);
           return { kind: 'too_large' };
         }
-        chunks.push(value);
+        chunks.push(read.value);
       }
-    } catch {
+    } catch (error) {
+      if (signal.aborted || isAbortError(error)) {
+        void reader.cancel().catch(() => undefined);
+        return { kind: 'timeout' };
+      }
       return { kind: 'invalid' };
     }
     const bytes = new Uint8Array(total);
@@ -349,113 +400,125 @@ export class ProductApiClient {
       deadlineAt === undefined
         ? this.#requestTimeoutMs
         : Math.min(this.#requestTimeoutMs, deadlineAt - this.#now());
-    if (remaining <= 0) {
-      throw new ToolError('api_timeout', 'The Product API request timed out.', { retryable: true });
-    }
+    if (remaining <= 0) throw apiTimeoutError();
     const query = params.toString();
     const url = `${this.#config.apiOrigin}${path}${query === '' ? '' : `?${query}`}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.max(1, Math.floor(remaining)));
     timer.unref?.();
-    let response: Response;
     try {
-      response = await this.#fetch(url, {
-        method: 'GET',
-        headers: {
-          authorization: `Bearer ${this.#config.token}`,
-          accept: 'application/json',
-          'user-agent': `@spectro/mcp/${PACKAGE_VERSION}`,
-        },
-        redirect: 'manual',
-        signal: controller.signal,
-      });
-    } catch (error) {
-      if (controller.signal.aborted) {
-        throw new ToolError('api_timeout', 'The Product API request timed out.', {
+      let response: Response;
+      try {
+        response = await this.#fetch(url, {
+          method: 'GET',
+          headers: {
+            authorization: `Bearer ${this.#config.token}`,
+            accept: 'application/json',
+            'user-agent': `@spectro/mcp/${PACKAGE_VERSION}`,
+          },
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (controller.signal.aborted || isAbortError(error)) throw apiTimeoutError();
+        throw new ToolError('api_unreachable', 'The Product API could not be reached.', {
           retryable: true,
         });
       }
-      const name = error instanceof Error ? error.name : '';
-      if (name === 'AbortError' || name === 'TimeoutError') {
-        throw new ToolError('api_timeout', 'The Product API request timed out.', {
-          retryable: true,
-        });
-      }
-      throw new ToolError('api_unreachable', 'The Product API could not be reached.', {
-        retryable: true,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
+      if (controller.signal.aborted) throw apiTimeoutError();
 
-    if (response.status >= 300 && response.status < 400) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new ToolError('redirect_rejected', 'The Product API redirect was rejected.', {
-        httpStatus: response.status,
-      });
-    }
-
-    if (!response.ok) {
-      const errorBody = await this.#readBounded(response, MAX_ERROR_BODY_BYTES);
-      const body = errorBody.kind === 'ok' ? parseErrorBody(errorBody.bytes) : undefined;
-      if (response.status === 400) {
-        if (body?.hasCursorIssue === true) {
-          throw new ToolError('invalid_cursor', 'The cursor is invalid.', {
-            issues: [{ path: 'cursor', message: 'must be a valid cursor' }],
-          });
-        }
-        throw new ToolError('invalid_query', 'The Product API rejected the query.');
-      }
-      if (response.status === 401) {
-        throw new ToolError('invalid_token', 'The machine token is invalid, expired, or revoked.');
-      }
-      if (response.status === 403) {
-        throw new ToolError('forbidden', 'Access to this project or environment is denied.');
-      }
-      if (response.status === 429) {
-        const retryAfterSeconds = parseRetryAfter(response.headers.get('retry-after'));
-        throw new ToolError('rate_limited', 'The machine token rate limit was exceeded.', {
-          retryable: true,
-          httpStatus: 429,
-          ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
-        });
-      }
-      if (response.status >= 500) {
-        throw new ToolError('api_unavailable', 'The Product API is temporarily unavailable.', {
-          retryable: true,
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new ToolError('redirect_rejected', 'The Product API redirect was rejected.', {
           httpStatus: response.status,
         });
       }
-      throw new ToolError('api_unavailable', 'The Product API could not complete the request.', {
-        httpStatus: response.status,
-      });
-    }
 
-    const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-    if (contentType !== 'application/json') {
-      void response.body?.cancel().catch(() => undefined);
-      throw new ToolError('api_response_invalid', 'The Product API returned an invalid response.');
-    }
-    const body = await this.#readBounded(response, MAX_RESPONSE_BYTES);
-    if (body.kind === 'too_large') {
-      throw new ToolError(
-        'api_response_too_large',
-        'The Product API response exceeded the size limit.',
-      );
-    }
-    if (body.kind === 'invalid') {
-      throw new ToolError('api_response_invalid', 'The Product API returned an invalid response.');
-    }
-    let text: string;
-    try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(body.bytes);
-    } catch {
-      throw new ToolError('api_response_invalid', 'The Product API returned an invalid response.');
-    }
-    try {
-      return JSON.parse(text) as unknown;
-    } catch {
-      throw new ToolError('api_response_invalid', 'The Product API returned an invalid response.');
+      if (!response.ok) {
+        const errorBody = await this.#readBounded(
+          response,
+          MAX_ERROR_BODY_BYTES,
+          controller.signal,
+        );
+        if (errorBody.kind === 'timeout' || controller.signal.aborted) throw apiTimeoutError();
+        const body = errorBody.kind === 'ok' ? parseErrorBody(errorBody.bytes) : undefined;
+        if (response.status === 400) {
+          if (body?.hasCursorIssue === true) {
+            throw new ToolError('invalid_cursor', 'The cursor is invalid.', {
+              issues: [{ path: 'cursor', message: 'must be a valid cursor' }],
+            });
+          }
+          throw new ToolError('invalid_query', 'The Product API rejected the query.');
+        }
+        if (response.status === 401) {
+          throw new ToolError(
+            'invalid_token',
+            'The machine token is invalid, expired, or revoked.',
+          );
+        }
+        if (response.status === 403) {
+          throw new ToolError('forbidden', 'Access to this project or environment is denied.');
+        }
+        if (response.status === 429) {
+          const retryAfterSeconds = parseRetryAfter(response.headers.get('retry-after'));
+          throw new ToolError('rate_limited', 'The machine token rate limit was exceeded.', {
+            retryable: true,
+            httpStatus: 429,
+            ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+          });
+        }
+        if (response.status >= 500) {
+          throw new ToolError('api_unavailable', 'The Product API is temporarily unavailable.', {
+            retryable: true,
+            httpStatus: response.status,
+          });
+        }
+        throw new ToolError('api_unavailable', 'The Product API could not complete the request.', {
+          httpStatus: response.status,
+        });
+      }
+
+      const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+      if (contentType !== 'application/json') {
+        void response.body?.cancel().catch(() => undefined);
+        throw new ToolError(
+          'api_response_invalid',
+          'The Product API returned an invalid response.',
+        );
+      }
+      const body = await this.#readBounded(response, MAX_RESPONSE_BYTES, controller.signal);
+      if (body.kind === 'timeout' || controller.signal.aborted) throw apiTimeoutError();
+      if (body.kind === 'too_large') {
+        throw new ToolError(
+          'api_response_too_large',
+          'The Product API response exceeded the size limit.',
+        );
+      }
+      if (body.kind === 'invalid') {
+        throw new ToolError(
+          'api_response_invalid',
+          'The Product API returned an invalid response.',
+        );
+      }
+      let text: string;
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(body.bytes);
+      } catch {
+        throw new ToolError(
+          'api_response_invalid',
+          'The Product API returned an invalid response.',
+        );
+      }
+      try {
+        return JSON.parse(text) as unknown;
+      } catch {
+        throw new ToolError(
+          'api_response_invalid',
+          'The Product API returned an invalid response.',
+        );
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
 

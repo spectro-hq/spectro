@@ -2,6 +2,7 @@ import { ItemTruncation, TruncationState, boundText, type ProjectionContext } fr
 import type { ProductApiClient } from '../client.js';
 import { consoleIssuesLink, consoleIssuesListLink, type QueryValue } from '../deep-links.js';
 import { toIssueQueryParams, type ListIssuesInput } from '../input.js';
+import { assertSafeIdentity, guardOpaqueCursor } from '../credentials.js';
 import { baseDocument, finalizeToolOutput } from '../output.js';
 
 export interface ToolExecutionContext {
@@ -51,6 +52,8 @@ export async function executeListIssues(
   };
   const filters = issueFilterEntries(input);
   const issues: Record<string, unknown>[] = page.data.map((issue) => {
+    assertSafeIdentity(issue.fingerprint, execution.token);
+    assertSafeIdentity(issue.latestEventId, execution.token);
     const item = new ItemTruncation(truncation);
     const output: Record<string, unknown> = {
       fingerprint: issue.fingerprint,
@@ -101,9 +104,10 @@ export async function executeListIssues(
 
   const doc = baseDocument('list_issues', input, [consoleIssuesListLink(base, filters)]);
   doc.issues = issues;
-  if (page.nextCursor !== undefined) doc.nextCursor = page.nextCursor;
+  const nextCursor = guardOpaqueCursor(page.nextCursor, execution.token);
+  if (nextCursor !== undefined) doc.nextCursor = nextCursor;
 
-  return finalizeToolOutput('list_issues', doc, truncation, () => {
+  return finalizeToolOutput('list_issues', doc, truncation, execution.token, () => {
     if (issues.length === 0) return false;
     issues.pop();
     delete doc.nextCursor;

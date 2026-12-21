@@ -7,6 +7,7 @@ import {
   withinOutputBudget,
   type TokenMeasurement,
 } from './tokenizer.js';
+import { assertOutputContainsNoCredentials } from './credentials.js';
 import { ToolError } from './errors.js';
 import { CONTRACT_VERSION, validateToolOutput, type ToolName } from './schemas.js';
 import type { TruncationState } from './bounds.js';
@@ -73,10 +74,12 @@ export function finalizeToolOutput(
   tool: ToolName,
   doc: Record<string, unknown>,
   truncation: TruncationState,
+  token: string,
   trim?: () => boolean,
 ): Record<string, unknown> {
   for (let attempt = 0; attempt < 256; attempt += 1) {
     doc.truncation = truncation.toDocument();
+    assertOutputContainsNoCredentials(doc, token);
     const { measurement } = settleBudget(doc);
     if (withinOutputBudget(measurement)) {
       const issues = validateToolOutput(tool, doc);

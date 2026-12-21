@@ -11,6 +11,7 @@ import {
 import type { ValidatedEventListItem } from '../client.js';
 import { consoleEventLink, consoleSessionLink } from '../deep-links.js';
 import type { GetSessionTimelineInput } from '../input.js';
+import { assertSafeIdentity, guardOpaqueCursor } from '../credentials.js';
 import { baseDocument, finalizeToolOutput } from '../output.js';
 import { projectContext, projectProcessingSummary, projectStack } from '../projection.js';
 import type { ToolExecutionContext } from './list-issues.js';
@@ -177,6 +178,8 @@ function projectTimelineEvent(
   truncation: TruncationState,
 ): Record<string, unknown> {
   const event: SpectroEvent = entry.event;
+  assertSafeIdentity(event.id, execution.token);
+  assertSafeIdentity(event.name, execution.token);
   const item = new ItemTruncation(truncation);
   const base = {
     consoleOrigin: execution.consoleOrigin,
@@ -258,9 +261,10 @@ export async function executeGetSessionTimeline(
   doc.sessionId = input.sessionId;
   doc.order = { direction: 'ascending', sort: ['timestamp', 'eventId'] };
   doc.events = events;
-  if (page.nextCursor !== undefined) doc.nextOlderCursor = page.nextCursor;
+  const nextOlderCursor = guardOpaqueCursor(page.nextCursor, execution.token);
+  if (nextOlderCursor !== undefined) doc.nextOlderCursor = nextOlderCursor;
 
-  return finalizeToolOutput('get_session_timeline', doc, truncation, () => {
+  return finalizeToolOutput('get_session_timeline', doc, truncation, execution.token, () => {
     if (events.length === 0) return false;
     events.shift();
     delete doc.nextOlderCursor;

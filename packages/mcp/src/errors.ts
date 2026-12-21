@@ -90,7 +90,8 @@ export function toErrorDocument(error: unknown, token?: string): ErrorDocument {
     ok: false,
     error: {
       code: toolError.code,
-      message: toolError.message.slice(0, 256),
+      message:
+        sanitizeWithToken(toolError.message, token ?? '').slice(0, 256) || 'An error occurred.',
       retryable: toolError.retryable,
       ...(toolError.httpStatus === undefined ? {} : { httpStatus: toolError.httpStatus }),
       ...(toolError.retryAfterSeconds === undefined

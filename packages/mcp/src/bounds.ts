@@ -158,9 +158,17 @@ export function sanitizeText(value: string): string {
   return output;
 }
 
+export const CREDENTIAL_TOKEN_PATTERN = /spk_[A-Za-z0-9_-]{43}/u;
+
 export function sanitizeWithToken(value: string, token: string): string {
   const sanitized = sanitizeText(value);
-  return token.length > 0 ? sanitized.replaceAll(token, '[REDACTED]') : sanitized;
+  const activeRedacted = token.length > 0 ? sanitized.replaceAll(token, '[REDACTED]') : sanitized;
+  return activeRedacted.replace(/spk_[A-Za-z0-9_-]{43}/gu, '[REDACTED]');
+}
+
+export function containsCredentialMaterial(value: string, activeToken = ''): boolean {
+  if (activeToken.length > 0 && value.includes(activeToken)) return true;
+  return CREDENTIAL_TOKEN_PATTERN.test(value);
 }
 
 export function jsonStringContentBytes(value: string): number {

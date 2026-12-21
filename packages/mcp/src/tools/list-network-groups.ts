@@ -6,6 +6,7 @@ import {
   type QueryValue,
 } from '../deep-links.js';
 import { toNetworkQueryParams, type ListNetworkGroupsInput } from '../input.js';
+import { assertSafeIdentity, guardOpaqueCursor } from '../credentials.js';
 import { baseDocument, finalizeToolOutput } from '../output.js';
 import type { ToolExecutionContext } from './list-issues.js';
 
@@ -45,14 +46,18 @@ export async function executeListNetworkGroups(
     ...dimensionEntries(input),
   ]);
   const groups: Record<string, unknown>[] = page.data.map((group) => {
+    assertSafeIdentity(group.latestEventId, execution.token);
     const item = new ItemTruncation(truncation);
+    const urlText = boundText(group.url, 512, projection, item, '/url');
     const output: Record<string, unknown> = {
       initiator: group.initiator,
       method: group.method,
-      url: boundText(group.url, 512, projection, item, '/url'),
+      url: urlText,
     };
+    let pagePathText: string | undefined;
     if (group.pagePath !== undefined && group.pagePath.length > 0) {
-      output.pagePath = boundText(group.pagePath, 512, projection, item, '/pagePath');
+      pagePathText = boundText(group.pagePath, 512, projection, item, '/pagePath');
+      output.pagePath = pagePathText;
     }
     output.requestCount = group.requestCount;
     output.failureCount = group.failureCount;
@@ -69,18 +74,13 @@ export async function executeListNetworkGroups(
     output.lastSeen = group.lastSeen;
     output.latestEventId = group.latestEventId;
     if (group.latestStatus !== undefined) output.latestStatus = group.latestStatus;
+    let releaseText: string | undefined;
     if (group.latestRelease !== undefined && group.latestRelease.length > 0) {
-      output.latestRelease = boundText(
-        group.latestRelease,
-        128,
-        projection,
-        item,
-        '/latestRelease',
-      );
+      releaseText = boundText(group.latestRelease, 128, projection, item, '/latestRelease');
+      output.latestRelease = releaseText;
     }
-    const groupPagePath =
-      group.pagePath !== undefined && group.pagePath.length > 0 ? group.pagePath : input.pagePath;
-    const groupRelease = input.release ?? group.latestRelease;
+    const groupPagePath = pagePathText ?? input.pagePath;
+    const groupRelease = input.release ?? releaseText;
     output.links = [
       consoleNetworkLink(base, [
         ['initiator', group.initiator],
@@ -110,9 +110,10 @@ export async function executeListNetworkGroups(
   const doc = baseDocument('list_network_groups', input, [topLink]);
   doc.durationUnit = 'ms';
   doc.groups = groups;
-  if (page.nextCursor !== undefined) doc.nextCursor = page.nextCursor;
+  const nextCursor = guardOpaqueCursor(page.nextCursor, execution.token);
+  if (nextCursor !== undefined) doc.nextCursor = nextCursor;
 
-  return finalizeToolOutput('list_network_groups', doc, truncation, () => {
+  return finalizeToolOutput('list_network_groups', doc, truncation, execution.token, () => {
     if (groups.length === 0) return false;
     groups.pop();
     delete doc.nextCursor;

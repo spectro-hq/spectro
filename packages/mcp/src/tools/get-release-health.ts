@@ -1,5 +1,5 @@
 import type { ReleaseHealthDto } from '../api-dto.js';
-import { TruncationState } from '../bounds.js';
+import { TruncationState, sanitizeWithToken, truncateEncodedString } from '../bounds.js';
 import { ToolError } from '../errors.js';
 import {
   consoleIssuesListLink,
@@ -8,6 +8,7 @@ import {
   consoleReleasesLink,
 } from '../deep-links.js';
 import type { GetReleaseHealthInput } from '../input.js';
+import { assertSafeIdentity, guardOpaqueCursor } from '../credentials.js';
 import { baseDocument, finalizeToolOutput } from '../output.js';
 import type { ToolExecutionContext } from './list-issues.js';
 
@@ -45,7 +46,9 @@ export async function executeGetReleaseHealth(
     );
     pagesScanned += 1;
     releasesScanned += page.data.length;
+    const pageNextCursor = guardOpaqueCursor(page.nextCursor, execution.token);
     for (const row of page.data) {
+      assertSafeIdentity(row.release, execution.token);
       if (requestedSet.has(row.release)) found.set(row.release, row);
     }
     if (requested.every((release) => found.has(release))) {
@@ -53,17 +56,17 @@ export async function executeGetReleaseHealth(
       nextCursor = undefined;
       break;
     }
-    if (page.nextCursor === undefined) {
+    if (pageNextCursor === undefined) {
       scanStatus = 'complete';
       nextCursor = undefined;
       break;
     }
     if (pagesScanned >= MAX_RELEASE_SCAN_PAGES) {
       scanStatus = 'page_limit_reached';
-      nextCursor = page.nextCursor;
+      nextCursor = pageNextCursor;
       break;
     }
-    cursor = page.nextCursor;
+    cursor = pageNextCursor;
   }
 
   const base = {
@@ -74,23 +77,28 @@ export async function executeGetReleaseHealth(
     to: input.to,
   };
   const truncation = new TruncationState();
+  const safeReleaseText = (value: string): string =>
+    truncateEncodedString(sanitizeWithToken(value, execution.token), 128).text;
   const releases = requested.map((requestedRelease): Record<string, unknown> => {
     const health = found.get(requestedRelease);
+    const safeRequestedRelease = safeReleaseText(requestedRelease);
     if (health === undefined) {
       const status =
         startedFromBeginning && scanStatus === 'complete'
           ? 'not_found_in_window'
           : 'not_found_scan_incomplete';
-      return { requestedRelease, status };
+      return { requestedRelease: safeRequestedRelease, status };
     }
     if (health.release !== requestedRelease) {
       throw new ToolError('api_response_invalid', 'The Product API returned an invalid response.');
     }
+    assertSafeIdentity(health.latestEventId, execution.token);
+    const safeHealthRelease = safeReleaseText(health.release);
     return {
-      requestedRelease,
+      requestedRelease: safeRequestedRelease,
       status: 'found',
       health: {
-        release: health.release,
+        release: safeHealthRelease,
         eventCount: health.eventCount,
         errorCount: health.errorCount,
         affectedSessionCount: health.affectedSessionCount,
@@ -101,9 +109,9 @@ export async function executeGetReleaseHealth(
         latestEventId: health.latestEventId,
       },
       links: [
-        consoleIssuesListLink(base, [['release', requestedRelease]]),
-        consolePerformanceLink(base, [['release', requestedRelease]]),
-        consoleNetworkLink(base, [['release', requestedRelease]]),
+        consoleIssuesListLink(base, [['release', safeRequestedRelease]]),
+        consolePerformanceLink(base, [['release', safeRequestedRelease]]),
+        consoleNetworkLink(base, [['release', safeRequestedRelease]]),
       ],
     };
   });
@@ -125,5 +133,5 @@ export async function executeGetReleaseHealth(
     releasesScanned,
     ...(nextCursor === undefined ? {} : { nextCursor }),
   };
-  return finalizeToolOutput('get_release_health', doc, truncation);
+  return finalizeToolOutput('get_release_health', doc, truncation, execution.token);
 }
