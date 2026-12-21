@@ -67,7 +67,9 @@ Status: accepted unless marked proposed or open.
 | ADR-061 | Add bounded time-series queries, enriched event filters, and modular Console ECharts trends.                                                           |
 | ADR-062 | Add issue regressions, deterministic alert rules, and secure outbound notifications.                                                                   |
 | ADR-063 | Add an official deterministic, read-only MCP server and CLI over the public Product API.                                                               |
-| ADR-064 | Proposed, not accepted: ESM-only React adapter with explicit browser-owned lifecycle, error, and interaction boundaries.                               |
+| ADR-064 | Owner direction approved; proposed pending technical review: independent ESM React adapter and a `packages/react`-only MIT extension to ADR-055.       |
+| ADR-065 | Proposed, not accepted: add a strict, bounded, trusted-allowlist React component summary to error V1 without changing fingerprints.                    |
+| ADR-066 | Proposed, not accepted: coordinate runtime/boundary error capture with bounded fail-open deduplication while preserving global errors.                 |
 
 Detailed records:
 
@@ -101,7 +103,9 @@ Detailed records:
 - [ADR-061: Time-series queries, enriched search dimensions, and Console ECharts integration](./ADR-061_TIME_SERIES_QUERIES_SEARCH_AND_ECHARTS.md)
 - [ADR-062: Proactive alerting, issue regressions, and outbound notifications](./ADR-062_PROACTIVE_ALERTING_AND_NOTIFICATIONS.md)
 - [ADR-063: Official read-only MCP server and CLI observability bridge](./ADR-063_READ_ONLY_MCP_AND_CLI_BRIDGE.md)
-- [ADR-064 (proposed): React adapter package, lifecycle helpers, and explicit interaction ergonomics](./ADR-064_REACT_ADAPTER.md)
+- [ADR-064 (owner direction approved; proposed pending technical review): React adapter and package-only MIT extension](./ADR-064_REACT_ADAPTER.md)
+- [ADR-065 (proposed): Bounded React component summaries in error events](./ADR-065_REACT_COMPONENT_STACK.md)
+- [ADR-066 (proposed): Browser error-boundary deduplication](./ADR-066_BROWSER_ERROR_BOUNDARY_DEDUPLICATION.md)
 
 ## Change rule
 
