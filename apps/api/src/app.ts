@@ -1,3 +1,4 @@
+import type { ArtifactBlobStore, ArtifactLimits } from '@spectro/artifacts';
 import cors from '@fastify/cors';
 import {
   createMachineRateLimiter,
@@ -70,6 +71,7 @@ import {
 } from './hosted-auth.js';
 import { registerWorkspaceRoutes, type WorkspaceStore } from './workspaces.js';
 import { registerProjectWriteKeyRoutes, type ProjectWriteKeyStore } from './project-write-keys.js';
+import { registerReleaseArtifactRoutes, type ReleaseArtifactStore } from './release-artifacts.js';
 import { resolveLiveQuery, type LiveEventStore } from './live-events.js';
 import { pickEnrichedDimensionFilters } from './query-filters.js';
 import {
@@ -123,6 +125,9 @@ export interface ApiAppOptions {
   readonly releaseStore?: ReleaseQueryStore;
   readonly timeseriesStore?: TimeseriesQueryStore;
   readonly issueLifecycleStore?: IssueLifecycleStore;
+  readonly releaseArtifactStore?: ReleaseArtifactStore;
+  readonly artifactBlobStore?: ArtifactBlobStore;
+  readonly artifactLimits?: Partial<ArtifactLimits>;
 }
 
 function validationIssues(issues: readonly { path: readonly PropertyKey[]; message: string }[]): {
@@ -327,6 +332,9 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
   if (options.machineTokenAuthorizer !== undefined && options.hostedAuth === undefined) {
     throw new Error('Machine token authentication requires hosted authentication');
   }
+  if (options.releaseArtifactStore !== undefined && options.hostedAuth === undefined) {
+    throw new Error('Release artifact management requires hosted authentication');
+  }
   if (options.hostedAuth !== undefined && options.authorizer !== undefined) {
     throw new Error('Hosted and local authorization cannot be enabled together');
   }
@@ -380,6 +388,21 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
       options.projectWriteKeyStore,
       options.ingestionEndpoint ?? 'http://localhost:4401',
     );
+  }
+  if (
+    options.hostedAuth !== undefined ||
+    options.releaseArtifactStore !== undefined ||
+    options.artifactBlobStore !== undefined
+  ) {
+    registerReleaseArtifactRoutes(app, {
+      store: options.releaseArtifactStore,
+      blobStore: options.artifactBlobStore,
+      machineTokenAuthorizer: options.machineTokenAuthorizer,
+      hostedAuth: options.hostedAuth,
+      checkRateLimit: checkMachineRateLimit,
+      lastUsedTouchIntervalMs,
+      ...(options.artifactLimits === undefined ? {} : { limits: options.artifactLimits }),
+    });
   }
 
   app.get('/health', async () => ({ service: 'spectro-api', status: 'ok' }));

@@ -26,5 +26,7 @@ export * from './workspaces.js';
 export * from './postgres-issue-lifecycle.js';
 export * from './performance.js';
 export * from './query-filters.js';
+export * from './postgres-release-artifacts.js';
+export * from './release-artifacts.js';
 export * from './releases.js';
 export * from './timeseries.js';

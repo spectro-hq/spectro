@@ -87,11 +87,35 @@ export interface EventListQuery extends EnrichedDimensionFilters {
   readonly cursor?: EventCursor;
 }
 
+export type SymbolicationStatus =
+  | 'symbolicated'
+  | 'partial'
+  | 'missing_artifact'
+  | 'not_applicable';
+
+export interface SymbolicatedStackFrame {
+  readonly originalFilename?: string;
+  readonly originalFunction?: string;
+  readonly originalLineno?: number;
+  readonly originalColno?: number;
+  readonly inApp?: boolean;
+  readonly mapped: boolean;
+}
+
+export interface EventSymbolicationMetadata {
+  readonly status: SymbolicationStatus;
+  readonly artifactId?: string;
+  readonly frames?: readonly SymbolicatedStackFrame[];
+}
+
 export interface EventProcessingMetadata {
   readonly version: number;
   readonly envelopeSentAt: number;
+  readonly admittedAt?: number;
   readonly processedAt: number;
   readonly errorFingerprint?: string;
+  readonly fingerprintVersion?: 1 | 2;
+  readonly symbolication?: EventSymbolicationMetadata;
 }
 
 export interface EventListItem {

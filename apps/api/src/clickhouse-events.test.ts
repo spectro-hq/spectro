@@ -1,7 +1,9 @@
+import { mapStackFrame, parseSourceMapV3, validateSourceMapV3 } from '@spectro/artifacts';
 import { describe, expect, it } from 'vitest';
 
 import {
   ClickHouseEventQueryStore,
+  parseStoredEventItems,
   type ClickHouseQueryClient,
   StoredEventValidationError,
 } from './clickhouse-events.js';
@@ -144,5 +146,110 @@ describe('ClickHouseEventQueryStore', () => {
     await expect(new ClickHouseEventQueryStore(client).list(query())).rejects.toBeInstanceOf(
       StoredEventValidationError,
     );
+  });
+
+  it('parses additive symbolication metadata and rejects injected sourcesContent', async () => {
+    const validFrames = [
+      {
+        originalFilename: 'src/checkout.ts',
+        originalFunction: 'submitOrder',
+        originalLineno: 42,
+        originalColno: 5,
+        inApp: true,
+        mapped: true,
+      },
+    ];
+    const validClient: ClickHouseQueryClient = {
+      query: async () => ({
+        json: async () => [
+          {
+            ...row({ id: '01994f36-017a-78db-82af-8d463d754f1e', timestamp: 1_789_368_070_000 }),
+            processing_version: 2,
+            admitted_at_ms: '1789368070500',
+            error_fingerprint: 'a'.repeat(32),
+            fingerprint_version: 2,
+            symbolication_status: 'symbolicated',
+            selected_artifact_id: 'art_123',
+            symbolicated_frames_json: JSON.stringify(validFrames),
+          },
+        ],
+      }),
+    };
+
+    const page = await new ClickHouseEventQueryStore(validClient).list(query());
+    expect(page.data[0]?.processing).toMatchObject({
+      version: 2,
+      admittedAt: 1_789_368_070_500,
+      fingerprintVersion: 2,
+      errorFingerprint: 'a'.repeat(32),
+      symbolication: {
+        status: 'symbolicated',
+        artifactId: 'art_123',
+        frames: validFrames,
+      },
+    });
+
+    const leakingClient: ClickHouseQueryClient = {
+      query: async () => ({
+        json: async () => [
+          {
+            ...row({ id: '01994f36-017a-78db-82af-8d463d754f1e', timestamp: 1_789_368_070_000 }),
+            symbolication_status: 'symbolicated',
+            symbolicated_frames_json: JSON.stringify([
+              { ...validFrames[0], sourcesContent: 'secret' },
+            ]),
+          },
+        ],
+      }),
+    };
+    await expect(new ClickHouseEventQueryStore(leakingClient).list(query())).rejects.toBeInstanceOf(
+      StoredEventValidationError,
+    );
+  });
+
+  it('round-trips processor-mapped frames (including empty names[]) through parseStoredEventItems', () => {
+    const mapJson = JSON.stringify({
+      version: 3,
+      sourceRoot: 'src',
+      sources: ['checkout/submit.ts'],
+      names: [''],
+      mappings: 'AAAAA',
+    });
+    expect(() => validateSourceMapV3(mapJson)).not.toThrow();
+    const index = parseSourceMapV3(mapJson);
+    const frame = mapStackFrame(index, {
+      filename: '/assets/app.js',
+      line: 1,
+      column: 1,
+      inApp: true,
+    });
+    expect(frame.originalFunction).toBeUndefined();
+
+    const items = parseStoredEventItems([
+      {
+        ...row({ id: '01994f36-017a-78db-82af-8d463d754f1e', timestamp: 1_789_368_070_000 }),
+        processing_version: 2,
+        admitted_at_ms: '1789368070100',
+        error_fingerprint: 'b'.repeat(32),
+        fingerprint_version: 2,
+        symbolication_status: 'symbolicated',
+        selected_artifact_id: 'art_roundtrip',
+        symbolicated_frames_json: JSON.stringify([frame]),
+      },
+    ]);
+    expect(items).toHaveLength(1);
+    expect(items[0]?.processing.symbolication).toEqual({
+      status: 'symbolicated',
+      artifactId: 'art_roundtrip',
+      frames: [
+        {
+          originalFilename: 'src/checkout/submit.ts',
+          originalLineno: 1,
+          originalColno: 1,
+          inApp: true,
+          mapped: true,
+        },
+      ],
+    });
   });
 });

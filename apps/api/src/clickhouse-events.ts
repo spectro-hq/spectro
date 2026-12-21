@@ -1,3 +1,4 @@
+import { MAX_ORIGINAL_FILENAME_LENGTH, MAX_ORIGINAL_FUNCTION_LENGTH } from '@spectro/artifacts';
 import type { SpectroEvent } from '@spectro/protocol';
 import { validateEvent } from '@spectro/protocol';
 import { z } from 'zod';
@@ -8,6 +9,8 @@ import {
   type EventListPage,
   type EventListQuery,
   type EventQueryStore,
+  type EventSymbolicationMetadata,
+  type SymbolicatedStackFrame,
 } from './events.js';
 import {
   appendDimensionFilterClauses,
@@ -21,6 +24,26 @@ import {
   type ClickHouseJsonEachRowClient,
 } from './clickhouse-shared.js';
 
+const symbolicationStatusSchema = z.enum([
+  'symbolicated',
+  'partial',
+  'missing_artifact',
+  'not_applicable',
+]);
+
+const symbolicatedStackFrameSchema = z
+  .object({
+    originalFilename: z.string().min(1).max(MAX_ORIGINAL_FILENAME_LENGTH).optional(),
+    originalFunction: z.string().min(1).max(MAX_ORIGINAL_FUNCTION_LENGTH).optional(),
+    originalLineno: z.number().int().nonnegative().optional(),
+    originalColno: z.number().int().nonnegative().optional(),
+    inApp: z.boolean().optional(),
+    mapped: z.boolean(),
+  })
+  .strict();
+
+const symbolicatedFramesSchema = z.array(symbolicatedStackFrameSchema).max(50);
+
 const clickHouseEventQueryRowSchema = z
   .object({
     event_id: z.string(),
@@ -29,11 +52,16 @@ const clickHouseEventQueryRowSchema = z
     event_name: z.string(),
     timestamp_ms: z.union([z.string(), z.number()]),
     envelope_sent_at_ms: z.union([z.string(), z.number()]),
+    admitted_at_ms: z.union([z.string(), z.number()]).optional(),
     processed_at_ms: z.union([z.string(), z.number()]),
     processing_version: z.number().int().nonnegative(),
     project_id: z.string(),
     environment: z.string(),
     error_fingerprint: z.string().max(256),
+    fingerprint_version: z.number().int().min(1).max(2).optional(),
+    symbolication_status: z.string().max(32).optional(),
+    selected_artifact_id: z.string().max(128).optional(),
+    symbolicated_frames_json: z.string().optional(),
     context_json: z.string(),
     payload_json: z.string(),
   })
@@ -66,6 +94,40 @@ function parseJson(value: string): unknown {
   }
 }
 
+function parseSymbolication(row: ClickHouseEventQueryRow): EventSymbolicationMetadata | undefined {
+  const rawStatus = row.symbolication_status;
+  if (rawStatus === undefined || rawStatus.length === 0) return undefined;
+  const statusParsed = symbolicationStatusSchema.safeParse(rawStatus);
+  if (!statusParsed.success) throw new StoredEventValidationError();
+
+  const artifactId =
+    row.selected_artifact_id !== undefined && row.selected_artifact_id.length > 0
+      ? row.selected_artifact_id
+      : undefined;
+
+  let frames: readonly SymbolicatedStackFrame[] | undefined;
+  if (row.symbolicated_frames_json !== undefined && row.symbolicated_frames_json.length > 0) {
+    const parsedFrames = symbolicatedFramesSchema.safeParse(
+      parseJson(row.symbolicated_frames_json),
+    );
+    if (!parsedFrames.success) throw new StoredEventValidationError();
+    frames = parsedFrames.data.map((frame) => ({
+      mapped: frame.mapped,
+      ...(frame.originalFilename === undefined ? {} : { originalFilename: frame.originalFilename }),
+      ...(frame.originalFunction === undefined ? {} : { originalFunction: frame.originalFunction }),
+      ...(frame.originalLineno === undefined ? {} : { originalLineno: frame.originalLineno }),
+      ...(frame.originalColno === undefined ? {} : { originalColno: frame.originalColno }),
+      ...(frame.inApp === undefined ? {} : { inApp: frame.inApp }),
+    }));
+  }
+
+  return {
+    status: statusParsed.data,
+    ...(artifactId === undefined ? {} : { artifactId }),
+    ...(frames === undefined ? {} : { frames }),
+  };
+}
+
 function toEvent(row: ClickHouseEventQueryRow): SpectroEvent {
   const context = parseJson(row.context_json);
   const payload = parseJson(row.payload_json);
@@ -93,13 +155,25 @@ function toEvent(row: ClickHouseEventQueryRow): SpectroEvent {
 
 function toListItem(row: ClickHouseEventQueryRow): EventListItem {
   const fingerprint = row.error_fingerprint;
+  const admittedAt = row.admitted_at_ms === undefined ? 0 : safeInteger(row.admitted_at_ms);
+  const symbolication = parseSymbolication(row);
+  const fingerprintVersion: 1 | 2 | undefined =
+    fingerprint.length > 0 && row.fingerprint_version !== undefined
+      ? row.fingerprint_version === 2
+        ? 2
+        : 1
+      : undefined;
+
   return {
     event: toEvent(row),
     processing: {
       version: safeInteger(row.processing_version),
       envelopeSentAt: safeInteger(row.envelope_sent_at_ms),
+      ...(admittedAt > 0 ? { admittedAt } : {}),
       processedAt: safeInteger(row.processed_at_ms),
       ...(fingerprint.length > 0 ? { errorFingerprint: fingerprint } : {}),
+      ...(fingerprintVersion === undefined ? {} : { fingerprintVersion }),
+      ...(symbolication === undefined ? {} : { symbolication }),
     },
   };
 }
@@ -182,11 +256,16 @@ export class ClickHouseEventQueryStore implements EventQueryStore {
           event_name,
           timestamp_ms,
           envelope_sent_at_ms,
+          admitted_at_ms,
           processed_at_ms,
           processing_version,
           project_id,
           environment,
           error_fingerprint,
+          fingerprint_version,
+          symbolication_status,
+          selected_artifact_id,
+          symbolicated_frames_json,
           context_json,
           payload_json
         FROM ${CLICKHOUSE_EVENTS_TABLE} FINAL

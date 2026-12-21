@@ -156,7 +156,31 @@ POST and DELETE require the exact Console `Origin` and session-bound `X-CSRF-Tok
 Automation sends `Authorization: Bearer spk_<secret>`. The initial scopes are exactly:
 
 - `telemetry:read`: read-only GET access to `/events`, `/events/timeseries`, `/issues`, `/issues/timeseries`, `/issues/:fingerprint/history`, `/performance`, `/performance/timeseries`, `/network`, `/network/timeseries`, `/releases`, and `/live` under a project, subject to the token allowlists and the existing query bounds.
-- `releases:write`: reserved for the release artifact registration/upload routes in the follow-up release workstream. It grants no telemetry read access and has no active upload route in this slice.
+- `releases:write`: CI two-phase release artifact upload under `/v1/projects/:projectId/releases/:releaseVersion/artifacts/stage` and `/:stagingId/finalize`, plus read-only artifact metadata listing (`GET .../artifacts`). Browser write keys and Console session cookies are rejected on upload routes, and this scope grants no telemetry read access.
+
+## Release artifacts and source maps
+
+Migration `010_release_artifacts_and_symbolication.sql` adds immutable `releases`, `release_artifacts`, and the bounded `error_symbolication_decisions` freeze ledger (ADR-059).
+
+| Method | Path                                                                             | Auth / behavior                                                                                                                              |
+| ------ | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/v1/projects/:projectId/releases/:releaseVersion/artifacts/stage`               | `releases:write` machine token only; streams gzip or JSON base64 `.map`, validates Source Map v3, SHA-256, and bounds with no DB transaction |
+| POST   | `/v1/projects/:projectId/releases/:releaseVersion/artifacts/:stagingId/finalize` | `releases:write` machine token only; promotes immutable blob, enforces quotas and uniqueness under advisory lock, marks `eligible`           |
+| GET    | `/v1/projects/:projectId/releases/:releaseVersion/artifacts`                     | Console reader or `releases:write` / `telemetry:read` token; lists metadata only (never raw `.map` contents or `sourcesContent`)             |
+
+Upload source maps from CI using the zero-dependency CLI:
+
+```sh
+SPECTRO_API_TOKEN='spk_<secret>' pnpm sourcemaps:upload \
+  --api-url https://console.example.com \
+  --project prj_example \
+  --environment production \
+  --release 1.2.3 \
+  --dir ./dist/assets \
+  --url-prefix /assets
+```
+
+Configure `SPECTRO_ARTIFACTS_DIR` (local volume adapter) or the `SPECTRO_ARTIFACTS_S3_*` variables (`S3ArtifactBlobStore` SigV4 adapter) on both `apps/api` and `services/processor`.
 
 Machine credentials are accepted only on routes that explicitly declare a capability. Issue PATCH, organization/token/member administration, invitations, write keys, and auth routes remain human-session-only; any `Authorization` header on those routes returns 403 even when a valid Console cookie is also present. In hosted mode, any `Authorization` header on a machine-capable route takes precedence over the Console cookie: malformed, unknown, expired, or revoked credentials return 401 rather than falling back to the cookie. Scope, project, environment, or organization mismatch returns 403. Missing configuration and lookup failures fail closed with 503. Browser `project_write_keys` remain ingestion-only and cannot query the Product API.
 

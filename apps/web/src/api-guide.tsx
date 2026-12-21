@@ -53,6 +53,21 @@ const routes = [
     'UTC request volume, failure rate, and latency percentile buckets',
   ],
   ['GET', '/v1/projects/:projectId/releases', 'Release health from existing signals'],
+  [
+    'GET',
+    '/v1/projects/:projectId/releases/:releaseVersion/artifacts',
+    'List eligible source map artifact metadata (no raw map contents)',
+  ],
+  [
+    'POST',
+    '/v1/projects/:projectId/releases/:releaseVersion/artifacts/stage',
+    'Phase 1 source map staging and v3 validation (releases:write only)',
+  ],
+  [
+    'POST',
+    '/v1/projects/:projectId/releases/:releaseVersion/artifacts/:stagingId/finalize',
+    'Phase 2 artifact finalization and quota enforcement (releases:write only)',
+  ],
   ['GET', '/v1/projects/:projectId/live', 'Best-effort processed-event observation'],
 ] as const;
 
@@ -61,8 +76,14 @@ const errors = [
     '400 invalid_request / invalid_query',
     'Malformed path, environment, filters, cursor, or time window',
   ],
+  [
+    '400 invalid_source_map / checksum_mismatch',
+    'Invalid Source Map v3 JSON, VLQ, path, debug ID, or SHA-256 checksum',
+  ],
   ['401 invalid_token', 'Malformed, unknown, expired, or revoked machine credential'],
   ['403 forbidden', 'Scope, organization, project, or environment is not allowed'],
+  ['409 artifact_conflict / quota_exceeded', 'Conflicting artifact identity or quota reached'],
+  ['413 artifact_too_large', 'Compressed or decompressed source map exceeded configured limit'],
   ['429 rate_limited', 'Per-token rate limit reached; honor Retry-After'],
   ['503 authorization_unavailable', 'Token authorization cannot be resolved; retry later'],
   [
@@ -136,8 +157,10 @@ export function ApiGuide(): ReactNode {
               <div>
                 <dt>releases:write</dt>
                 <dd>
-                  Reserved for upcoming release artifact registration and upload endpoints. Those
-                  routes are not active in this version, and this scope grants no telemetry reads.
+                  Grants CI two-phase source map staging and finalization under{' '}
+                  <code>/v1/projects/:projectId/releases/:releaseVersion/artifacts</code> and
+                  read-only artifact metadata listing. Browser write keys and Console cookies are
+                  rejected on upload routes, and this scope grants no telemetry reads.
                 </dd>
               </div>
             </dl>
@@ -175,7 +198,9 @@ export function ApiGuide(): ReactNode {
             <div className="settings-section-heading">
               <div>
                 <h2 id="api-routes-title">Implemented machine routes</h2>
-                <p>Every route below requires telemetry:read.</p>
+                <p>
+                  Telemetry reads require telemetry:read; artifact uploads require releases:write.
+                </p>
               </div>
             </div>
             <div className="table-scroll">

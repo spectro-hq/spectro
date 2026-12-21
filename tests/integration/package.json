@@ -11,6 +11,7 @@
     "@clickhouse/client": "catalog:",
     "@nats-io/transport-node": "catalog:",
     "@spectro/api": "workspace:*",
+    "@spectro/artifacts": "workspace:*",
     "@spectro/browser": "workspace:*",
     "@spectro/ingest": "workspace:*",
     "@spectro/pipeline": "workspace:*",

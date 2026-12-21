@@ -1,3 +1,4 @@
+import { createArtifactBlobStoreFromEnv } from '@spectro/artifacts';
 import { createClient } from '@clickhouse/client';
 import postgres from 'postgres';
 
@@ -9,6 +10,7 @@ import { PostgresOrganizationMemberStore } from './postgres-organization-members
 import { PostgresWorkspaceStore } from './postgres-workspaces.js';
 import { PostgresProjectWriteKeyStore } from './postgres-project-write-keys.js';
 import { PostgresApiTokenStore } from './postgres-api-tokens.js';
+import { PostgresReleaseArtifactStore } from './postgres-release-artifacts.js';
 import { ClickHouseEventQueryStore } from './clickhouse-events.js';
 import { ClickHouseLiveEventStore } from './clickhouse-live.js';
 import { ClickHouseIssueQueryStore } from './clickhouse-issues.js';
@@ -75,6 +77,9 @@ const controlPlane =
   controlPlaneSql === undefined ? undefined : new PostgresAuthControlPlane(controlPlaneSql);
 const apiTokens =
   controlPlaneSql === undefined ? undefined : new PostgresApiTokenStore(controlPlaneSql);
+const releaseArtifacts =
+  controlPlaneSql === undefined ? undefined : new PostgresReleaseArtifactStore(controlPlaneSql);
+const artifactBlobStore = createArtifactBlobStoreFromEnv(process.env);
 const hostedAuth: HostedAuthOptions | undefined =
   controlPlane === undefined
     ? undefined
@@ -113,6 +118,8 @@ const app = createApiApp({
   ...(apiTokens === undefined
     ? {}
     : { apiTokenStore: apiTokens, machineTokenAuthorizer: apiTokens }),
+  ...(releaseArtifacts === undefined ? {} : { releaseArtifactStore: releaseArtifacts }),
+  ...(artifactBlobStore === undefined ? {} : { artifactBlobStore }),
   ...(ingestionEndpoint === undefined ? {} : { ingestionEndpoint }),
   ...(hostedAuth === undefined
     ? { authorizer: createLocalProjectAuthorizer(authMode === 'local' ? process.env : {}) }
