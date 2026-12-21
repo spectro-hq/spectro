@@ -1,9 +1,9 @@
 # ADR-064: React adapter package, lifecycle helpers, and explicit interaction ergonomics (proposed)
 
-Status: proposed — not accepted; no implementation, package creation, licensing, protocol change, release automation change, or publication is authorized  
-Date: proposed 2026-12-21  
-Baseline: `fc8080f3c50fdc52e5e49161cdda2233c0abb68d`  
-Tracking: [Issue #21](https://github.com/spectro-hq/spectro/issues/21) (WS-2B)
+- Status: proposed — not accepted; no implementation, package creation, licensing, protocol change, release automation change, or publication is authorized
+- Date: proposed 2026-12-21
+- Baseline: `fc8080f3c50fdc52e5e49161cdda2233c0abb68d`
+- Tracking: [Issue #21](https://github.com/spectro-hq/spectro/issues/21) (WS-2B)
 
 ## Context
 
@@ -20,13 +20,16 @@ The requested capability combines several distinct boundaries:
 
 ### Published SDK artifact gap (#17 release prerequisite)
 
-Issue #17 is closed, but the published npm artifact is not the baseline workspace source. At baseline `fc8080f`, `packages/browser/src/index.ts` exports `identify`, `resetUser`, `captureException`, and the ADR-060 `beforeSend`/sampling/trace options. Commit `97e5b5d` (`feat(sdk): add identity hooks sampling and traceparent`, 2026-12-20) added the identity surface after the only published `@spectro/browser` version was released on 2026-10-15.
+Issue #17 is closed, but the published npm artifact is not the baseline workspace source. At baseline `fc8080f`, `packages/browser/src/index.ts` exports `identify`, `resetUser`, `captureException`, and the ADR-060 `beforeSend`/sampling/trace options. Commit `97e5b5d` (`feat(sdk): add identity hooks sampling and traceparent`, 2026-12-20) added the identity surface after the currently tagged `0.1.0-alpha.0` artifact was published on 2026-10-15; the registry also lists an earlier `0.0.0-stage` build.
 
 Reproducible read-only verification run on 2026-12-21 from the baseline checkout:
 
 ```sh
 node -p "require('./packages/browser/package.json').version"
 # 0.1.0-alpha.0
+
+npm view @spectro/browser versions --json
+# ["0.0.0-stage", "0.1.0-alpha.0"]
 
 npm view @spectro/browser dist-tags --json
 # { "latest": "0.1.0-alpha.0", "alpha": "0.1.0-alpha.0" }
@@ -49,12 +52,13 @@ npm view @spectro/browser time --json
 # 0.1.0-alpha.0 published 2026-10-15T05:10:58.286Z
 ```
 
-The `@spectro/protocol`, `@spectro/types`, `@spectro/core`, and `@spectro/browser` packages all report `latest` and `alpha` at `0.1.0-alpha.0`. Workspace source and the published declarations therefore disagree under the same version number. Closing #17 does not satisfy the roadmap's "#17 SDK release" dependency: `@spectro/react` must be built and verified against a new compatible published SDK artifact, not against `0.1.0-alpha.0`. This record does not invent a version; the next reviewed alpha version must be chosen and updated across all released package manifests and core's emitted `sdk.version` together under ADR-055. The current release workflow and `scripts/verify-sdk-release.mjs` enumerate only the four existing packages and would need separate changes before a React package can be verified or published.
+The `@spectro/protocol`, `@spectro/types`, `@spectro/core`, and `@spectro/browser` packages all report `latest` and `alpha` at `0.1.0-alpha.0` (their version lists also contain `0.0.0-stage`). Workspace source and the published declarations therefore disagree under the same version number. Closing #17 does not satisfy the roadmap's "#17 SDK release" dependency: `@spectro/react` must be built and verified against a new compatible SDK artifact, not against `0.1.0-alpha.0`. Existing published versions must not be republished or reused. This record does not invent a version; a future release selects a new alpha version set across changed package manifests and core's emitted `sdk.version` under ADR-055. The current release workflow and `scripts/verify-sdk-release.mjs` enumerate only the four existing packages and would need separate changes before a React package can be verified or published.
 
 ### Existing boundaries and constraints
 
 - **ADR-036 (browser lifecycle ownership).** The browser SDK owns session/page IDs, History wrappers, `popstate`/`hashchange` listeners, URL sanitization, `page_view`, and `page_route_change`. A React adapter must not patch History, create page IDs, or emit duplicate route/page events.
 - **ADR-037 and ADR-013 (error capture and server fingerprinting).** `captureException(value, options)` emits `manual_error`, defaults `handled` to `true`, and accepts only bounded `fingerprint` hints. Arbitrary thrown objects are never serialized. `packages/protocol/schemas/error.schema.json` has `additionalProperties: false` and no component-stack field. Final error normalization and fingerprinting remain server-side. `captureException` currently has no option or protocol carrier for a component-stack summary.
+- **React error boundaries and development builds.** React's error-boundary contract rethrows boundary-caught errors to `window` in development builds ([React Component `componentDidCatch`](https://react.dev/reference/react/Component#componentdidcatch)). The browser SDK's error runtime subscribes to capture-phase `window.error` (`packages/browser/src/error-runtime.ts`), so React 18 development with default automatic runtime capture can emit both `runtime_error` and the boundary's `manual_error`. The adapter's occurrence guard cannot stop the browser listener, and patching global listeners is forbidden. Deduplication behavior must therefore be mode-specific and tested rather than assumed.
 - **ADR-040 (interaction capture).** Browser interaction capture emits `element_click` and `form_submit` only when the target or a bounded ancestor carries a valid `data-spectro-monitor-id` matching `^[A-Za-z0-9_-]{1,120}$`. Element text, labels, accessible names, values, names, IDs, classes, HTML, and generated selectors are never captured. Any `aria-label` or semantic fallback would require superseding ADR-040 and is not authorized here.
 - **ADR-060 (identity controls).** `identify()` normalizes and bounds traits, emits one `user_identified` event only when the normalized identity snapshot changes, and never copies full traits onto routine events. `resetUser()` rotates anonymous identity and starts a fresh ADR-036 lifecycle. React hooks must delegate these semantics rather than duplicate them.
 - **ADR-055 and roadmap D3 (license scope).** ADR-055 licenses only `packages/browser`, `packages/core`, `packages/types`, and `packages/protocol` under MIT. The roadmap D3 decision note states that new public packages outside ADR-055, including `@spectro/react` in #21, require explicit package-level license resolution before npm publication. Issue #21's MIT request is not license approval; no repository-wide `LICENSE` file is authorized.
@@ -74,14 +78,15 @@ The recommendation is a small, framework-isolated adapter with explicit browser 
 
 **License recommendation:** MIT for `@spectro/react` only, matching the SDK packages, **only after an explicit package-level owner/license decision**. Until that decision is recorded, `packages/react` must not be created with a license file or `"license": "MIT"`, ADR-055 must not be read as covering five packages, and no repository-wide license may be added. If approved, package-level metadata and `LICENSE` would apply only to `packages/react`.
 
-**Build/loading recommendation:** `@spectro/react` is ESM-only (`exports` with `types` and `import`). An IIFE/global build of `@spectro/react` is not recommended:
+**Build/loading options:**
 
-- React 19 no longer ships UMD/global builds, and React applications already use a bundler or ESM toolchain;
-- an IIFE that externalizes a global React would be fragile and would narrow supported React versions;
-- an IIFE that bundles React would violate the peer-dependency contract and risk duplicate React instances and broken hooks;
-- the adapter adds no value without React, so a standalone script build would be dead weight.
+- **React package:** `@spectro/react` is ESM-only (`exports` with `types` and `import`). An IIFE/global build of `@spectro/react` is not recommended: React 19 no longer ships UMD/global builds; an IIFE externalizing global React would be fragile; an IIFE bundling React would violate the peer contract and risk duplicate React/hooks; and a standalone script build adds no value without React. Non-bundler React ESM would require an explicit import map for React, ReactDOM, the JSX runtime, and SDK artifacts; it is not claimed unless a static-HTML fixture verifies it.
+- **Non-bundler browser SDK — recommended scope addition (subject to approval):** the current `@spectro/browser` ESM imports bare package specifiers (for example `@spectro/core`, `uuid`, and `web-vitals`, including transitive dependency imports) and cannot run directly in a browser `<script type="module">` without a bundler or import map. Options are:
+  1. **Self-contained browser ESM and IIFE artifacts — recommended.** Add additive standalone artifacts for `@spectro/browser` that bundle their internal and external dependencies, contain no bare imports, expose the existing explicit `init`/`track`/`captureException`/`identify`/`resetUser`/`flush`/`destroy` surface, perform **no automatic `init()`**, embed no credentials, remain CSP-compatible, and track package version parity. Verify a native `<script type="module">` static-HTML fixture and a classic-script global fixture in a real browser; extend the release verifier for bundle contents, exports, and archive allowlists. `@spectro/react` itself stays ESM-only and bundler-oriented.
+  2. **Explicit import map against existing package ESM.** Document a pinned, self-hosted import map covering every bare and transitive specifier with a static-HTML consumer check. This avoids new artifacts but is more fragile for consumers; acceptable only as a documented fallback if verified.
+  3. **Defer non-bundler artifacts.** If deferred, record explicitly that Issue #21's non-bundler ESM/IIFE requirement is unmet and make no non-bundler support claim. Silent deferral is not acceptable.
 
-For non-bundler static sites, the useful candidate is a separately gated, self-contained IIFE/global build of **`@spectro/browser`** (not `@spectro/react`), exposing a single global with **no automatic `init()`**, no embedded credentials, CSP compatibility, version parity with the ESM package, and a real static-HTML consumer test. That is an additive distribution decision with its own release verification and operator gate; it must not block the React adapter. Any package publication still uses ADR-055's alpha flow, exact-version pinning, and immutable-version rules.
+Any package publication still uses ADR-055's alpha flow, exact-version pinning, and immutable-version rules.
 
 ### 2. Provider, identity, and tracking hooks
 
@@ -91,6 +96,7 @@ For non-bundler static sites, the useful candidate is a separately gated, self-c
 - Hooks such as `useSpectro()`, `useTrack()`, and `useIdentify()` return stable, memoized callbacks that delegate directly to the bound browser client or singleton functions. `useTrack()` returns `track(name, properties?)`; `useIdentify()` returns `identify(userId, traits?)` and `resetUser()`.
 - An optional declarative identity-sync hook (working name `useSpectroIdentity({ userId?, traits? })`) may call `identify()` in a client effect when `userId` is a non-empty string and the normalized identity changes. Passing `undefined`/`null` (auth loading or unknown state) does nothing; logout is an explicit `resetUser()` call, never an implicit effect cleanup or `null` transition.
 - Hooks must not reimplement normalization, trait ceilings, identity storage, `user_identified` deduplication, sampling, lifecycle, or error capture. They must not call capture/identify during render, log traits/user IDs, persist anything, or throw into React render. With no active or destroyed client, calls return `undefined`/no-op.
+- The module singleton belongs to the resolved `@spectro/browser` copy. Duplicate installed or bundled copies split singleton state, so consumers must resolve one browser SDK version and/or pass an explicit `client`; packed-consumer checks must cover this.
 
 **Alternatives rejected:**
 
@@ -118,11 +124,14 @@ For non-bundler static sites, the useful candidate is a separately gated, self-c
 4. **Overload `fingerprint` with component names — rejected.** It changes issue grouping and conflicts with server-owned fingerprinting under ADR-013/ADR-037.
 5. **Fold names into `message`, `name`, context tags, or a custom event — rejected.** It alters error semantics/fingerprints, duplicates error signals, weakens correlation, or overloads another schema surface.
 
-**Deduplication and failure semantics:**
+**Deduplication, development/production modes, and failure semantics:**
 
-- The boundary captures at most once per caught error occurrence. The guard is scoped to the boundary occurrence and reset cycle; it prevents duplicate `manual_error` events under StrictMode double rendering/effects, fallback re-renders, and repeated `componentDidCatch` calls, while allowing a genuinely new error after an explicit reset or remount.
-- Caught boundary errors are handled by React and must not also produce a browser `runtime_error`; implementation tests must prove one event in a real React DOM renderer. The adapter must not patch `window` listeners, React root callbacks, or router error handlers.
-- With `capture={false}`, the boundary performs no capture and only calls `onError`; applications must choose either boundary capture or their own manual capture. Arbitrary duplicate calls to `@spectro/browser`'s `captureException` are not deduplicated by this proposal; adding browser-level deduplication would be a separate SDK behavior decision if evidence requires it.
+- The boundary captures at most once per caught error occurrence. The guard is scoped to the boundary occurrence and reset cycle; it prevents duplicate `manual_error` events under StrictMode double rendering/effects, fallback re-renders, and repeated `componentDidCatch` calls, while allowing a genuinely new error after an explicit reset or remount. It cannot suppress events emitted by the browser's separate `window.error` listener.
+- **React 18 development with default runtime capture (`errors.captureRuntimeErrors` omitted/`true`):** React rethrows boundary-caught errors to `window`, so the browser may emit `runtime_error` in addition to the boundary's `manual_error`. Tests must cover and verify this build mode; documentation must state the duplicate risk and must not claim default single-event behavior until browser coordination is approved. The adapter must not patch `window` listeners or React root callbacks to hide it.
+- **React 18 production and React 19 development/production:** boundary-caught errors are expected to produce one `manual_error` and no `runtime_error`. Acceptance tests must verify React 18 and 19 development and production builds explicitly rather than assuming behavior from another mode; any observed duplicate requires the browser coordination decision below.
+- **Explicit duplicate-free opt-out available today:** initializing the browser SDK with the existing option `errors: { captureRuntimeErrors: false }` disables automatic `window.error` runtime capture while `captureException` remains available for boundary/manual capture. This drops unrelated global `window` runtime errors as well, so it is a documented trade-off rather than a silent default change or automatic production recommendation. Tests must cover the lost-global-error trade-off and ensure manual capture still reports once.
+- **Default duplicate-free support across React 18 development requires a separate browser coordination decision** before implementation (for example, an approved bounded same-error dedup/suppression contract between browser runtime capture and manual capture). It is not authorized or assumed here, and this proposal changes no default (`errors.captureRuntimeErrors` remains true by default).
+- With `capture={false}`, the boundary performs no capture and only calls `onError`; applications must choose either boundary capture or their own manual capture. Arbitrary duplicate calls to `@spectro/browser`'s `captureException` are not deduplicated by this proposal.
 - If no client is active, the SDK is destroyed, or `init()` failed, the boundary still catches and renders the fallback and makes no telemetry call. All adapter-internal exceptions are contained.
 
 ### 4. Lifecycle-aware router helpers
@@ -143,47 +152,60 @@ For non-bundler static sites, the useful candidate is a separately gated, self-c
 **Recommended:** keep ADR-040 unchanged and add only an explicit, pure annotation helper (working name `monitorProps(monitorId?)`) and component-library guidance:
 
 - If `monitorId` is a valid ADR-040 string (`^[A-Za-z0-9_-]{1,120}$`), return `{ 'data-spectro-monitor-id': monitorId }`; otherwise return an empty object.
-- Invalid or missing `monitorId` silently renders no attribute, without logging or echoing the rejected value (it could contain private text). Non-string runtime values are ignored.
+- Invalid or missing `monitorId` silently renders no attribute on that element, without logging or echoing the rejected value (it could contain private text). Non-string runtime values are ignored. It does not make a subtree unmonitored: ADR-040's ancestor/composed-path traversal still captures interactions from the nearest marked ancestor or form when one exists. A completely unmonitored subtree requires no marked ancestor in the composed path (or interaction capture disabled).
 - The helper renders an attribute only; it installs no listeners, wraps no click/submit handlers, and does not read children, text, `aria-label`, accessible names, input values, DOM IDs, classes, or selectors. The browser plugin remains the sole interaction capture owner and continues to capture only explicit, valid marked targets and bounded tag/role metadata.
-- Component libraries can accept an optional `monitorId?: string` prop and spread the returned props onto the actual button/form element. Missing/invalid `monitorId` means intentionally unmonitored.
+- Component libraries can accept an optional `monitorId?: string` prop and spread the returned props onto the actual button/form element. Missing/invalid `monitorId` adds no marker on that element; ancestor markers still apply under ADR-040.
 
 **Rejected/not authorized:** deriving monitor IDs or fallback identifiers from `aria-label`, text, roles, `id`, `name`, `placeholder`, `data-testid`, or other semantic attributes. Accessible names frequently contain emails, names, order numbers, or messages, and ADR-040 explicitly rejected accessible-name capture; this proposal rejects `aria-label` collection even as an opt-in. A future explicit allowlist-attribute strategy would require a new ADR superseding ADR-040 with privacy evidence and remains out of scope here.
 
 ### 6. Supported React versions
 
-- **Option A (recommended):** peer `react` range `^18.2.0 || ^19.0.0`, verified against React 18.2/18.3 and React 19 in unit, DOM, SSR, and packed-consumer tests, and type-checked with matching React 18 and 19 typings. This covers the installed base with stable hooks/context/error-boundary APIs and `useSyncExternalStore` availability; it does not add `react-dom` as a runtime dependency (tests use it as a dev dependency).
+- **Option A (recommended):** peer `react` range `^18.2.0 || ^19.0.0`, verified against React 18.2/18.3 and React 19 in development and production builds across unit, DOM, SSR, and packed-consumer tests, and type-checked with matching React 18 and 19 typings. This covers the installed base with stable hooks/context/error-boundary APIs and `useSyncExternalStore` availability; it does not add `react-dom` as a runtime dependency (tests use it as a dev dependency).
 - **Option B:** React 19 only (`^19.0.0`). Simpler, but excludes React 18 applications without measured justification.
 - **Option C:** React 17 and older. Requires extra legacy matrix work for no requested demand; rejected initially.
 
 The package targets web/DOM React renderers. It must not initialize browser tools during server rendering; SSR errors are framework/SSR-owned and React class boundaries do not catch them. React Native/native renderers are not claimed.
 
-## Operator gates and dependencies
+## Decision prerequisites, implementation verification, and release gates
 
-None of these gates has passed yet; they are separate decisions/actions rather than implications of this proposal.
+None of these has passed yet. Decisions, implementation verification, and operator release actions are separate; implementation tests do not require npm publication, and publication is not a prerequisite for implementation testing.
 
-1. **Architecture/package gate (this ADR).** Owner/architecture review accepts or rejects the package boundary, API and boundary recommendations; until accepted, status remains proposed.
-2. **Package-level license gate.** Explicit owner/license decision for `packages/react` (recommended MIT). ADR-055 remains scoped to four packages until an explicit decision; no repository-wide `LICENSE`; no license file or metadata before approval.
-3. **Compatible SDK release gate (#17 artifact).** Update all SDK package versions and core's emitted `sdk.version` together to a new reviewed alpha version, run `pnpm verify` and `pnpm sdk:verify`, and publish through the ADR-055 operator workflow. The current `0.1.0-alpha.0` artifact lacks `identify`/`resetUser` and must not be reused; npm versions are immutable. No version is invented by this record. Publication is a separate explicit operator action.
-4. **Protocol carrier gate (if component-stack transport is pursued).** A separate accepted protocol ADR defining schema, valid/invalid fixtures, strict validation, event-version compatibility, ingestion/processor rollout order, fingerprint isolation, and any query/API/Console/MCP exposure. No schema or protocol change is authorized by ADR-064.
-5. **Browser additive API gate (if recommended router sync is pursued).** Approval of the additive browser route-change method and its tests, including unchanged-URL deduplication, lifecycle-disabled no-op, sanitization, error containment, and no duplicate page events. The four MIT packages remain framework-independent.
-6. **Release verification/automation gate.** Extend `scripts/verify-sdk-release.mjs` and release workflow/package lists for `@spectro/react` (and optional browser IIFE) only after implementation is authorized; configure npm package ownership/trusted publishing according to ADR-055; keep `alpha` publication manual and explicit. No workflow, script, or npm publication change is authorized here.
-7. **Optional non-bundler IIFE gate.** Separate decision and verification for a self-contained `@spectro/browser` global artifact; `@spectro/react` does not ship IIFE.
+### Decision prerequisites (before implementation)
+
+- **D1 — Architecture/package acceptance.** Owner/architecture review accepts or rejects this ADR's package boundary, options, and recommendations; until accepted, status remains proposed.
+- **D2 — Package-level license decision.** Explicit owner/license decision for `packages/react` (recommended MIT) before package creation/metadata/license files or publication. ADR-055 remains scoped to four packages until that decision; no repository-wide `LICENSE`.
+- **D3 — Component-stack transport choice.** Separate accepted protocol ADR if component-stack transport is pursued, or explicit error-only fallback recorded; no schema or protocol change is authorized by ADR-064.
+- **D4 — Router sync choice.** Approval of the additive browser route-change API and tests, or explicit History-only fallback without the new API.
+- **D5 — Browser error coordination (conditional).** If default duplicate-free capture in React 18 development is required, a separate accepted browser coordination decision (for example bounded same-error dedup/suppression) must precede that implementation. Otherwise document the React 18 development duplicate and the explicit `errors: { captureRuntimeErrors: false }` trade-off; no default changes silently.
+- **D6 — Non-bundler distribution scope.** Decide between self-contained `@spectro/browser` ESM + IIFE artifacts (recommended), verified explicit import-map documentation, or explicit deferral recorded as an unmet Issue #21 non-bundler requirement.
+
+D1 and D2 gate package creation; D3–D6 must be resolved before the corresponding implementation item or capability claim, not necessarily before unrelated adapter work.
+
+### Implementation and verification (after relevant prerequisites; no publication)
+
+Implement the approved browser-owned additive changes (route API and/or error coordination if approved), standalone browser artifacts if approved, and `packages/react`; extend local release verification tooling for packed-tarball checks as a reviewed implementation change. Pass the companion plan's test matrix at the narrowest layers, including React 18/19 development/production error modes, SSR/StrictMode, router fixtures, interaction ancestor/unmarked cases, packed independent consumers with single React and single `@spectro/browser` resolution, and non-bundler static-HTML fixtures if in scope. Prepare a candidate new alpha version set across changed package manifests and core's emitted `sdk.version`; verify local packed tarballs in an outside consumer. Do not publish, republish, or reuse existing published versions such as `0.1.0-alpha.0`.
+
+### Later release gates (separate operator authorization)
+
+- **R1 — Release verification/automation updates.** Reviewed changes to `scripts/verify-sdk-release.mjs`, release workflow package list/order, package ownership/trusted publisher configuration under ADR-055; keep `alpha` publication manual and explicit.
+- **R2 — Compatible SDK release.** Operator publishes a new reviewed alpha version set containing the ADR-060 browser APIs and related package updates through ADR-055 after artifact review; existing `0.1.0-alpha.0` is never republished or reused. No version is invented here.
+- **R3 — Package publication.** `@spectro/react` (and approved standalone browser artifacts) may be published only after D2 license decision, compatible SDK release, artifact review, and fresh independent-consumer verification. Published versions are immutable; correct faults by deprecating and publishing a new reviewed version, not by reusing versions.
 
 ## Compatibility and consequences
 
-- This proposal is additive and introduces no runtime effect by itself. A React package alone does not change the Event Protocol, ingestion, processing, storage, query, or Console. Component-stack transport would require the protocol gate; router sync requires the browser additive API gate.
+- This proposal is additive and introduces no runtime effect by itself. A React package alone does not change the Event Protocol, ingestion, processing, storage, query, or Console. Component-stack transport would require D3; router sync requires D4; default duplicate-free React 18 development capture requires D5.
 - `@spectro/react` compatibility is tied to a new SDK artifact containing the ADR-060 APIs. The published `0.1.0-alpha.0` declarations cannot satisfy the adapter. Consumers must pin exact alpha versions and keep the React package's `@spectro/browser` dependency aligned with the reviewed release set.
-- Existing four packages remain MIT and framework-free; `@spectro/react` licensing remains undecided until the explicit license gate. No repository-wide license is created or implied.
+- Existing four packages remain MIT and framework-free; `@spectro/react` licensing remains undecided until D2. No repository-wide license is created or implied. Any legal effects of publication are for the owner and counsel; this proposal makes no legal conclusion.
 - Hooks delegate to browser-owned identity/error/lifecycle semantics; React must never become the owner of session/page/error normalization or interaction capture. Component-stack summaries remain private and bounded, and are not sent until a protocol carrier is approved.
-- Supported matrix and strict TypeScript declarations become public compatibility surfaces; tests must cover SSR-safe import, StrictMode, teardown, deduplication, failure containment, privacy canaries, packed independent consumption, and browser/keyboard interaction behavior.
-- Main risks: stale npm artifact/version confusion, double error or page events in React StrictMode/React 19 root error hooks, router timing races, convenience props weakening explicit interaction consent, accidental license/publication expansion, bundle duplication of React, and protocol creep through overloading existing error fields.
+- Supported matrix and strict TypeScript declarations become public compatibility surfaces; tests must cover SSR-safe import, StrictMode, teardown, deduplication, failure containment, privacy canaries, packed independent consumption, non-bundler distribution if approved, and browser/keyboard interaction behavior.
+- Main risks: stale npm artifact/version confusion, duplicated error events in React development builds, double page events in StrictMode/router races, router timing races, convenience props weakening explicit interaction consent, accidental license/publication expansion, duplicate React or `@spectro/browser` copies splitting hooks/singleton state, and protocol creep through overloading existing error fields.
 
 ## Migration and rollback
 
 - **Adoption migration:** no existing application, protocol, ingestion, processor, or storage migration is required by the package proposal. Future adoption follows the companion plan's sequence: compatible SDK release, explicit browser `init()`, optional provider/hooks, boundary, router sync, explicit `monitorId`, and packed-consumer verification. Applications can adopt incrementally and remove the adapter without losing existing browser SDK telemetry.
 - **Rejection before implementation:** rejecting or deferring this proposal leaves no code, package, license, workflow, or registry state to roll back.
-- **Implementation rollback:** removing the React package dependency returns applications to `@spectro/browser` plus a manual boundary; browser package instrumentation remains intact. Removing monitor attributes leaves them inert per ADR-040. Router sync and component-stack emission can stop without storage migration; an additive optional protocol field must remain safely ignored by ingestion/processing or follow the protocol ADR's rollback plan. Unmounting/removing React components must not require or trigger browser `destroy()`.
-- **Release rollback:** published npm versions are immutable. Correct a faulty release by deprecating the faulty version and publishing a new reviewed alpha version; never unpublish or reuse `0.1.0-alpha.0` or a later version. Once an MIT-licensed package version is published, its license grant cannot be revoked for copies already distributed; stop further publication and publish a corrected version if needed.
+- **Implementation rollback:** removing the React package dependency returns applications to `@spectro/browser` plus a manual boundary; browser package instrumentation remains intact. Removing monitor attributes leaves them inert per ADR-040. Router sync, browser coordination changes, and component-stack emission can stop without storage migration; additive optional protocol fields must remain safely ignored by ingestion/processing or follow the protocol ADR's rollback plan. Unmounting/removing React components must not require or trigger browser `destroy()`. Applications opting into `errors: { captureRuntimeErrors: false }` can restore the default to recover automatic runtime errors.
+- **Release rollback:** published npm versions are immutable. Correct a faulty release by deprecating the faulty version and publishing a new reviewed alpha version; do not reuse an existing published version. Legal or licensing effects of published versions are for the owner and counsel; operationally, stop further publication until the owner authorizes a corrected forward release.
 
 ## References
 
@@ -191,6 +213,7 @@ None of these gates has passed yet; they are separate decisions/actions rather t
 - [Issue #17: identity, hooks, sampling, and trace context](https://github.com/spectro-hq/spectro/issues/17)
 - [Post-Alpha Roadmap, WS-2B and D3](../architecture/POST_ALPHA_ROADMAP_2026-12.md)
 - [Proposed companion plan: React adapter implementation and test plan](../architecture/REACT_ADAPTER_PLAN_2026-12.md)
+- [React Component `componentDidCatch` development rethrow behavior](https://react.dev/reference/react/Component#componentdidcatch)
 - [ADR-055: MIT SDK packages and alpha releases](./ADR-055_SDK_LICENSE_AND_ALPHA_RELEASE.md)
 - [ADR-060: Browser SDK identity, beforeSend, sampling, and W3C traceparent](./ADR-060_SDK_IDENTITY_HOOKS_SAMPLING_AND_TRACE.md)
 - [ADR-036: Browser session and page lifecycle](./ADR-036_BROWSER_SESSION_PAGE_LIFECYCLE.md)
