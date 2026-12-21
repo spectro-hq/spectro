@@ -1,0 +1,56 @@
+name: spectro-issue20
+
+services:
+  nats:
+    image: nats:2.14.6-alpine
+    command: ['--jetstream', '--store_dir', '/data', '--http_port', '8222']
+    ports:
+      - '${SPECTRO_ISSUE20_NATS_PORT:-14222}:4222'
+      - '${SPECTRO_ISSUE20_NATS_MONITOR_PORT:-18222}:8222'
+    volumes:
+      - issue20-nats-data:/data
+    healthcheck:
+      test: ['CMD', 'wget', '--quiet', '--output-document=-', 'http://localhost:8222/healthz']
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.3.33.24-alpine
+    environment:
+      CLICKHOUSE_DB: spectro
+      CLICKHOUSE_USER: spectro
+      CLICKHOUSE_PASSWORD: spectro_local
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+    ports:
+      - '${SPECTRO_ISSUE20_CLICKHOUSE_PORT:-18123}:8123'
+      - '${SPECTRO_ISSUE20_CLICKHOUSE_NATIVE_PORT:-19000}:9000'
+    volumes:
+      - issue20-clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD', 'wget', '--quiet', '--output-document=-', 'http://127.0.0.1:8123/ping']
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: spectro
+      POSTGRES_USER: spectro
+      POSTGRES_PASSWORD: spectro_local
+    ports:
+      - '${SPECTRO_ISSUE20_POSTGRES_PORT:-15432}:5432'
+    volumes:
+      - issue20-postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U spectro -d spectro']
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+volumes:
+  issue20-nats-data:
+  issue20-clickhouse-data:
+  issue20-postgres-data:
