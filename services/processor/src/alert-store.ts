@@ -57,6 +57,7 @@ export async function queueSourceAlert(
       AND attached.project_id = rule.project_id AND attached.environment = rule.environment
       AND channel.project_id = rule.project_id AND channel.environment = rule.environment
     ORDER BY rule.id, channel.id
+    FOR UPDATE OF rule
   `;
   const [clock] = await sql<{ readonly now: Date }[]>`SELECT transaction_timestamp() AS now`;
   const now = clock?.now ?? new Date();

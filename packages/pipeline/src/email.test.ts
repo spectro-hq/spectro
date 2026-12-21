@@ -3,7 +3,7 @@ import { once } from 'node:events';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { SmtpEmailDeliveryPort } from './email.js';
+import { createSmtpEmailDeliveryPortFromEnv, SmtpEmailDeliveryPort } from './email.js';
 
 const servers = new Set<Server>();
 afterEach(async () => {
@@ -61,6 +61,40 @@ async function localSmtpServer(): Promise<{ readonly port: number; readonly mess
 }
 
 describe('SMTP EmailDeliveryPort', () => {
+  it('normalizes blank Compose optionals, applies port defaults, and omits blank credentials', async () => {
+    const minimal = {
+      SPECTRO_SMTP_HOST: 'smtp.example.test',
+      SPECTRO_EMAIL_FROM: 'alerts@spectro.test',
+      SPECTRO_SMTP_PORT: '',
+      SPECTRO_SMTP_SECURE: '',
+      SPECTRO_SMTP_REQUIRE_TLS: '',
+      SPECTRO_SMTP_USERNAME: '',
+      SPECTRO_SMTP_PASSWORD: '',
+    };
+    const defaultPort = createSmtpEmailDeliveryPortFromEnv(minimal);
+    expect(defaultPort).toBeDefined();
+    await defaultPort?.close();
+    const implicitTls = createSmtpEmailDeliveryPortFromEnv({
+      ...minimal,
+      SPECTRO_SMTP_SECURE: 'true',
+    });
+    expect(implicitTls).toBeDefined();
+    await implicitTls?.close();
+
+    const smtp = await localSmtpServer();
+    const port = createSmtpEmailDeliveryPortFromEnv({
+      ...minimal,
+      SPECTRO_SMTP_HOST: '127.0.0.1',
+      SPECTRO_SMTP_PORT: String(smtp.port),
+      SPECTRO_SMTP_REQUIRE_TLS: 'false',
+    });
+    expect(port).toBeDefined();
+    if (port === undefined) throw new Error('SMTP adapter was not configured');
+    await port.send({ to: 'person@example.test', subject: 'Minimal configuration', text: 'test' });
+    await port.close();
+    expect(smtp.messages).toHaveLength(1);
+  });
+
   it('delivers through a real local SMTP exchange with bounded text and closes cleanly', async () => {
     const smtp = await localSmtpServer();
     const port = new SmtpEmailDeliveryPort({

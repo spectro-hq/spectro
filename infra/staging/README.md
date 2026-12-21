@@ -21,7 +21,7 @@ docker compose -f infra/staging/compose.yaml up -d
 docker compose -f infra/staging/compose.yaml ps
 ```
 
-Compose reads `.env` adjacent to its first configuration file. PostgreSQL bootstrap creates scoped roles only on a fresh volume. The migration job uses the API schema-owner account and its ordered ledger. The grant job then permits ingestion to read only `project_write_keys`. ClickHouse bootstrap creates the event table and separate SELECT/INSERT users only on a fresh volume. Never change generated database passwords in `.env` without an explicit database credential rotation; restarting containers does not update persisted users.
+Compose reads `.env` adjacent to its first configuration file. PostgreSQL bootstrap creates scoped roles only on a fresh volume. The migration job uses the API schema-owner account and its ordered ledger. The grant job then permits ingestion to read only `project_write_keys`. ClickHouse bootstrap creates the event table and separate SELECT/INSERT users only on a fresh volume; the processor has both privileges only on `spectro.events_v1` for durable writes and bounded threshold reads. Rolling deployment applies `clickhouse-alert-grants.sql` to upgrade existing volumes with the idempotent processor SELECT grant without recreating users or data containers. Never change generated database passwords in `.env` without an explicit database credential rotation; restarting containers does not update persisted users.
 
 Caddy serves the static landing page at `/`, the built console SPA under `/app/`, and routes `/v1/*` to the API on the Console HTTPS host.
 

@@ -138,6 +138,14 @@ for file in "$migrations_dir"/*.sql; do
     sh -c 'exec clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --multiquery' \
     < "$file"
 done
+# Existing volumes do not rerun bootstrap. Apply the idempotent, table-scoped
+# ADR-062 processor SELECT grant without recreating ClickHouse or its users.
+grant_file=$release_dir/infra/staging/clickhouse-alert-grants.sql
+if [ -f "$grant_file" ]; then
+  docker exec -i spectro-staging-clickhouse-1 \
+    sh -c 'exec clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --multiquery' \
+    < "$grant_file"
+fi
 EOS
 
 printf 'Rolling %s\n' "$app_services"

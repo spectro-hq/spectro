@@ -26,7 +26,7 @@ The three rule types are exactly:
 - `issue_regression`: the atomic resolved-to-open transition above;
 - `threshold`: `error_count`, `http_5xx_failure_rate`, or `web_vital_poor_ratio` over fixed 60/300/900/1800/3600-second windows, with minimum samples, comparison, threshold, cadence, and cooldown.
 
-Cadence cannot exceed its window. Ratio thresholds are between zero and one. Cooldown is 60–86400 seconds. Threshold queries are fixed parameterized aggregates with ClickHouse time/thread/read-byte guards; there is no custom expression or SQL input. Delivery idempotency includes rule ID, rule revision, source event or evaluation window, and channel. Cooldown and disabled-destination suppressions retain delivery audit rows.
+Cadence cannot exceed its window. Ratio thresholds are between zero and one. Cooldown is 60–86400 seconds. Threshold queries are fixed parameterized `FINAL` aggregates with ClickHouse time/thread/read-row/read-byte/overflow guards; `FINAL` prevents unmerged broker duplicates from changing counts, ratios, or minimum samples. The scheduler selects only due rules and rotates failed attempts behind other due work. Source-alert rule rows are locked in fixed order before cooldown decisions. There is no custom expression or SQL input. Delivery idempotency includes rule ID, rule revision, source event or evaluation window, and channel. Cooldown and disabled-destination suppressions retain delivery audit rows.
 
 Management routes are rooted at `/v1/projects/:projectId/environments/:environment`:
 
@@ -69,7 +69,7 @@ Production refuses SMTP without TLS. With no SMTP settings, email alerts remain 
 
 ## Delivery states and operations
 
-`queued → sending → delivered` is the success path. Retryable provider/HTTP 429/5xx/timeout failures become `retrying` with bounded exponential backoff and jitter. The same row and idempotency key are reused, up to five attempts. Nonretryable destination/validation/HTTP failures become `failed`. Sending leases expire after at most five minutes (60 seconds by default), allowing another worker to recover a crashed attempt without creating a new logical delivery. Only safe error codes are stored; provider response bodies and secrets are not logged.
+`queued → sending → delivered` is the success path. Retryable provider/HTTP 429/5xx/timeout failures become `retrying` with bounded exponential backoff and jitter. The same row and idempotency key are reused, up to five attempts. Nonretryable destination/validation/HTTP failures become `failed`. Each item is claimed immediately before its own send rather than pre-claiming a batch. The worker atomically rechecks lease ownership and rule/channel authorization before external I/O, so slow earlier requests cannot expire unstarted tail claims and revocation suppresses unstarted work. Sending leases expire after at most five minutes (60 seconds by default), allowing another worker to recover a crashed attempt without creating a new logical delivery. An expired fifth-attempt lease becomes `failed / attempts_exhausted` instead of remaining stuck. Only safe error codes are stored; provider response bodies and secrets are not logged.
 
 Rollback switches are independent:
 
@@ -89,7 +89,7 @@ Apply `011_proactive_alerting_and_notifications.sql` with the normal ledger comm
 pnpm --filter @spectro/api migrate
 ```
 
-Preexisting staging `.env` files must gain a newly generated `SPECTRO_ALERT_SECRET_KEY` before API/processor startup; the staging prepare script generates it for new environments and refuses to rotate existing credentials. Back up PostgreSQL before migration. The existing custom-format `pg_dump` includes observations, encrypted channels, rules, deliveries, history, and audit. Restore into an isolated database, then run `scripts/staging-postgres-verify.sql` and `scripts/staging-postgres-permissions-drill.sql`. Ingestion retains SELECT only on `project_write_keys` and has no alert-table privileges.
+Preexisting staging `.env` files must gain a newly generated `SPECTRO_ALERT_SECRET_KEY` before API/processor startup; the staging prepare script generates it for new environments and refuses to rotate existing credentials. The ClickHouse processor role requires INSERT and SELECT only on `spectro.events_v1` for durable writes and fixed threshold reads. Fresh bootstrap grants both; rolling deployment also applies `infra/staging/clickhouse-alert-grants.sql` so existing volumes receive the idempotent SELECT grant without recreating users or containers. Back up PostgreSQL before migration. The existing custom-format `pg_dump` includes observations, encrypted channels, rules, deliveries, history, and audit. Restore into an isolated database, then run `scripts/staging-postgres-verify.sql` and `scripts/staging-postgres-permissions-drill.sql`. Ingestion retains SELECT only on `project_write_keys` and has no alert-table privileges.
 
 Verification:
 

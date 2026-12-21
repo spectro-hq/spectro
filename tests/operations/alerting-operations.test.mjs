@@ -43,6 +43,73 @@ test('ADR-062 migration and recovery checks cover every new control-plane table'
   assert.match(verify, /011_proactive|control_plane_migrations/);
 });
 
+test('staging grants only event-table SELECT to the processor and upgrades existing volumes', () => {
+  const bootstrap = readFileSync(
+    new URL('../../infra/staging/clickhouse-init.sh', import.meta.url),
+    'utf8',
+  );
+  const grants = readFileSync(
+    new URL('../../infra/staging/clickhouse-alert-grants.sql', import.meta.url),
+    'utf8',
+  );
+  const deploy = readFileSync(new URL('../../scripts/deploy-staging.sh', import.meta.url), 'utf8');
+  assert.match(bootstrap, /GRANT INSERT, SELECT ON spectro\.events_v1 TO spectro_processor/);
+  assert.match(grants, /^GRANT SELECT ON spectro\.events_v1 TO spectro_processor;/m);
+  assert.doesNotMatch(grants, /GRANT SELECT ON \*\.\*/);
+  assert.ok(deploy.includes('infra/staging/clickhouse-alert-grants.sql'));
+  assert.ok(deploy.indexOf('clickhouse-alert-grants.sql') < deploy.indexOf('Rolling %s'));
+});
+
+test('minimal Compose SMTP environment starts with blank optional port and credentials', () => {
+  const environment = {
+    ...process.env,
+    POSTGRES_ADMIN_PASSWORD: 'synthetic-admin',
+    POSTGRES_API_PASSWORD: 'synthetic-api',
+    POSTGRES_INGEST_PASSWORD: 'synthetic-ingest',
+    CLICKHOUSE_ADMIN_PASSWORD: 'synthetic-clickhouse-admin',
+    CLICKHOUSE_API_PASSWORD: 'synthetic-clickhouse-api',
+    CLICKHOUSE_PROCESSOR_PASSWORD: 'synthetic-clickhouse-processor',
+    NATS_INGEST_PASSWORD: 'synthetic-nats-ingest',
+    NATS_PROCESSOR_PASSWORD: 'synthetic-nats-processor',
+    CONSOLE_HOST: 'console.example.test',
+    INGEST_HOST: 'ingest.example.test',
+    SPECTRO_AUTH_CSRF_SECRET: 'synthetic-csrf',
+    SPECTRO_ALERT_SECRET_KEY: 'c3ludGhldGljLWFsZXJ0LWtleS0zMi1ieXRlcyE=',
+    SPECTRO_OIDC_ISSUER: 'https://issuer.example.test/',
+    SPECTRO_OIDC_CLIENT_ID: 'synthetic-client',
+    SPECTRO_OIDC_CLIENT_SECRET: 'synthetic-oidc',
+    SPECTRO_SMTP_HOST: 'smtp.example.test',
+    SPECTRO_EMAIL_FROM: 'alerts@example.test',
+  };
+  const config = spawnSync(
+    'docker',
+    ['compose', '-f', 'infra/staging/compose.yaml', 'config', '--format', 'json'],
+    { cwd: new URL('../..', import.meta.url), env: environment, encoding: 'utf8' },
+  );
+  assert.equal(config.status, 0, config.stderr);
+  const processorEnvironment = JSON.parse(config.stdout).services.processor.environment;
+  assert.equal(processorEnvironment.SPECTRO_SMTP_PORT, '');
+  assert.equal(processorEnvironment.SPECTRO_SMTP_USERNAME, '');
+  assert.equal(processorEnvironment.SPECTRO_SMTP_PASSWORD, '');
+  const startup = spawnSync(
+    'pnpm',
+    [
+      '--filter',
+      '@spectro/pipeline',
+      'exec',
+      'tsx',
+      '-e',
+      "import { createSmtpEmailDeliveryPortFromEnv } from './src/email.ts'; const port = createSmtpEmailDeliveryPortFromEnv(JSON.parse(process.env.SPECTRO_TEST_SMTP_ENV)); if (!port) throw new Error('missing adapter'); void port.close();",
+    ],
+    {
+      cwd: new URL('../..', import.meta.url),
+      env: { ...environment, SPECTRO_TEST_SMTP_ENV: JSON.stringify(processorEnvironment) },
+      encoding: 'utf8',
+    },
+  );
+  assert.equal(startup.status, 0, startup.stderr);
+});
+
 test('staging Compose accepts independent alert encryption and optional SMTP configuration', () => {
   const result = spawnSync(
     'docker',

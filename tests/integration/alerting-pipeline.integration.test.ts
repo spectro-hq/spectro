@@ -19,6 +19,7 @@ import {
   createErrorFingerprint,
   PostgresIssueOccurrenceObserver,
   PROCESSING_VERSION,
+  type AlertMetricsClient,
   type ProcessedEvent,
 } from '@spectro/processor';
 import {
@@ -38,6 +39,7 @@ const organizationId = `org_reg_${suffix}`;
 const projectId = `prj_reg_${suffix}`;
 const ownerId = `usr_reg_${suffix}`;
 const environment = 'production';
+const thresholdEnvironment = 'threshold';
 const secretBox = new NotificationSecretBox('c'.repeat(64));
 const sql = postgres(
   process.env.SPECTRO_POSTGRES_URL ?? 'postgres://spectro:spectro_local@127.0.0.1:5432/spectro',
@@ -49,6 +51,12 @@ const clickhouse = createClient({
   password: process.env.SPECTRO_CLICKHOUSE_PASSWORD ?? 'spectro_local',
   database: process.env.SPECTRO_CLICKHOUSE_DATABASE ?? 'spectro',
 });
+const processorClickhouse = createClient({
+  url: process.env.SPECTRO_CLICKHOUSE_URL ?? 'http://localhost:8123',
+  username: 'spectro_processor',
+  password: 'spectro_processor_test_only',
+  database: process.env.SPECTRO_CLICKHOUSE_DATABASE ?? 'spectro',
+});
 const lifecycle = new PostgresIssueLifecycleStore(sql);
 const alerting = new PostgresAlertingStore(sql, secretBox);
 const observer = new PostgresIssueOccurrenceObserver(sql, 300_000);
@@ -56,9 +64,16 @@ const writer = new ClickHouseProcessedEventWriter(clickhouse);
 let connection: NatsConnection;
 let channelId = '';
 let regressionRuleId = '';
+let thresholdChannelId = '';
 const thresholdRuleIds: string[] = [];
 const fingerprint = (name: string): string =>
   createHash('sha256').update(`${suffix}:${name}`).digest('hex').slice(0, 32);
+
+function deliveryIdFromText(text: string): string {
+  const id = /Delivery: (dlv_[A-Za-z0-9_-]+)/.exec(text)?.[1];
+  if (id === undefined) throw new Error('Missing delivery ID in test message');
+  return id;
+}
 
 function errorEvent(input: {
   readonly id?: string;
@@ -171,7 +186,7 @@ function metricEvent(input: {
     context: {
       sdk: { name: '@spectro/integration-test', version: '1.0.0' },
       project: { id: projectId },
-      environment,
+      environment: thresholdEnvironment,
     },
   } as const;
   const event: SpectroEvent =
@@ -223,11 +238,19 @@ function metricEvent(input: {
 
 describeIntegration('ADR-062 real regression and alert delivery boundaries', () => {
   beforeAll(async () => {
+    await clickhouse.command({
+      query:
+        "CREATE USER spectro_processor IDENTIFIED WITH sha256_password BY 'spectro_processor_test_only'",
+    });
+    await clickhouse.command({
+      query: 'GRANT INSERT, SELECT ON spectro.events_v1 TO spectro_processor',
+    });
     await sql`INSERT INTO console_users (id, email) VALUES (${ownerId}, ${`${ownerId}@example.test`})`;
     await sql`INSERT INTO organizations (id, name) VALUES (${organizationId}, 'Regression integration')`;
     await sql`INSERT INTO organization_memberships (organization_id, user_id, role) VALUES (${organizationId}, ${ownerId}, 'owner')`;
     await sql`INSERT INTO projects (id, organization_id, name) VALUES (${projectId}, ${organizationId}, 'Regression project')`;
-    await sql`INSERT INTO project_environments (project_id, name) VALUES (${projectId}, ${environment})`;
+    await sql`INSERT INTO project_environments (project_id, name) VALUES
+      (${projectId}, ${environment}), (${projectId}, ${thresholdEnvironment})`;
     const scope = { userId: ownerId, projectId, environment };
     const channel = await alerting.createChannel({
       ...scope,
@@ -271,6 +294,8 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
     await sql`DELETE FROM console_users WHERE id = ${ownerId}`;
     await connection?.drain();
     await sql.end();
+    await processorClickhouse.close();
+    await clickhouse.command({ query: 'DROP USER IF EXISTS spectro_processor' });
     await clickhouse.close();
   });
 
@@ -474,16 +499,45 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
       channelIds: [channelId],
       config: { cooldownSeconds: 300 },
     });
-    const fp = fingerprint('new-issue');
-    const event = errorEvent({ fingerprint: fp, admittedAt: Date.now() });
-    expect(await observer.observe(event)).toBe('new_issue');
-    expect(await observer.observe(event)).toBe('observed');
-    const [newIssue] = await sql<{ count: number }[]>`
-      SELECT count(*)::int AS count FROM alert_deliveries
-      WHERE project_id = ${projectId} AND fingerprint = ${fp} AND rule_type = 'new_issue'
+    const first = errorEvent({
+      fingerprint: fingerprint('new-issue-race-a'),
+      admittedAt: Date.now(),
+    });
+    const second = errorEvent({
+      fingerprint: fingerprint('new-issue-race-b'),
+      admittedAt: Date.now(),
+    });
+    expect(await Promise.all([observer.observe(first), observer.observe(second)])).toEqual([
+      'new_issue',
+      'new_issue',
+    ]);
+    expect(await Promise.all([observer.observe(first), observer.observe(second)])).toEqual([
+      'observed',
+      'observed',
+    ]);
+    const states = await sql<{ state: string; count: number }[]>`
+      SELECT state, count(*)::int AS count FROM alert_deliveries
+      WHERE project_id = ${projectId} AND source_event_id IN (
+        ${first.event.id}, ${second.event.id}
+      ) AND rule_type = 'new_issue'
+      GROUP BY state
     `;
-    expect(newIssue?.count).toBe(1);
+    expect(states).toEqual(
+      expect.arrayContaining([
+        { state: 'queued', count: 1 },
+        { state: 'suppressed', count: 1 },
+      ]),
+    );
+    expect(states).toHaveLength(2);
 
+    const thresholdScope = { userId: ownerId, projectId, environment: thresholdEnvironment };
+    const thresholdChannel = await alerting.createChannel({
+      ...thresholdScope,
+      type: 'email',
+      label: 'Restricted threshold email',
+      secret: { type: 'email', to: 'alerts@example.test' },
+    });
+    thresholdChannelId = thresholdChannel.id;
     const configs = [
       { metric: 'error_count', threshold: 0, minimumSamples: 1 },
       { metric: 'http_5xx_failure_rate', threshold: 0.4, minimumSamples: 2 },
@@ -492,10 +546,10 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
     for (const config of configs) {
       // oxlint-disable-next-line no-await-in-loop -- rules are created sequentially in a bounded fixture.
       const rule = await alerting.createRule({
-        ...scope,
+        ...thresholdScope,
         type: 'threshold',
         label: config.metric,
-        channelIds: [channelId],
+        channelIds: [thresholdChannelId],
         config: {
           ...config,
           comparison: 'gt',
@@ -506,20 +560,20 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
       });
       thresholdRuleIds.push(rule.id);
     }
-    let now = Math.floor(Date.now() / 60_000) * 60_000;
+    let now = Math.floor(Date.now() / 60_000) * 60_000 + 60_000;
+    const firstWindowEnd = new Date(now).toISOString();
     const appendMetrics = async (timestamp: number): Promise<void> => {
-      await writer.append([
-        metricEvent({ type: 'error', timestamp }),
-        metricEvent({ type: 'network', timestamp, status: 503 }),
-        metricEvent({ type: 'network', timestamp, status: 200 }),
-        metricEvent({ type: 'performance', timestamp, rating: 'poor' }),
-        metricEvent({ type: 'performance', timestamp, rating: 'good' }),
-      ]);
+      const error = metricEvent({ type: 'error', timestamp });
+      const failure = metricEvent({ type: 'network', timestamp, status: 503 });
+      const success = metricEvent({ type: 'network', timestamp, status: 200 });
+      const poor = metricEvent({ type: 'performance', timestamp, rating: 'poor' });
+      const good = metricEvent({ type: 'performance', timestamp, rating: 'good' });
+      // Simulate ACK-loss duplicates before ReplacingMergeTree has merged parts.
+      await writer.append([error, error, failure, failure, success, poor, poor, good]);
     };
-    await appendMetrics(now - 30_000);
     const worker = new AlertDeliveryWorker({
       sql,
-      clickhouse,
+      clickhouse: processorClickhouse,
       gateway: new NotificationDeliveryGateway({
         publicOrigin: 'https://console.example',
         email: { send: async () => {} },
@@ -527,38 +581,114 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
       secrets: secretBox,
       clock: () => now,
     });
-    expect(await worker.evaluateThresholds()).toEqual({ evaluated: 3, evaluationErrors: 0 });
-    expect(await worker.evaluateThresholds()).toEqual({ evaluated: 0, evaluationErrors: 0 });
-    const [queued] = await sql<{ count: number }[]>`
-      SELECT count(*)::int AS count FROM alert_deliveries
-      WHERE rule_id IN ${sql(thresholdRuleIds)} AND state = 'queued'
-    `;
-    expect(queued?.count).toBe(3);
+    await clickhouse.command({ query: 'SYSTEM STOP MERGES spectro.events_v1' });
+    try {
+      await appendMetrics(now - 30_000);
+      expect(await worker.evaluateThresholds()).toEqual({ evaluated: 3, evaluationErrors: 0 });
+      expect(await worker.evaluateThresholds()).toEqual({ evaluated: 0, evaluationErrors: 0 });
+      const [queued] = await sql<{ count: number }[]>`
+        SELECT count(*)::int AS count FROM alert_deliveries
+        WHERE rule_id IN ${sql(thresholdRuleIds)} AND state = 'queued'
+      `;
+      expect(queued?.count).toBe(3);
+      const metrics = await sql<{ metric: string; samples: string; value: string }[]>`
+        SELECT payload_json->>'metric' AS metric, payload_json->>'sampleCount' AS samples,
+          payload_json->>'value' AS value
+        FROM alert_deliveries
+        WHERE rule_id IN ${sql(thresholdRuleIds)} AND window_end = ${firstWindowEnd}
+      `;
+      expect(metrics).toEqual(
+        expect.arrayContaining([
+          { metric: 'error_count', samples: '1', value: '1' },
+          { metric: 'http_5xx_failure_rate', samples: '2', value: '0.5' },
+          { metric: 'web_vital_poor_ratio', samples: '2', value: '0.5' },
+        ]),
+      );
 
-    now += 60_000;
-    await appendMetrics(now - 30_000);
-    expect(await worker.evaluateThresholds()).toEqual({ evaluated: 3, evaluationErrors: 0 });
-    const [suppressed] = await sql<{ count: number }[]>`
-      SELECT count(*)::int AS count FROM alert_deliveries
-      WHERE rule_id IN ${sql(thresholdRuleIds)} AND state = 'suppressed'
+      now += 60_000;
+      await appendMetrics(now - 30_000);
+      expect(await worker.evaluateThresholds()).toEqual({ evaluated: 3, evaluationErrors: 0 });
+      const [suppressed] = await sql<{ count: number }[]>`
+        SELECT count(*)::int AS count FROM alert_deliveries
+        WHERE rule_id IN ${sql(thresholdRuleIds)} AND state = 'suppressed'
+      `;
+      expect(suppressed?.count).toBe(3);
+    } finally {
+      await clickhouse.command({ query: 'SYSTEM START MERGES spectro.events_v1' });
+    }
+  });
+
+  it('schedules only due rules and rotates persistently failing rules behind later work', async () => {
+    const now = Date.now();
+    await sql`UPDATE alert_rules SET last_evaluated_window_end = '2100-01-01T00:00:00Z' WHERE type = 'threshold'`;
+    const ruleIds: string[] = [];
+    for (let index = 0; index < 55; index += 1) {
+      const id = `alr_fair_${String(index).padStart(2, '0')}_${suffix}`;
+      ruleIds.push(id);
+      const cadenceSeconds = index < 50 ? 3600 : 60;
+      const config = {
+        metric: 'error_count',
+        comparison: 'gt',
+        threshold: 1_000_000_000,
+        windowSeconds: 60,
+        minimumSamples: 1,
+        cadenceSeconds,
+        cooldownSeconds: 60,
+      };
+      // oxlint-disable-next-line no-await-in-loop -- deterministic scheduler fixtures are inserted in ID order.
+      await sql`
+        INSERT INTO alert_rules (
+          id, organization_id, project_id, environment, type, label, config_json,
+          last_evaluated_window_end, created_by, updated_at
+        ) VALUES (
+          ${id}, ${organizationId}, ${projectId}, ${thresholdEnvironment}, 'threshold', ${`Fair ${index}`},
+          ${sql.json(config)},
+          ${index < 50 ? new Date(Math.floor(now / 3_600_000) * 3_600_000) : null},
+          ${ownerId}, ${new Date(0)}
+        )
+      `;
+      // oxlint-disable-next-line no-await-in-loop -- channel attachments are bounded and scoped to this fixture.
+      await sql`
+        INSERT INTO alert_rule_channels (rule_id, channel_id, project_id, environment)
+        VALUES (${id}, ${thresholdChannelId}, ${projectId}, ${thresholdEnvironment})
+      `;
+    }
+    let failuresRemaining = 0;
+    const metricsClient: AlertMetricsClient = {
+      query: async (input) => {
+        if (failuresRemaining > 0) {
+          failuresRemaining -= 1;
+          throw new Error('Synthetic persistent threshold failure');
+        }
+        return processorClickhouse.query(input);
+      },
+    };
+    const worker = new AlertDeliveryWorker({
+      sql,
+      clickhouse: metricsClient,
+      gateway: new NotificationDeliveryGateway({
+        publicOrigin: 'https://console.example',
+        email: { send: async () => {} },
+      }),
+      secrets: secretBox,
+      clock: () => now,
+    });
+    expect(await worker.evaluateThresholds()).toEqual({ evaluated: 5, evaluationErrors: 0 });
+
+    await sql`
+      UPDATE alert_rules SET last_evaluated_window_end = NULL, updated_at = ${new Date(0)},
+        config_json = jsonb_set(config_json, '{cadenceSeconds}', '60'::jsonb)
+      WHERE id IN ${sql(ruleIds)}
     `;
-    expect(suppressed?.count).toBe(3);
-    const sampleCounts = await sql<{ metric: string; minimum: number; maximum: number }[]>`
-      SELECT payload_json->>'metric' AS metric,
-        min((payload_json->>'sampleCount')::int)::int AS minimum,
-        max((payload_json->>'sampleCount')::int)::int AS maximum
-      FROM alert_deliveries WHERE rule_id IN ${sql(thresholdRuleIds)}
-      GROUP BY payload_json->>'metric'
+    failuresRemaining = 50;
+    expect(await worker.evaluateThresholds()).toEqual({ evaluated: 0, evaluationErrors: 50 });
+    const [nextScheduled] = await sql<{ id: string; updated_at: Date }[]>`
+      SELECT id, updated_at FROM alert_rules WHERE id IN ${sql(ruleIds)}
+      ORDER BY updated_at ASC, id LIMIT 1
     `;
-    expect(sampleCounts).toEqual(
-      expect.arrayContaining([
-        { metric: 'http_5xx_failure_rate', minimum: 2, maximum: 2 },
-        { metric: 'web_vital_poor_ratio', minimum: 2, maximum: 2 },
-      ]),
-    );
-    expect(
-      sampleCounts.find((row) => row.metric === 'error_count')?.minimum,
-    ).toBeGreaterThanOrEqual(1);
+    expect(nextScheduled?.id).toBe(ruleIds[50]);
+    failuresRemaining = 45;
+    expect(await worker.evaluateThresholds()).toEqual({ evaluated: 5, evaluationErrors: 45 });
   });
 
   it('retries durably with one logical delivery and recovers an expired sending lease', async () => {
@@ -593,7 +723,7 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
         authenticationTag: channelSecret.secret_authentication_tag,
         keyVersion: channelSecret.secret_key_version,
       },
-      `notification-channel:${channelSecret.channel_id}:${projectId}:${environment}:${channelSecret.revision}`,
+      `notification-channel:${channelSecret.channel_id}:${projectId}:${thresholdEnvironment}:${channelSecret.revision}`,
     );
     expect(JSON.parse(plaintext)).toMatchObject({ type: 'email', to: 'alerts@example.test' });
     await sql`
@@ -615,6 +745,7 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
       secrets: secretBox,
       clock: () => clock,
     });
+    await sql`UPDATE alert_deliveries SET next_attempt_at = now() - interval '1 second' WHERE id = ${selected.id}`;
     const firstRetry = await worker.deliverPending();
     const [retryRow] = await sql<{ state: string; last_error_code: string | null }[]>`
       SELECT state, last_error_code FROM alert_deliveries WHERE id = ${selected.id}
@@ -687,5 +818,167 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
       SELECT attempt_count, state, count(*) OVER()::int AS count FROM alert_deliveries WHERE id = ${leaseDelivery.id}
     `;
     expect(recovered).toMatchObject({ attempt_count: 2, state: 'delivered', count: 1 });
+
+    // Simulate a crash after the fifth claim but before its terminal write.
+    await sql`
+      UPDATE alert_deliveries SET state = 'sending', attempt_count = 5,
+        lease_owner = 'crashed-fifth-worker', lease_expires_at = now() - interval '1 second',
+        delivered_at = NULL
+      WHERE id = ${leaseDelivery.id}
+    `;
+    expect(await recoveredWorker.deliverPending()).toMatchObject({ claimed: 0, failed: 1 });
+    const [exhausted] = await sql<
+      { state: string; attempt_count: number; last_error_code: string }[]
+    >`
+      SELECT state, attempt_count, last_error_code FROM alert_deliveries WHERE id = ${leaseDelivery.id}
+    `;
+    expect(exhausted).toEqual({
+      state: 'failed',
+      attempt_count: 5,
+      last_error_code: 'attempts_exhausted',
+    });
+  });
+
+  it('does not pre-claim batch tails while a slow send blocks another worker', async () => {
+    const deliveries = await sql<{ id: string }[]>`
+      SELECT id FROM alert_deliveries WHERE rule_id IN ${sql(thresholdRuleIds)}
+      ORDER BY delivery_sequence LIMIT 2
+    `;
+    expect(deliveries).toHaveLength(2);
+    const ids = deliveries.map((row) => row.id);
+    await sql`
+      UPDATE alert_deliveries SET state = 'queued', attempt_count = 0,
+        next_attempt_at = now() - interval '1 second', delivered_at = NULL,
+        lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL
+      WHERE id IN ${sql(ids)}
+    `;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slowSent: string[] = [];
+    const slowWorker = new AlertDeliveryWorker({
+      sql,
+      clickhouse,
+      gateway: new NotificationDeliveryGateway({
+        publicOrigin: 'https://console.example',
+        email: {
+          send: async (message) => {
+            slowSent.push(deliveryIdFromText(message.text));
+            markStarted();
+            await gate;
+          },
+        },
+      }),
+      secrets: secretBox,
+    });
+    const pending = slowWorker.deliverPending();
+    await started;
+    const during = await sql<{ id: string; state: string }[]>`
+      SELECT id, state FROM alert_deliveries WHERE id IN ${sql(ids)} ORDER BY delivery_sequence
+    `;
+    expect(during).toEqual([
+      { id: ids[0], state: 'sending' },
+      { id: ids[1], state: 'queued' },
+    ]);
+    const otherSent: string[] = [];
+    const otherWorker = new AlertDeliveryWorker({
+      sql,
+      clickhouse,
+      gateway: new NotificationDeliveryGateway({
+        publicOrigin: 'https://console.example',
+        email: {
+          send: async (message) => {
+            otherSent.push(deliveryIdFromText(message.text));
+          },
+        },
+      }),
+      secrets: secretBox,
+    });
+    expect(await otherWorker.deliverPending()).toMatchObject({ claimed: 1, delivered: 1 });
+    release();
+    await pending;
+    expect(otherSent).toEqual([ids[1]]);
+    expect(slowSent).toEqual([ids[0]]);
+    expect(new Set([...slowSent, ...otherSent])).toEqual(new Set(ids));
+  });
+
+  it('does not send unstarted claims after a channel is revoked during a slow send', async () => {
+    const deliveries = await sql<{ id: string }[]>`
+      SELECT id FROM alert_deliveries WHERE rule_id IN ${sql(thresholdRuleIds)}
+      ORDER BY delivery_sequence LIMIT 2
+    `;
+    expect(deliveries).toHaveLength(2);
+    const ids = deliveries.map((row) => row.id);
+    await sql`
+      UPDATE alert_deliveries SET state = 'queued', attempt_count = 0,
+        next_attempt_at = now() - interval '1 second', delivered_at = NULL,
+        lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL
+      WHERE id IN ${sql(ids)}
+    `;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sent: string[] = [];
+    const worker = new AlertDeliveryWorker({
+      sql,
+      clickhouse,
+      gateway: new NotificationDeliveryGateway({
+        publicOrigin: 'https://console.example',
+        email: {
+          send: async (message) => {
+            const id = /Delivery: (dlv_[A-Za-z0-9_-]+)/.exec(message.text)?.[1];
+            if (id === undefined) throw new Error('Missing delivery ID in test message');
+            sent.push(id);
+            markStarted();
+            await gate;
+          },
+        },
+      }),
+      secrets: secretBox,
+    });
+    const pending = worker.deliverPending();
+    await started;
+    await alerting.deleteChannel({
+      userId: ownerId,
+      projectId,
+      environment: thresholdEnvironment,
+      channelId: thresholdChannelId,
+    });
+    release();
+    await pending;
+    expect(sent).toEqual([ids[0]]);
+    let otherSends = 0;
+    const otherWorker = new AlertDeliveryWorker({
+      sql,
+      clickhouse,
+      gateway: new NotificationDeliveryGateway({
+        publicOrigin: 'https://console.example',
+        email: {
+          send: async () => {
+            otherSends += 1;
+          },
+        },
+      }),
+      secrets: secretBox,
+    });
+    expect(await otherWorker.deliverPending()).toMatchObject({ claimed: 0, delivered: 0 });
+    expect(otherSends).toBe(0);
+    const states = await sql<{ id: string; state: string }[]>`
+      SELECT id, state FROM alert_deliveries WHERE id IN ${sql(ids)} ORDER BY delivery_sequence
+    `;
+    expect(states).toEqual([
+      { id: ids[0], state: 'suppressed' },
+      { id: ids[1], state: 'suppressed' },
+    ]);
   });
 });

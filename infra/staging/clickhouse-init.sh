@@ -9,5 +9,5 @@ clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --
 CREATE USER spectro_api IDENTIFIED WITH sha256_password BY '$CLICKHOUSE_API_PASSWORD';
 GRANT SELECT ON spectro.events_v1 TO spectro_api;
 CREATE USER spectro_processor IDENTIFIED WITH sha256_password BY '$CLICKHOUSE_PROCESSOR_PASSWORD';
-GRANT INSERT ON spectro.events_v1 TO spectro_processor;
+GRANT INSERT, SELECT ON spectro.events_v1 TO spectro_processor;
 SQL

@@ -74,7 +74,7 @@ function thresholdEvidencePath(rule: ThresholdRuleRow): string {
 
 function metricQuery(config: ThresholdAlertRuleConfig): string {
   const scope = `
-    FROM spectro.events_v1
+    FROM spectro.events_v1 FINAL
     WHERE project_id = {projectId:String} AND environment = {environment:String}
       AND timestamp_ms >= {startMs:UInt64} AND timestamp_ms < {endMs:UInt64}
   `;
@@ -82,7 +82,8 @@ function metricQuery(config: ThresholdAlertRuleConfig): string {
     return `
       SELECT toUInt64(count()) AS samples, toFloat64(count()) AS value
       ${scope} AND event_type = 'error'
-      SETTINGS max_execution_time = 5, max_threads = 2, max_bytes_to_read = 268435456
+      SETTINGS max_execution_time = 5, max_threads = 2, max_rows_to_read = 2000000,
+        max_bytes_to_read = 268435456, read_overflow_mode = 'throw'
     `;
   }
   if (config.metric === 'http_5xx_failure_rate') {
@@ -91,14 +92,16 @@ function metricQuery(config: ThresholdAlertRuleConfig): string {
         if(count() = 0, 0, toFloat64(countIf(JSONExtractUInt(payload_json, 'response', 'status') BETWEEN 500 AND 599)) / count()) AS value
       ${scope} AND event_type = 'network'
         AND JSONExtractUInt(payload_json, 'response', 'status') > 0
-      SETTINGS max_execution_time = 5, max_threads = 2, max_bytes_to_read = 268435456
+      SETTINGS max_execution_time = 5, max_threads = 2, max_rows_to_read = 2000000,
+        max_bytes_to_read = 268435456, read_overflow_mode = 'throw'
     `;
   }
   return `
     SELECT toUInt64(count()) AS samples,
       if(count() = 0, 0, toFloat64(countIf(JSONExtractString(payload_json, 'rating') = 'poor')) / count()) AS value
     ${scope} AND event_type = 'performance' AND event_name = {eventName:String}
-    SETTINGS max_execution_time = 5, max_threads = 2, max_bytes_to_read = 268435456
+    SETTINGS max_execution_time = 5, max_threads = 2, max_rows_to_read = 2000000,
+        max_bytes_to_read = 268435456, read_overflow_mode = 'throw'
   `;
 }
 
@@ -166,8 +169,63 @@ export class AlertDeliveryWorker {
         AND delivery.state IN ('queued', 'retrying')
         AND (NOT rule.enabled OR rule.deleted_at IS NOT NULL OR NOT channel.enabled OR channel.deleted_at IS NOT NULL)
     `;
-    const claims = await this.#sql.begin(async (sql) => {
-      const rows = await sql<DeliveryClaimRow[]>`
+    const exhausted = await this.#sql<{ readonly id: string }[]>`
+      UPDATE alert_deliveries SET state = 'failed', last_error_code = 'attempts_exhausted',
+        lease_owner = NULL, lease_expires_at = NULL, updated_at = now(), delivered_at = NULL
+      WHERE attempt_count >= 5 AND (
+        state IN ('queued', 'retrying')
+        OR (state = 'sending' AND lease_expires_at <= now())
+      )
+      RETURNING id
+    `;
+    let claimed = 0;
+    let delivered = 0;
+    let retrying = 0;
+    let failed = exhausted.length;
+    for (let slot = 0; slot < this.#maxDeliveries; slot += 1) {
+      // Each item is claimed immediately before its own authorization and send.
+      // No later batch item can age out while an earlier provider request is slow.
+      // oxlint-disable-next-line no-await-in-loop -- claims and external side effects are intentionally serialized.
+      const claim = await this.#claimNext();
+      if (claim === undefined) break;
+      claimed += 1;
+      // oxlint-disable-next-line no-await-in-loop -- revocation and lease ownership are rechecked before every send.
+      if (!(await this.#authorizeClaim(claim.id))) continue;
+      try {
+        const plaintext = this.#secrets.decrypt(
+          {
+            ciphertext: claim.encrypted_secret,
+            nonce: claim.secret_nonce,
+            authenticationTag: claim.secret_authentication_tag,
+            keyVersion: claim.secret_key_version,
+          },
+          `notification-channel:${claim.channel_id}:${claim.project_id}:${claim.environment}:${claim.channel_revision}`,
+        );
+        const secret = parseStoredNotificationChannelSecret(claim.channel_type, plaintext);
+        // oxlint-disable-next-line no-await-in-loop -- external delivery occurs only after the durable claim commits.
+        await this.#gateway.deliver(secret, claim.payload_json);
+        // oxlint-disable-next-line no-await-in-loop -- completion is persisted before the next external side effect.
+        if (await this.#finish(claim.id, 'delivered', null, null)) delivered += 1;
+      } catch (error) {
+        const retry = isRetryableDeliveryError(error) && claim.attempt_count < 5;
+        const code = deliveryErrorCode(error);
+        if (retry) {
+          const base = Math.min(60_000, 1_000 * 2 ** Math.max(0, claim.attempt_count - 1));
+          const next = new Date(this.#clock() + base + randomInt(0, 501));
+          // oxlint-disable-next-line no-await-in-loop -- retry state is durable before the next claim is attempted.
+          if (await this.#finish(claim.id, 'retrying', code, next)) retrying += 1;
+        } else {
+          // oxlint-disable-next-line no-await-in-loop -- terminal state is durable before the next claim is attempted.
+          if (await this.#finish(claim.id, 'failed', code, null)) failed += 1;
+        }
+      }
+    }
+    return { claimed, delivered, retrying, failed };
+  }
+
+  async #claimNext(): Promise<DeliveryClaimRow | undefined> {
+    return this.#sql.begin(async (sql) => {
+      const [row] = await sql<DeliveryClaimRow[]>`
         SELECT delivery.id, delivery.channel_id, delivery.project_id, delivery.environment,
           channel.revision AS channel_revision, channel.type AS channel_type,
           channel.encrypted_secret, channel.secret_nonce, channel.secret_authentication_tag,
@@ -183,60 +241,42 @@ export class AlertDeliveryWorker {
           AND channel.enabled AND channel.deleted_at IS NULL
         ORDER BY delivery.delivery_sequence
         FOR UPDATE OF delivery SKIP LOCKED
-        LIMIT ${this.#maxDeliveries}
+        LIMIT 1
       `;
-      const claimed: DeliveryClaimRow[] = [];
-      for (const row of rows) {
-        // oxlint-disable-next-line no-await-in-loop -- each lease transition is atomic within this bounded claim transaction.
-        const [updated] = await sql<{ readonly id: string }[]>`
-          UPDATE alert_deliveries SET state = 'sending', attempt_count = attempt_count + 1,
-            lease_owner = ${this.#owner},
-            lease_expires_at = now() + (${this.#leaseMs} * interval '1 millisecond'),
-            updated_at = now(), last_error_code = NULL
-          WHERE id = ${row.id}
-          RETURNING id
-        `;
-        if (updated !== undefined) claimed.push({ ...row, attempt_count: row.attempt_count + 1 });
-      }
-      return claimed;
+      if (row === undefined) return undefined;
+      const [updated] = await sql<{ readonly id: string }[]>`
+        UPDATE alert_deliveries SET state = 'sending', attempt_count = attempt_count + 1,
+          lease_owner = ${this.#owner},
+          lease_expires_at = now() + (${this.#leaseMs} * interval '1 millisecond'),
+          updated_at = now(), last_error_code = NULL
+        WHERE id = ${row.id} AND attempt_count < 5
+        RETURNING id
+      `;
+      return updated === undefined ? undefined : { ...row, attempt_count: row.attempt_count + 1 };
     });
-    let delivered = 0;
-    let retrying = 0;
-    let failed = 0;
-    for (const claim of claims) {
-      try {
-        const plaintext = this.#secrets.decrypt(
-          {
-            ciphertext: claim.encrypted_secret,
-            nonce: claim.secret_nonce,
-            authenticationTag: claim.secret_authentication_tag,
-            keyVersion: claim.secret_key_version,
-          },
-          `notification-channel:${claim.channel_id}:${claim.project_id}:${claim.environment}:${claim.channel_revision}`,
-        );
-        const secret = parseStoredNotificationChannelSecret(claim.channel_type, plaintext);
-        // oxlint-disable-next-line no-await-in-loop -- external delivery occurs only after the durable claim commits.
-        await this.#gateway.deliver(secret, claim.payload_json);
-        // oxlint-disable-next-line no-await-in-loop -- completion is persisted before the next external side effect.
-        await this.#finish(claim.id, 'delivered', null, null);
-        delivered += 1;
-      } catch (error) {
-        const retry = isRetryableDeliveryError(error) && claim.attempt_count < 5;
-        const code = deliveryErrorCode(error);
-        if (retry) {
-          const base = Math.min(60_000, 1_000 * 2 ** Math.max(0, claim.attempt_count - 1));
-          const next = new Date(this.#clock() + base + randomInt(0, 501));
-          // oxlint-disable-next-line no-await-in-loop -- retry state is durable before the next claim is attempted.
-          await this.#finish(claim.id, 'retrying', code, next);
-          retrying += 1;
-        } else {
-          // oxlint-disable-next-line no-await-in-loop -- terminal state is durable before the next claim is attempted.
-          await this.#finish(claim.id, 'failed', code, null);
-          failed += 1;
-        }
-      }
-    }
-    return { claimed: claims.length, delivered, retrying, failed };
+  }
+
+  async #authorizeClaim(id: string): Promise<boolean> {
+    return this.#sql.begin(async (sql) => {
+      const [claim] = await sql<{ readonly enabled: boolean }[]>`
+        SELECT (rule.enabled AND rule.deleted_at IS NULL
+          AND channel.enabled AND channel.deleted_at IS NULL) AS enabled
+        FROM alert_deliveries AS delivery
+        JOIN alert_rules AS rule ON rule.id = delivery.rule_id
+        JOIN notification_channels AS channel ON channel.id = delivery.channel_id
+        WHERE delivery.id = ${id} AND delivery.lease_owner = ${this.#owner}
+          AND delivery.state = 'sending' AND delivery.lease_expires_at > now()
+        FOR UPDATE OF delivery
+      `;
+      if (claim === undefined) return false;
+      if (claim.enabled) return true;
+      await sql`
+        UPDATE alert_deliveries SET state = 'suppressed', last_error_code = 'destination_disabled',
+          lease_owner = NULL, lease_expires_at = NULL, updated_at = now()
+        WHERE id = ${id} AND lease_owner = ${this.#owner} AND state = 'sending'
+      `;
+      return false;
+    });
   }
 
   async #finish(
@@ -244,25 +284,39 @@ export class AlertDeliveryWorker {
     state: 'delivered' | 'retrying' | 'failed',
     errorCode: string | null,
     nextAttempt: Date | null,
-  ): Promise<void> {
-    await this.#sql`
+  ): Promise<boolean> {
+    const [finished] = await this.#sql<{ readonly id: string }[]>`
       UPDATE alert_deliveries SET state = ${state}, last_error_code = ${errorCode},
         next_attempt_at = coalesce(${nextAttempt}, next_attempt_at),
         delivered_at = CASE WHEN ${state === 'delivered'} THEN now() ELSE NULL END,
         lease_owner = NULL, lease_expires_at = NULL, updated_at = now()
       WHERE id = ${id} AND lease_owner = ${this.#owner} AND state = 'sending'
+      RETURNING id
     `;
+    return finished !== undefined;
   }
 
   async evaluateThresholds(): Promise<
     Pick<AlertWorkerRunResult, 'evaluated' | 'evaluationErrors'>
   > {
+    const evaluationTime = new Date(this.#clock());
     const rules = await this.#sql<ThresholdRuleRow[]>`
-      SELECT id, organization_id, project_id, environment, revision, config_json,
-        cooldown_last_triggered_at, last_evaluated_window_end
-      FROM alert_rules
-      WHERE type = 'threshold' AND enabled AND deleted_at IS NULL
-      ORDER BY last_evaluated_window_end NULLS FIRST, id
+      SELECT rule.id, rule.organization_id, rule.project_id, rule.environment,
+        rule.revision, rule.config_json, rule.cooldown_last_triggered_at,
+        rule.last_evaluated_window_end
+      FROM alert_rules AS rule
+      CROSS JOIN LATERAL (
+        SELECT (rule.config_json->>'cadenceSeconds')::integer AS cadence_seconds
+      ) AS config
+      WHERE rule.type = 'threshold' AND rule.enabled AND rule.deleted_at IS NULL
+        AND (
+          rule.last_evaluated_window_end IS NULL
+          OR rule.last_evaluated_window_end < to_timestamp(
+            floor(extract(epoch from ${evaluationTime}::timestamptz) / config.cadence_seconds)
+              * config.cadence_seconds
+          )
+        )
+      ORDER BY rule.updated_at ASC, rule.id
       LIMIT ${this.#maxRules}
     `;
     let evaluated = 0;
@@ -273,6 +327,12 @@ export class AlertDeliveryWorker {
         if (await this.#evaluateRule(rule)) evaluated += 1;
       } catch {
         evaluationErrors += 1;
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- failed rules rotate behind other due work instead of starving it.
+          await this.#sql`UPDATE alert_rules SET updated_at = now() WHERE id = ${rule.id}`;
+        } catch {
+          // The next worker iteration retries both scheduling and evaluation.
+        }
       }
     }
     return { evaluated, evaluationErrors };

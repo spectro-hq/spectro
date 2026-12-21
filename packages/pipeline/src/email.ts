@@ -108,16 +108,20 @@ export function createSmtpEmailDeliveryPortFromEnv(
   ] as const;
   const configured = names.some((name) => environment[name]?.trim());
   if (!configured) return undefined;
-  const host = environment.SPECTRO_SMTP_HOST?.trim();
-  const from = environment.SPECTRO_EMAIL_FROM?.trim();
+  const optional = (name: (typeof names)[number]): string | undefined => {
+    const value = environment[name];
+    return value !== undefined && value.trim() !== '' ? value : undefined;
+  };
+  const host = optional('SPECTRO_SMTP_HOST')?.trim();
+  const from = optional('SPECTRO_EMAIL_FROM')?.trim();
   if (!host || !from) {
     throw new Error('SMTP email requires SPECTRO_SMTP_HOST and SPECTRO_EMAIL_FROM.');
   }
-  const secure = environment.SPECTRO_SMTP_SECURE === 'true';
-  const requireTls = environment.SPECTRO_SMTP_REQUIRE_TLS !== 'false';
-  const port = Number(environment.SPECTRO_SMTP_PORT ?? (secure ? 465 : 587));
-  const username = environment.SPECTRO_SMTP_USERNAME;
-  const password = environment.SPECTRO_SMTP_PASSWORD;
+  const secure = optional('SPECTRO_SMTP_SECURE')?.trim() === 'true';
+  const requireTls = optional('SPECTRO_SMTP_REQUIRE_TLS')?.trim() !== 'false';
+  const port = Number(optional('SPECTRO_SMTP_PORT')?.trim() ?? (secure ? 465 : 587));
+  const username = optional('SPECTRO_SMTP_USERNAME');
+  const password = optional('SPECTRO_SMTP_PASSWORD');
   if ((username === undefined) !== (password === undefined)) {
     throw new Error('SMTP username and password must be configured together.');
   }
