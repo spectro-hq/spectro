@@ -1,0 +1,364 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spectro.dev/schemas/mcp/v1/get_session_timeline.output.schema.json",
+  "title": "get_session_timeline output v1",
+  "description": "Versioned output for get_session_timeline. Events are one bounded contiguous API page slice ordered ascending by (timestamp, eventId) using code-point order for eventId. Ordering is observational, not causal. nextOlderCursor walks the next older slice of the same fixed window and filters; each slice is independently ascending.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "tool",
+    "scope",
+    "window",
+    "evidenceTrust",
+    "budget",
+    "truncation",
+    "links",
+    "sessionId",
+    "order",
+    "events"
+  ],
+  "properties": {
+    "contractVersion": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/contractVersion"
+    },
+    "tool": { "const": "get_session_timeline" },
+    "scope": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/scope" },
+    "window": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/window" },
+    "evidenceTrust": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/evidenceTrust"
+    },
+    "budget": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/budget" },
+    "truncation": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/truncation"
+    },
+    "links": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1,
+      "items": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deepLink" }
+    },
+    "sessionId": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/boundedId128"
+    },
+    "order": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["direction", "sort"],
+      "properties": {
+        "direction": { "const": "ascending" },
+        "sort": { "const": ["timestamp", "eventId"] }
+      }
+    },
+    "events": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "eventId",
+          "type",
+          "name",
+          "timestamp",
+          "context",
+          "processing",
+          "payload",
+          "links"
+        ],
+        "properties": {
+          "eventId": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/eventId"
+          },
+          "type": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/eventType"
+          },
+          "name": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/eventName"
+          },
+          "timestamp": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs"
+          },
+          "context": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/evidenceContext"
+          },
+          "processing": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/processingMetadata"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Bounded event-type projection. Unknown extra payload fields are not copied.",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": ["start", "end", "view", "route_change", "leave"]
+              },
+              "duration": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/nonNegativeFinite"
+              },
+              "from": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 384,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+              },
+              "to": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 384,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+              },
+              "mechanism": {
+                "type": "string",
+                "enum": ["runtime", "promise", "resource", "manual"]
+              },
+              "errorName": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 384,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+              },
+              "handled": { "type": "boolean" },
+              "stack": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["frames", "totalFrames", "truncated"],
+                "properties": {
+                  "frames": {
+                    "type": "array",
+                    "maxItems": 3,
+                    "items": {
+                      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/evidenceFrame"
+                    }
+                  },
+                  "totalFrames": {
+                    "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+                  },
+                  "truncated": { "type": "boolean" },
+                  "omittedFrames": {
+                    "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+                  }
+                }
+              },
+              "metric": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/performanceMetric"
+              },
+              "value": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/nonNegativeFinite"
+              },
+              "unit": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/performanceUnit"
+              },
+              "rating": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/performanceRating"
+              },
+              "navigationType": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+              },
+              "attribution": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/boundedProperties"
+              },
+              "request": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["method", "url"],
+                "properties": {
+                  "method": {
+                    "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/httpMethod"
+                  },
+                  "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                  }
+                }
+              },
+              "response": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["status"],
+                "properties": {
+                  "status": { "type": "integer", "minimum": 0, "maximum": 599 }
+                }
+              },
+              "timing": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["start", "duration"],
+                "properties": {
+                  "start": {
+                    "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/nonNegativeFinite"
+                  },
+                  "duration": {
+                    "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/nonNegativeFinite"
+                  }
+                }
+              },
+              "initiator": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/networkInitiator"
+              },
+              "success": { "type": "boolean" },
+              "target": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "tag": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                  },
+                  "role": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                  },
+                  "monitorId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                  }
+                }
+              },
+              "coordinates": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["x", "y"],
+                "properties": {
+                  "x": { "type": "number" },
+                  "y": { "type": "number" }
+                }
+              },
+              "properties": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/boundedProperties"
+              }
+            }
+          },
+          "links": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+              "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deepLink"
+            }
+          },
+          "truncation": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/itemBounds"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": { "type": { "const": "session" } },
+              "required": ["type"]
+            },
+            "then": {
+              "properties": {
+                "payload": {
+                  "required": ["action"],
+                  "properties": { "action": { "enum": ["start", "end"] } }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": { "type": { "const": "page" } },
+              "required": ["type"]
+            },
+            "then": {
+              "properties": {
+                "payload": {
+                  "required": ["action"],
+                  "properties": { "action": { "enum": ["view", "route_change", "leave"] } }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": { "type": { "const": "error" } },
+              "required": ["type"]
+            },
+            "then": {
+              "properties": {
+                "payload": {
+                  "required": ["mechanism", "message", "handled"],
+                  "properties": {
+                    "mechanism": { "enum": ["runtime", "promise", "resource", "manual"] }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": { "type": { "const": "performance" } },
+              "required": ["type"]
+            },
+            "then": {
+              "properties": {
+                "payload": {
+                  "required": ["metric", "value", "unit"],
+                  "properties": {
+                    "metric": {
+                      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/performanceMetric"
+                    },
+                    "unit": {
+                      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/performanceUnit"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": { "type": { "const": "network" } },
+              "required": ["type"]
+            },
+            "then": {
+              "properties": {
+                "payload": {
+                  "required": ["request", "timing", "initiator", "success"],
+                  "properties": {
+                    "initiator": {
+                      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/networkInitiator"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": { "type": { "const": "custom" } },
+              "required": ["type"]
+            },
+            "then": {
+              "properties": {
+                "payload": { "required": ["properties"] }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "nextOlderCursor": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/cursor512"
+    }
+  }
+}

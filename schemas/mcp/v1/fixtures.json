@@ -1,0 +1,1550 @@
+{
+  "contractVersion": "spectro-mcp/v1",
+  "description": "Schema-validity fixtures for the v1 MCP contracts. Semantic checks (window arithmetic, ordering, budget arithmetic, redaction, API behavior) are specified in docs/mcp/MCP_CONTRACT_V1.md and must be tested in the implementation layer.",
+  "cases": [
+    {
+      "name": "list_issues input with filters",
+      "schema": "list_issues.input.schema.json",
+      "valid": true,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "from": 1700000000000,
+        "to": 1700003600000,
+        "status": "open",
+        "name": "runtime_error",
+        "release": "1.4.2",
+        "query": "checkout",
+        "pagePath": "/checkout",
+        "tagKey": "plan",
+        "tagValue": "pro",
+        "deviceType": "mobile",
+        "limit": 10,
+        "cursor": "eyJsYXN0U2VlbiI6MTcwMDAwMDAwMDAwMCwiZmluZ2VycHJpbnQiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYifQ"
+      }
+    },
+    {
+      "name": "list_issues input rejects an unknown token property",
+      "schema": "list_issues.input.schema.json",
+      "valid": false,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "from": 1700000000000,
+        "to": 1700003600000,
+        "token": "spk_should_never_be_accepted"
+      }
+    },
+    {
+      "name": "list_issues input rejects an unmatched tag pair",
+      "schema": "list_issues.input.schema.json",
+      "valid": false,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "from": 1700000000000,
+        "to": 1700003600000,
+        "tagKey": "plan"
+      }
+    },
+    {
+      "name": "list_issues output",
+      "schema": "list_issues.output.schema.json",
+      "valid": true,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "list_issues",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 1328,
+          "maxTokens": 16000,
+          "usedTokens": 332
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_issues",
+            "url": "https://console.example/app/issues?project=prj_checkout&environment=production&range=24h&source=live&from=1700000000000&to=1700003600000"
+          }
+        ],
+        "issues": [
+          {
+            "fingerprint": "0123456789abcdef0123456789abcdef",
+            "name": "TypeError",
+            "message": "Cannot read properties of undefined (reading 'total')",
+            "occurrenceCount": 42,
+            "affectedSessionCount": 17,
+            "affectedUserCount": 9,
+            "firstSeen": 1700000100000,
+            "lastSeen": 1700003500000,
+            "latestEventId": "0190f5b0-0000-7000-8000-000000000001",
+            "latestPagePath": "/checkout",
+            "latestRelease": "1.4.2",
+            "status": "open",
+            "links": [
+              {
+                "rel": "console_issue",
+                "url": "https://console.example/app/issues?project=prj_checkout&environment=production&range=24h&source=live&from=1700000000000&to=1700003600000&issue=0123456789abcdef0123456789abcdef"
+              }
+            ]
+          }
+        ],
+        "nextCursor": "eyJsYXN0U2VlbiI6MTcwMDAwMDAwMDAwMCwiZmluZ2VycHJpbnQiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYifQ"
+      }
+    },
+    {
+      "name": "list_issues output rejects truncation marker without reasons",
+      "schema": "list_issues.output.schema.json",
+      "valid": false,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "list_issues",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 1024,
+          "maxTokens": 16000,
+          "usedTokens": 300
+        },
+        "truncation": {
+          "truncated": true,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_issues",
+            "url": "https://console.example/app/issues?project=prj_checkout&environment=production&range=24h&source=live"
+          }
+        ],
+        "issues": []
+      }
+    },
+    {
+      "name": "list_issues output rejects credentials in deep links",
+      "schema": "list_issues.output.schema.json",
+      "valid": false,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "list_issues",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 1024,
+          "maxTokens": 16000,
+          "usedTokens": 300
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_issues",
+            "url": "https://user:pass@console.example/app/issues?project=prj_checkout"
+          }
+        ],
+        "issues": []
+      }
+    },
+    {
+      "name": "get_issue_evidence input",
+      "schema": "get_issue_evidence.input.schema.json",
+      "valid": true,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "fingerprint": "0123456789abcdef0123456789abcdef",
+        "from": 1700000000000,
+        "to": 1700003600000,
+        "release": "1.4.2",
+        "occurrenceLimit": 2,
+        "frameLimit": 8,
+        "historyLimit": 10
+      }
+    },
+    {
+      "name": "get_issue_evidence input rejects malformed fingerprint",
+      "schema": "get_issue_evidence.input.schema.json",
+      "valid": false,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "fingerprint": "not-a-fingerprint",
+        "from": 1700000000000,
+        "to": 1700003600000
+      }
+    },
+    {
+      "name": "get_issue_evidence output",
+      "schema": "get_issue_evidence.output.schema.json",
+      "valid": true,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_issue_evidence",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 2621,
+          "maxTokens": 16000,
+          "usedTokens": 656
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_issue",
+            "url": "https://console.example/app/issues?project=prj_checkout&environment=production&range=24h&source=live&issue=0123456789abcdef0123456789abcdef"
+          },
+          {
+            "rel": "console_events",
+            "url": "https://console.example/app/?project=prj_checkout&environment=production&range=24h&source=live&type=error&fingerprint=0123456789abcdef0123456789abcdef"
+          }
+        ],
+        "fingerprint": "0123456789abcdef0123456789abcdef",
+        "lifecycle": {
+          "status": "open"
+        },
+        "lifecycleHistoryComplete": true,
+        "lifecycleHistory": [
+          {
+            "id": "1",
+            "fingerprint": "0123456789abcdef0123456789abcdef",
+            "status": "open",
+            "action": "status_change",
+            "changedAt": "2026-12-20T00:00:00.000Z"
+          }
+        ],
+        "observedReleases": ["1.4.2"],
+        "occurrences": [
+          {
+            "eventId": "0190f5b0-0000-7000-8000-000000000001",
+            "timestamp": 1700003500000,
+            "name": "runtime_error",
+            "errorName": "TypeError",
+            "message": "Cannot read properties of undefined (reading 'total')",
+            "mechanism": "runtime",
+            "handled": false,
+            "source": {
+              "url": "https://app.example/assets/app.4f2c.js",
+              "line": 1,
+              "column": 48210
+            },
+            "processing": {
+              "version": 2,
+              "envelopeSentAt": 1700003500100,
+              "admittedAt": 1700003500200,
+              "processedAt": 1700003501000,
+              "errorFingerprint": "0123456789abcdef0123456789abcdef",
+              "fingerprintVersion": 2,
+              "symbolication": {
+                "status": "symbolicated",
+                "artifactId": "art_abcdefghijklmnop"
+              }
+            },
+            "context": {
+              "sdk": {
+                "name": "@spectro/browser",
+                "version": "0.1.0-alpha.0"
+              },
+              "session": {
+                "id": "ses_01hzy",
+                "startedAt": 1700001000000
+              },
+              "page": {
+                "id": "pg_01hzy",
+                "path": "/checkout"
+              },
+              "release": "1.4.2",
+              "browser": {
+                "name": "Chrome",
+                "version": "131"
+              },
+              "os": {
+                "name": "macOS",
+                "version": "15"
+              },
+              "device": {
+                "type": "desktop"
+              }
+            },
+            "stack": {
+              "frames": [
+                {
+                  "mapped": true,
+                  "minified": {
+                    "filename": "https://app.example/assets/app.4f2c.js",
+                    "function": "r",
+                    "line": 1,
+                    "column": 48210,
+                    "inApp": true
+                  },
+                  "original": {
+                    "filename": "src/checkout/totals.ts",
+                    "function": "calculateTotal",
+                    "line": 42,
+                    "column": 8,
+                    "inApp": true
+                  }
+                },
+                {
+                  "mapped": false,
+                  "minified": {
+                    "filename": "https://app.example/assets/app.4f2c.js",
+                    "function": "o",
+                    "line": 1,
+                    "column": 120
+                  }
+                }
+              ],
+              "totalFrames": 2,
+              "truncated": false
+            },
+            "links": [
+              {
+                "rel": "console_event",
+                "url": "https://console.example/app/?project=prj_checkout&environment=production&range=24h&source=live&type=error&fingerprint=0123456789abcdef0123456789abcdef&event=0190f5b0-0000-7000-8000-000000000001"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_issue_evidence output rejects a frame without minified or original location",
+      "schema": "get_issue_evidence.output.schema.json",
+      "valid": false,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_issue_evidence",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 2048,
+          "maxTokens": 16000,
+          "usedTokens": 600
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_issue",
+            "url": "https://console.example/app/issues?project=prj_checkout"
+          }
+        ],
+        "fingerprint": "0123456789abcdef0123456789abcdef",
+        "lifecycle": {
+          "status": "open"
+        },
+        "lifecycleHistoryComplete": true,
+        "lifecycleHistory": [],
+        "observedReleases": [],
+        "occurrences": [
+          {
+            "eventId": "0190f5b0-0000-7000-8000-000000000001",
+            "timestamp": 1700003500000,
+            "name": "runtime_error",
+            "message": "boom",
+            "mechanism": "runtime",
+            "handled": false,
+            "processing": {
+              "version": 2,
+              "envelopeSentAt": 1700003500100,
+              "processedAt": 1700003501000
+            },
+            "context": {},
+            "stack": {
+              "frames": [
+                {
+                  "mapped": true
+                }
+              ],
+              "totalFrames": 1,
+              "truncated": false
+            },
+            "links": [
+              {
+                "rel": "console_event",
+                "url": "https://console.example/app/?project=prj_checkout"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_session_timeline input",
+      "schema": "get_session_timeline.input.schema.json",
+      "valid": true,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "sessionId": "ses_01hzy",
+        "from": 1700000000000,
+        "to": 1700003600000,
+        "limit": 10
+      }
+    },
+    {
+      "name": "get_session_timeline input rejects an API-origin override argument",
+      "schema": "get_session_timeline.input.schema.json",
+      "valid": false,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "sessionId": "ses_01hzy",
+        "from": 1700000000000,
+        "to": 1700003600000,
+        "apiOrigin": "https://attacker.example"
+      }
+    },
+    {
+      "name": "get_session_timeline output",
+      "schema": "get_session_timeline.output.schema.json",
+      "valid": true,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_session_timeline",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 5555,
+          "maxTokens": 16000,
+          "usedTokens": 1389
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_session",
+            "url": "https://console.example/app/sessions/ses_01hzy?project=prj_checkout&environment=production&range=24h&source=live"
+          }
+        ],
+        "sessionId": "ses_01hzy",
+        "order": {
+          "direction": "ascending",
+          "sort": ["timestamp", "eventId"]
+        },
+        "events": [
+          {
+            "eventId": "0190f5b0-0000-7000-8000-000000000001",
+            "type": "session",
+            "name": "session_start",
+            "timestamp": 1700001000000,
+            "context": {
+              "sdk": {
+                "name": "@spectro/browser",
+                "version": "0.1.0-alpha.0"
+              },
+              "session": {
+                "id": "ses_01hzy",
+                "startedAt": 1700001000000
+              }
+            },
+            "processing": {
+              "version": 2,
+              "envelopeSentAt": 1700001000100,
+              "processedAt": 1700001001000
+            },
+            "payload": {
+              "action": "start"
+            },
+            "links": [
+              {
+                "rel": "console_event",
+                "url": "https://console.example/app/?project=prj_checkout&environment=production&type=session&sessionId=ses_01hzy&event=0190f5b0-0000-7000-8000-000000000001"
+              }
+            ]
+          },
+          {
+            "eventId": "0190f5b0-0000-7000-8000-000000000002",
+            "type": "page",
+            "name": "page_route_change",
+            "timestamp": 1700001100000,
+            "context": {
+              "sdk": {
+                "name": "@spectro/browser",
+                "version": "0.1.0-alpha.0"
+              },
+              "session": {
+                "id": "ses_01hzy"
+              },
+              "page": {
+                "id": "pg_01hzy",
+                "path": "/checkout"
+              }
+            },
+            "processing": {
+              "version": 2,
+              "envelopeSentAt": 1700001100100,
+              "processedAt": 1700001101000
+            },
+            "payload": {
+              "action": "route_change",
+              "from": "/cart",
+              "to": "/checkout"
+            },
+            "links": [
+              {
+                "rel": "console_event",
+                "url": "https://console.example/app/?project=prj_checkout&environment=production&event=0190f5b0-0000-7000-8000-000000000002"
+              }
+            ]
+          },
+          {
+            "eventId": "0190f5b0-0000-7000-8000-000000000003",
+            "type": "interaction",
+            "name": "element_click",
+            "timestamp": 1700001200000,
+            "context": {
+              "sdk": {
+                "name": "@spectro/browser",
+                "version": "0.1.0-alpha.0"
+              },
+              "session": {
+                "id": "ses_01hzy"
+              },
+              "page": {
+                "id": "pg_01hzy",
+                "path": "/checkout"
+              }
+            },
+            "processing": {
+              "version": 2,
+              "envelopeSentAt": 1700001200100,
+              "processedAt": 1700001201000
+            },
+            "payload": {
+              "target": {
+                "tag": "button",
+                "role": "button",
+                "monitorId": "checkout-submit"
+              }
+            },
+            "links": [
+              {
+                "rel": "console_event",
+                "url": "https://console.example/app/?project=prj_checkout&environment=production&event=0190f5b0-0000-7000-8000-000000000003"
+              }
+            ]
+          },
+          {
+            "eventId": "0190f5b0-0000-7000-8000-000000000004",
+            "type": "network",
+            "name": "fetch_request",
+            "timestamp": 1700001300000,
+            "context": {
+              "sdk": {
+                "name": "@spectro/browser",
+                "version": "0.1.0-alpha.0"
+              },
+              "session": {
+                "id": "ses_01hzy"
+              },
+              "page": {
+                "id": "pg_01hzy",
+                "path": "/checkout"
+              },
+              "release": "1.4.2"
+            },
+            "processing": {
+              "version": 2,
+              "envelopeSentAt": 1700001300100,
+              "processedAt": 1700001301000
+            },
+            "payload": {
+              "request": {
+                "method": "POST",
+                "url": "https://api.example/checkout"
+              },
+              "response": {
+                "status": 500
+              },
+              "timing": {
+                "start": 1200,
+                "duration": 840
+              },
+              "initiator": "fetch",
+              "success": false
+            },
+            "links": [
+              {
+                "rel": "console_event",
+                "url": "https://console.example/app/?project=prj_checkout&environment=production&event=0190f5b0-0000-7000-8000-000000000004"
+              }
+            ]
+          },
+          {
+            "eventId": "0190f5b0-0000-7000-8000-000000000005",
+            "type": "performance",
+            "name": "web_vital_lcp",
+            "timestamp": 1700001400000,
+            "context": {
+              "sdk": {
+                "name": "@spectro/browser",
+                "version": "0.1.0-alpha.0"
+              },
+              "session": {
+                "id": "ses_01hzy"
+              },
+              "page": {
+                "id": "pg_01hzy",
+                "path": "/checkout"
+              }
+            },
+            "processing": {
+              "version": 2,
+              "envelopeSentAt": 1700001400100,
+              "processedAt": 1700001401000
+            },
+            "payload": {
+              "metric": "lcp",
+              "value": 2800,
+              "unit": "ms",
+              "rating": "needs_improvement"
+            },
+            "links": [
+              {
+                "rel": "console_event",
+                "url": "https://console.example/app/?project=prj_checkout&environment=production&event=0190f5b0-0000-7000-8000-000000000005"
+              }
+            ]
+          },
+          {
+            "eventId": "0190f5b0-0000-7000-8000-000000000006",
+            "type": "custom",
+            "name": "checkout_started",
+            "timestamp": 1700001500000,
+            "context": {
+              "sdk": {
+                "name": "@spectro/browser",
+                "version": "0.1.0-alpha.0"
+              },
+              "session": {
+                "id": "ses_01hzy"
+              },
+              "page": {
+                "id": "pg_01hzy",
+                "path": "/checkout"
+              }
+            },
+            "processing": {
+              "version": 2,
+              "envelopeSentAt": 1700001500100,
+              "processedAt": 1700001501000
+            },
+            "payload": {
+              "properties": {
+                "step": "payment",
+                "cart_items": 2,
+                "trial": false
+              }
+            },
+            "links": [
+              {
+                "rel": "console_event",
+                "url": "https://console.example/app/?project=prj_checkout&environment=production&event=0190f5b0-0000-7000-8000-000000000006"
+              }
+            ]
+          },
+          {
+            "eventId": "0190f5b0-0000-7000-8000-000000000007",
+            "type": "error",
+            "name": "runtime_error",
+            "timestamp": 1700001600000,
+            "context": {
+              "sdk": {
+                "name": "@spectro/browser",
+                "version": "0.1.0-alpha.0"
+              },
+              "session": {
+                "id": "ses_01hzy"
+              },
+              "page": {
+                "id": "pg_01hzy",
+                "path": "/checkout"
+              },
+              "release": "1.4.2"
+            },
+            "processing": {
+              "version": 2,
+              "envelopeSentAt": 1700001600100,
+              "admittedAt": 1700001600200,
+              "processedAt": 1700001601000,
+              "errorFingerprint": "0123456789abcdef0123456789abcdef",
+              "fingerprintVersion": 2,
+              "symbolication": {
+                "status": "symbolicated",
+                "artifactId": "art_abcdefghijklmnop"
+              }
+            },
+            "payload": {
+              "mechanism": "runtime",
+              "message": "Cannot read properties of undefined (reading 'total')",
+              "handled": false,
+              "stack": {
+                "frames": [
+                  {
+                    "mapped": true,
+                    "minified": {
+                      "filename": "https://app.example/assets/app.4f2c.js",
+                      "function": "r",
+                      "line": 1,
+                      "column": 48210
+                    },
+                    "original": {
+                      "filename": "src/checkout/totals.ts",
+                      "function": "calculateTotal",
+                      "line": 42,
+                      "column": 8
+                    }
+                  }
+                ],
+                "totalFrames": 2,
+                "truncated": true,
+                "omittedFrames": 1
+              }
+            },
+            "links": [
+              {
+                "rel": "console_event",
+                "url": "https://console.example/app/?project=prj_checkout&environment=production&event=0190f5b0-0000-7000-8000-000000000007"
+              }
+            ],
+            "truncation": {
+              "fields": ["/payload/stack"],
+              "omittedFrames": 1
+            }
+          }
+        ],
+        "nextOlderCursor": "eyJ0aW1lc3RhbXAiOjE3MDAwMDAwMDAwMDAsImV2ZW50SWQiOiIwMTkwZjViMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEifQ"
+      }
+    },
+    {
+      "name": "get_session_timeline output rejects a network payload without request",
+      "schema": "get_session_timeline.output.schema.json",
+      "valid": false,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_session_timeline",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 1024,
+          "maxTokens": 16000,
+          "usedTokens": 300
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_session",
+            "url": "https://console.example/app/sessions/ses_01hzy?project=prj_checkout"
+          }
+        ],
+        "sessionId": "ses_01hzy",
+        "order": {
+          "direction": "ascending",
+          "sort": ["timestamp", "eventId"]
+        },
+        "events": [
+          {
+            "eventId": "0190f5b0-0000-7000-8000-000000000004",
+            "type": "network",
+            "name": "fetch_request",
+            "timestamp": 1700001300000,
+            "context": {},
+            "processing": {
+              "version": 2,
+              "envelopeSentAt": 1700001300100,
+              "processedAt": 1700001301000
+            },
+            "payload": {
+              "initiator": "fetch",
+              "success": false
+            },
+            "links": [
+              {
+                "rel": "console_event",
+                "url": "https://console.example/app/?project=prj_checkout"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_release_health input",
+      "schema": "get_release_health.input.schema.json",
+      "valid": true,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "from": 1700000000000,
+        "to": 1700003600000,
+        "releases": ["1.4.2", "1.4.1"]
+      }
+    },
+    {
+      "name": "get_release_health input rejects a third release",
+      "schema": "get_release_health.input.schema.json",
+      "valid": false,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "from": 1700000000000,
+        "to": 1700003600000,
+        "releases": ["1.4.2", "1.4.1", "1.4.0"]
+      }
+    },
+    {
+      "name": "get_release_health input rejects duplicate releases",
+      "schema": "get_release_health.input.schema.json",
+      "valid": false,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "from": 1700000000000,
+        "to": 1700003600000,
+        "releases": ["1.4.2", "1.4.2"]
+      }
+    },
+    {
+      "name": "get_release_health output distinguishes found and incomplete scan",
+      "schema": "get_release_health.output.schema.json",
+      "valid": true,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_release_health",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 1724,
+          "maxTokens": 16000,
+          "usedTokens": 431
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_releases",
+            "url": "https://console.example/app/releases?project=prj_checkout&environment=production&range=24h&source=live"
+          }
+        ],
+        "units": {
+          "eventCount": "events",
+          "errorCount": "error_events",
+          "affectedSessionCount": "sessions",
+          "poorPerformanceCount": "poor_performance_events",
+          "networkFailureCount": "network_failure_events",
+          "timestamps": "ms"
+        },
+        "releases": [
+          {
+            "requestedRelease": "1.4.2",
+            "status": "found",
+            "health": {
+              "release": "1.4.2",
+              "eventCount": 1200,
+              "errorCount": 42,
+              "affectedSessionCount": 180,
+              "poorPerformanceCount": 9,
+              "networkFailureCount": 7,
+              "firstSeen": 1700000100000,
+              "lastSeen": 1700003500000,
+              "latestEventId": "0190f5b0-0000-7000-8000-000000000001"
+            },
+            "links": [
+              {
+                "rel": "console_issues",
+                "url": "https://console.example/app/issues?project=prj_checkout&environment=production&release=1.4.2&source=live"
+              },
+              {
+                "rel": "console_performance",
+                "url": "https://console.example/app/performance?project=prj_checkout&environment=production&release=1.4.2&source=live"
+              },
+              {
+                "rel": "console_network",
+                "url": "https://console.example/app/network?project=prj_checkout&environment=production&release=1.4.2&source=live"
+              }
+            ]
+          },
+          {
+            "requestedRelease": "1.4.1",
+            "status": "not_found_scan_incomplete"
+          }
+        ],
+        "scan": {
+          "status": "page_limit_reached",
+          "pagesScanned": 10,
+          "releasesScanned": 500,
+          "nextCursor": "eyJsYXN0U2VlbiI6MTcwMDAwMDAwMDAwMCwicmVsZWFzZSI6IjEuNC4wIn0"
+        }
+      }
+    },
+    {
+      "name": "get_release_health output reports a complete empty result",
+      "schema": "get_release_health.output.schema.json",
+      "valid": true,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_release_health",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 902,
+          "maxTokens": 16000,
+          "usedTokens": 226
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_releases",
+            "url": "https://console.example/app/releases?project=prj_checkout&environment=production&range=24h&source=live"
+          }
+        ],
+        "units": {
+          "eventCount": "events",
+          "errorCount": "error_events",
+          "affectedSessionCount": "sessions",
+          "poorPerformanceCount": "poor_performance_events",
+          "networkFailureCount": "network_failure_events",
+          "timestamps": "ms"
+        },
+        "releases": [
+          {
+            "requestedRelease": "1.4.2",
+            "status": "not_found_in_window"
+          }
+        ],
+        "scan": {
+          "status": "complete",
+          "pagesScanned": 1,
+          "releasesScanned": 0
+        }
+      }
+    },
+    {
+      "name": "get_release_health output reports early stop after all requested releases are found",
+      "schema": "get_release_health.output.schema.json",
+      "valid": true,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_release_health",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 1294,
+          "maxTokens": 16000,
+          "usedTokens": 324
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_releases",
+            "url": "https://console.example/app/releases?project=prj_checkout&environment=production&range=24h&source=live"
+          }
+        ],
+        "units": {
+          "eventCount": "events",
+          "errorCount": "error_events",
+          "affectedSessionCount": "sessions",
+          "poorPerformanceCount": "poor_performance_events",
+          "networkFailureCount": "network_failure_events",
+          "timestamps": "ms"
+        },
+        "releases": [
+          {
+            "requestedRelease": "1.4.2",
+            "status": "found",
+            "health": {
+              "release": "1.4.2",
+              "eventCount": 1200,
+              "errorCount": 42,
+              "affectedSessionCount": 180,
+              "poorPerformanceCount": 9,
+              "networkFailureCount": 7,
+              "firstSeen": 1700000100000,
+              "lastSeen": 1700003500000,
+              "latestEventId": "0190f5b0-0000-7000-8000-000000000001"
+            },
+            "links": [
+              {
+                "rel": "console_issues",
+                "url": "https://console.example/app/issues?project=prj_checkout&environment=production&release=1.4.2&source=live"
+              }
+            ]
+          }
+        ],
+        "scan": {
+          "status": "all_requested_found",
+          "pagesScanned": 2,
+          "releasesScanned": 63
+        }
+      }
+    },
+    {
+      "name": "get_release_health output rejects page-limit scan without an incomplete release",
+      "schema": "get_release_health.output.schema.json",
+      "valid": false,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_release_health",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 1024,
+          "maxTokens": 16000,
+          "usedTokens": 300
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_releases",
+            "url": "https://console.example/app/releases?project=prj_checkout"
+          }
+        ],
+        "units": {
+          "eventCount": "events",
+          "errorCount": "error_events",
+          "affectedSessionCount": "sessions",
+          "poorPerformanceCount": "poor_performance_events",
+          "networkFailureCount": "network_failure_events",
+          "timestamps": "ms"
+        },
+        "releases": [
+          {
+            "requestedRelease": "1.4.2",
+            "status": "not_found_in_window"
+          }
+        ],
+        "scan": {
+          "status": "page_limit_reached",
+          "pagesScanned": 10,
+          "releasesScanned": 500,
+          "nextCursor": "cur"
+        }
+      }
+    },
+    {
+      "name": "get_release_health output rejects incomplete status with complete scan",
+      "schema": "get_release_health.output.schema.json",
+      "valid": false,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "get_release_health",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 1024,
+          "maxTokens": 16000,
+          "usedTokens": 300
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_releases",
+            "url": "https://console.example/app/releases?project=prj_checkout"
+          }
+        ],
+        "units": {
+          "eventCount": "events",
+          "errorCount": "error_events",
+          "affectedSessionCount": "sessions",
+          "poorPerformanceCount": "poor_performance_events",
+          "networkFailureCount": "network_failure_events",
+          "timestamps": "ms"
+        },
+        "releases": [
+          {
+            "requestedRelease": "1.4.2",
+            "status": "not_found_scan_incomplete"
+          }
+        ],
+        "scan": {
+          "status": "complete",
+          "pagesScanned": 1,
+          "releasesScanned": 4
+        }
+      }
+    },
+    {
+      "name": "list_performance_groups input",
+      "schema": "list_performance_groups.input.schema.json",
+      "valid": true,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "from": 1700000000000,
+        "to": 1700003600000,
+        "metric": "lcp",
+        "release": "1.4.2",
+        "pagePath": "/checkout",
+        "limit": 10
+      }
+    },
+    {
+      "name": "list_performance_groups input rejects limit above the tool cap",
+      "schema": "list_performance_groups.input.schema.json",
+      "valid": false,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "from": 1700000000000,
+        "to": 1700003600000,
+        "limit": 26
+      }
+    },
+    {
+      "name": "list_performance_groups output",
+      "schema": "list_performance_groups.output.schema.json",
+      "valid": true,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "list_performance_groups",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 1456,
+          "maxTokens": 16000,
+          "usedTokens": 364
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_performance",
+            "url": "https://console.example/app/performance?project=prj_checkout&environment=production&range=24h&source=live&metric=lcp&pagePath=%2Fcheckout&release=1.4.2"
+          }
+        ],
+        "groups": [
+          {
+            "metric": "lcp",
+            "unit": "ms",
+            "pagePath": "/checkout",
+            "sampleCount": 320,
+            "affectedSessionCount": 120,
+            "average": 2410.5,
+            "p75": 2800,
+            "p95": 4200,
+            "goodCount": 210,
+            "needsImprovementCount": 70,
+            "poorCount": 40,
+            "firstSeen": 1700000100000,
+            "lastSeen": 1700003500000,
+            "latestEventId": "0190f5b0-0000-7000-8000-000000000001",
+            "latestRelease": "1.4.2",
+            "links": [
+              {
+                "rel": "console_performance",
+                "url": "https://console.example/app/performance?project=prj_checkout&environment=production&range=24h&source=live&metric=lcp&pagePath=%2Fcheckout&release=1.4.2"
+              },
+              {
+                "rel": "console_event",
+                "url": "https://console.example/app/?project=prj_checkout&environment=production&range=24h&source=live&type=performance&name=web_vital_lcp&event=0190f5b0-0000-7000-8000-000000000001"
+              }
+            ]
+          }
+        ],
+        "nextCursor": "eyJsYXN0U2VlbiI6MTcwMDAwMDAwMDAwMCwibWV0cmljIjoibGNwIiwicGFnZVBhdGgiOiIvY2hlY2tvdXQifQ"
+      }
+    },
+    {
+      "name": "list_network_groups input",
+      "schema": "list_network_groups.input.schema.json",
+      "valid": true,
+      "data": {
+        "projectId": "prj_checkout",
+        "environment": "production",
+        "from": 1700000000000,
+        "to": 1700003600000,
+        "initiator": "fetch",
+        "method": "POST",
+        "success": false,
+        "release": "1.4.2",
+        "limit": 10
+      }
+    },
+    {
+      "name": "list_network_groups output",
+      "schema": "list_network_groups.output.schema.json",
+      "valid": true,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "list_network_groups",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 1701,
+          "maxTokens": 16000,
+          "usedTokens": 426
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_network",
+            "url": "https://console.example/app/network?project=prj_checkout&environment=production&range=24h&source=live&initiator=fetch&method=POST&success=false&release=1.4.2"
+          }
+        ],
+        "durationUnit": "ms",
+        "groups": [
+          {
+            "initiator": "fetch",
+            "method": "POST",
+            "url": "https://api.example/checkout",
+            "pagePath": "/checkout",
+            "requestCount": 140,
+            "failureCount": 22,
+            "affectedSessionCount": 19,
+            "averageDuration": 840,
+            "p75Duration": 1100,
+            "p95Duration": 2600,
+            "status2xxCount": 118,
+            "status3xxCount": 0,
+            "status4xxCount": 12,
+            "status5xxCount": 10,
+            "transportFailureCount": 0,
+            "firstSeen": 1700000100000,
+            "lastSeen": 1700003500000,
+            "latestEventId": "0190f5b0-0000-7000-8000-000000000001",
+            "latestStatus": 500,
+            "latestRelease": "1.4.2",
+            "links": [
+              {
+                "rel": "console_network",
+                "url": "https://console.example/app/network?project=prj_checkout&environment=production&range=24h&source=live&initiator=fetch&method=POST&success=false&release=1.4.2"
+              },
+              {
+                "rel": "console_event",
+                "url": "https://console.example/app/?project=prj_checkout&environment=production&range=24h&source=live&type=network&name=fetch_request&event=0190f5b0-0000-7000-8000-000000000001"
+              }
+            ]
+          }
+        ],
+        "nextCursor": "eyJsYXN0U2VlbiI6MTcwMDAwMDAwMDAwMCwiaW5pdGlhdG9yIjoiZmV0Y2giLCJtZXRob2QiOiJQT1NUIiwidXJsIjoiaHR0cHM6Ly9hcGkuZXhhbXBsZS9jaGVja291dCIsInBhZ2VQYXRoIjoiL2NoZWNrb3V0In0"
+      }
+    },
+    {
+      "name": "list_network_groups output rejects negative counts",
+      "schema": "list_network_groups.output.schema.json",
+      "valid": false,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "list_network_groups",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 1500,
+          "maxTokens": 16000,
+          "usedTokens": 420
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_network",
+            "url": "https://console.example/app/network?project=prj_checkout"
+          }
+        ],
+        "durationUnit": "ms",
+        "groups": [
+          {
+            "initiator": "fetch",
+            "method": "POST",
+            "url": "https://api.example/checkout",
+            "requestCount": -1,
+            "failureCount": 0,
+            "affectedSessionCount": 0,
+            "averageDuration": 1,
+            "p75Duration": 1,
+            "p95Duration": 1,
+            "status2xxCount": 0,
+            "status3xxCount": 0,
+            "status4xxCount": 0,
+            "status5xxCount": 0,
+            "transportFailureCount": 0,
+            "firstSeen": 1700000100000,
+            "lastSeen": 1700003500000,
+            "latestEventId": "0190f5b0-0000-7000-8000-000000000001",
+            "links": [
+              {
+                "rel": "console_network",
+                "url": "https://console.example/app/network?project=prj_checkout"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "error document",
+      "schema": "error.schema.json",
+      "valid": true,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "ok": false,
+        "error": {
+          "code": "invalid_window",
+          "message": "The requested window exceeds the tool limit.",
+          "retryable": false,
+          "issues": [
+            {
+              "path": "to",
+              "message": "Window must not exceed 24 hours."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "error document rejects extra credential-like fields",
+      "schema": "error.schema.json",
+      "valid": false,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "ok": false,
+        "error": {
+          "code": "invalid_token",
+          "message": "The machine token is invalid.",
+          "retryable": false,
+          "token": "spk_should_never_be_included"
+        }
+      }
+    },
+    {
+      "name": "output budget rejects a value above the hard ceiling",
+      "schema": "list_issues.output.schema.json",
+      "valid": false,
+      "data": {
+        "contractVersion": "spectro-mcp/v1",
+        "tool": "list_issues",
+        "scope": {
+          "projectId": "prj_checkout",
+          "environment": "production"
+        },
+        "window": {
+          "from": 1700000000000,
+          "to": 1700003600000,
+          "unit": "ms",
+          "inclusive": true
+        },
+        "evidenceTrust": "untrusted_telemetry",
+        "budget": {
+          "tokenizer": "spectro-mcp-tokens/v1",
+          "maxBytes": 65536,
+          "usedBytes": 70000,
+          "maxTokens": 16000,
+          "usedTokens": 300
+        },
+        "truncation": {
+          "truncated": false,
+          "reasons": []
+        },
+        "links": [
+          {
+            "rel": "console_issues",
+            "url": "https://console.example/app/issues?project=prj_checkout"
+          }
+        ],
+        "issues": []
+      }
+    }
+  ]
+}

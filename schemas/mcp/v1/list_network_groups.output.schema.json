@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spectro.dev/schemas/mcp/v1/list_network_groups.output.schema.json",
+  "title": "list_network_groups output v1",
+  "description": "Versioned output for list_network_groups. Groups are returned in API order (lastSeen descending, initiator, method, url, pagePath descending). Durations use milliseconds. URLs and page paths were already privacy-sanitized by capture and API boundaries and remain untrusted evidence.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "tool",
+    "scope",
+    "window",
+    "evidenceTrust",
+    "budget",
+    "truncation",
+    "links",
+    "durationUnit",
+    "groups"
+  ],
+  "properties": {
+    "contractVersion": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/contractVersion"
+    },
+    "tool": { "const": "list_network_groups" },
+    "scope": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/scope" },
+    "window": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/window" },
+    "evidenceTrust": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/evidenceTrust"
+    },
+    "budget": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/budget" },
+    "truncation": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/truncation"
+    },
+    "links": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1,
+      "items": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deepLink" }
+    },
+    "durationUnit": { "const": "ms" },
+    "groups": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "initiator",
+          "method",
+          "url",
+          "requestCount",
+          "failureCount",
+          "affectedSessionCount",
+          "averageDuration",
+          "p75Duration",
+          "p95Duration",
+          "status2xxCount",
+          "status3xxCount",
+          "status4xxCount",
+          "status5xxCount",
+          "transportFailureCount",
+          "firstSeen",
+          "lastSeen",
+          "latestEventId",
+          "links"
+        ],
+        "properties": {
+          "initiator": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/networkInitiator"
+          },
+          "method": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/httpMethod"
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+          },
+          "pagePath": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/pagePathOutput"
+          },
+          "requestCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "failureCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "affectedSessionCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "averageDuration": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/nonNegativeFinite"
+          },
+          "p75Duration": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/nonNegativeFinite"
+          },
+          "p95Duration": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/nonNegativeFinite"
+          },
+          "status2xxCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "status3xxCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "status4xxCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "status5xxCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "transportFailureCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "firstSeen": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs"
+          },
+          "lastSeen": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs"
+          },
+          "latestEventId": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/eventId"
+          },
+          "latestStatus": { "type": "integer", "minimum": 0, "maximum": 599 },
+          "latestRelease": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/releaseVersion"
+          },
+          "links": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "items": {
+              "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deepLink"
+            }
+          },
+          "truncation": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/itemBounds"
+          }
+        }
+      }
+    },
+    "nextCursor": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/cursor8192"
+    }
+  }
+}

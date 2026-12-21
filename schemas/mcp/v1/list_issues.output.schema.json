@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spectro.dev/schemas/mcp/v1/list_issues.output.schema.json",
+  "title": "list_issues output v1",
+  "description": "Versioned output for list_issues. Ordered as returned by the Product API: lastSeen descending, then fingerprint descending. Counts are scoped to the requested project, environment, and inclusive window.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "tool",
+    "scope",
+    "window",
+    "evidenceTrust",
+    "budget",
+    "truncation",
+    "links",
+    "issues"
+  ],
+  "properties": {
+    "contractVersion": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/contractVersion"
+    },
+    "tool": { "const": "list_issues" },
+    "scope": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/scope" },
+    "window": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/window" },
+    "evidenceTrust": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/evidenceTrust"
+    },
+    "budget": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/budget" },
+    "truncation": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/truncation"
+    },
+    "links": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1,
+      "items": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deepLink" }
+    },
+    "issues": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fingerprint",
+          "message",
+          "occurrenceCount",
+          "affectedSessionCount",
+          "affectedUserCount",
+          "firstSeen",
+          "lastSeen",
+          "latestEventId",
+          "status",
+          "links"
+        ],
+        "properties": {
+          "fingerprint": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/fingerprint"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 384,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+          },
+          "occurrenceCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "affectedSessionCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "affectedUserCount": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+          },
+          "firstSeen": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs"
+          },
+          "lastSeen": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs"
+          },
+          "latestEventId": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/eventId"
+          },
+          "latestPagePath": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/pagePathOutput"
+          },
+          "latestRelease": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/releaseVersion"
+          },
+          "status": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/issueStatus"
+          },
+          "statusUpdatedAt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+          },
+          "links": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+              "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deepLink"
+            }
+          },
+          "truncation": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/itemBounds"
+          }
+        }
+      }
+    },
+    "nextCursor": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/cursor512"
+    }
+  }
+}

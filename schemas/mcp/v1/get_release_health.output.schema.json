@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spectro.dev/schemas/mcp/v1/get_release_health.output.schema.json",
+  "title": "get_release_health output v1",
+  "description": "Versioned output for get_release_health. Each requested release appears once in input order. found carries window-scoped release-health aggregates and drill-down links; not_found_in_window means the release list was exhausted with no matching row; not_found_scan_incomplete means the bounded page scan stopped before exhausting the release list. No composite score is computed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "tool",
+    "scope",
+    "window",
+    "evidenceTrust",
+    "budget",
+    "truncation",
+    "links",
+    "units",
+    "releases",
+    "scan"
+  ],
+  "properties": {
+    "contractVersion": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/contractVersion"
+    },
+    "tool": { "const": "get_release_health" },
+    "scope": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/scope" },
+    "window": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/window" },
+    "evidenceTrust": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/evidenceTrust"
+    },
+    "budget": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/budget" },
+    "truncation": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/truncation"
+    },
+    "links": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1,
+      "items": { "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deepLink" }
+    },
+    "units": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "eventCount",
+        "errorCount",
+        "affectedSessionCount",
+        "poorPerformanceCount",
+        "networkFailureCount",
+        "timestamps"
+      ],
+      "properties": {
+        "eventCount": { "const": "events" },
+        "errorCount": { "const": "error_events" },
+        "affectedSessionCount": { "const": "sessions" },
+        "poorPerformanceCount": { "const": "poor_performance_events" },
+        "networkFailureCount": { "const": "network_failure_events" },
+        "timestamps": { "const": "ms" }
+      }
+    },
+    "releases": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestedRelease", "status"],
+        "properties": {
+          "requestedRelease": {
+            "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/releaseVersion"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["found", "not_found_in_window", "not_found_scan_incomplete"]
+          },
+          "health": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "release",
+              "eventCount",
+              "errorCount",
+              "affectedSessionCount",
+              "poorPerformanceCount",
+              "networkFailureCount",
+              "firstSeen",
+              "lastSeen",
+              "latestEventId"
+            ],
+            "properties": {
+              "release": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/releaseVersion"
+              },
+              "eventCount": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+              },
+              "errorCount": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+              },
+              "affectedSessionCount": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+              },
+              "poorPerformanceCount": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+              },
+              "networkFailureCount": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+              },
+              "firstSeen": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs"
+              },
+              "lastSeen": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/timestampMs"
+              },
+              "latestEventId": {
+                "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/eventId"
+              }
+            }
+          },
+          "links": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/deepLink"
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": { "status": { "const": "found" } },
+              "required": ["status"]
+            },
+            "then": {
+              "required": ["health", "links"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": { "enum": ["not_found_in_window", "not_found_scan_incomplete"] }
+              },
+              "required": ["status"]
+            },
+            "then": {
+              "not": {
+                "anyOf": [{ "required": ["health"] }, { "required": ["links"] }]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "scan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "pagesScanned", "releasesScanned"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["complete", "all_requested_found", "page_limit_reached"]
+        },
+        "pagesScanned": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "releasesScanned": {
+          "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/count"
+        },
+        "nextCursor": {
+          "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/cursor4096"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "status": { "const": "page_limit_reached" } },
+            "required": ["status"]
+          },
+          "then": { "required": ["nextCursor"] }
+        },
+        {
+          "if": {
+            "properties": { "status": { "enum": ["complete", "all_requested_found"] } },
+            "required": ["status"]
+          },
+          "then": { "not": { "required": ["nextCursor"] } }
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "releases": {
+            "contains": {
+              "properties": { "status": { "const": "not_found_scan_incomplete" } },
+              "required": ["status"]
+            }
+          }
+        },
+        "required": ["releases"]
+      },
+      "then": {
+        "properties": {
+          "scan": {
+            "properties": { "status": { "const": "page_limit_reached" } },
+            "required": ["status", "nextCursor"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "scan": {
+            "properties": { "status": { "const": "page_limit_reached" } },
+            "required": ["status"]
+          }
+        },
+        "required": ["scan"]
+      },
+      "then": {
+        "properties": {
+          "releases": {
+            "contains": {
+              "properties": { "status": { "const": "not_found_scan_incomplete" } },
+              "required": ["status"]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "scan": {
+            "properties": { "status": { "const": "all_requested_found" } },
+            "required": ["status"]
+          }
+        },
+        "required": ["scan"]
+      },
+      "then": {
+        "properties": {
+          "releases": {
+            "items": {
+              "properties": { "status": { "const": "found" } }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "scan": {
+            "properties": { "status": { "const": "complete" } },
+            "required": ["status"]
+          }
+        },
+        "required": ["scan"]
+      },
+      "then": {
+        "properties": {
+          "releases": {
+            "not": {
+              "contains": {
+                "properties": { "status": { "const": "not_found_scan_incomplete" } },
+                "required": ["status"]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

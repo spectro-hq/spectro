@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spectro.dev/schemas/mcp/v1/error.schema.json",
+  "title": "Spectro read-only MCP bridge error v1",
+  "description": "Stable error document used for CLI stderr failures and MCP isError tool results. It never contains credentials, configured API origins, raw request URLs or query strings, upstream response bodies, or echoed user input values.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contractVersion", "ok", "error"],
+  "properties": {
+    "contractVersion": {
+      "$ref": "https://spectro.dev/schemas/mcp/v1/common.schema.json#/$defs/contractVersion"
+    },
+    "ok": { "const": false },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "retryable"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "invalid_arguments",
+            "invalid_window",
+            "invalid_query",
+            "invalid_cursor",
+            "configuration_invalid",
+            "missing_token",
+            "invalid_token",
+            "insecure_token_source",
+            "forbidden",
+            "rate_limited",
+            "api_unavailable",
+            "api_unreachable",
+            "api_timeout",
+            "redirect_rejected",
+            "api_response_invalid",
+            "api_response_too_large",
+            "output_budget_exceeded",
+            "internal_error"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+        },
+        "retryable": { "type": "boolean" },
+        "httpStatus": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "retryAfterSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "issues": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "message"],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.\\[\\]/:-]*$"
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
