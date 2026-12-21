@@ -43,6 +43,15 @@ export function guardOpaqueCursor<T extends string | undefined>(value: T, active
   return value;
 }
 
+export function exactLinkFilterValue(
+  value: string | undefined,
+  activeToken: string,
+): string | undefined {
+  if (value === undefined || value.length === 0) return undefined;
+  if (containsCredentialMaterial(value, activeToken)) return undefined;
+  return value;
+}
+
 export function assertOutputContainsNoCredentials(
   document: Record<string, unknown>,
   activeToken: string,

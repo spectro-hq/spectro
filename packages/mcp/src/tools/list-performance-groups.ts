@@ -6,7 +6,7 @@ import {
   type QueryValue,
 } from '../deep-links.js';
 import { toPerformanceQueryParams, type ListPerformanceGroupsInput } from '../input.js';
-import { assertSafeIdentity, guardOpaqueCursor } from '../credentials.js';
+import { assertSafeIdentity, exactLinkFilterValue, guardOpaqueCursor } from '../credentials.js';
 import { baseDocument, finalizeToolOutput } from '../output.js';
 import type { ToolExecutionContext } from './list-issues.js';
 
@@ -53,10 +53,10 @@ export async function executeListPerformanceGroups(
       metric: group.metric,
       unit: group.unit,
     };
-    let pagePathText: string | undefined;
+    let pagePathFilter: string | undefined;
     if (group.pagePath !== undefined && group.pagePath.length > 0) {
-      pagePathText = boundText(group.pagePath, 512, projection, item, '/pagePath');
-      output.pagePath = pagePathText;
+      output.pagePath = boundText(group.pagePath, 512, projection, item, '/pagePath');
+      pagePathFilter = exactLinkFilterValue(group.pagePath, execution.token);
     }
     output.sampleCount = group.sampleCount;
     output.affectedSessionCount = group.affectedSessionCount;
@@ -69,13 +69,19 @@ export async function executeListPerformanceGroups(
     output.firstSeen = group.firstSeen;
     output.lastSeen = group.lastSeen;
     output.latestEventId = group.latestEventId;
-    let releaseText: string | undefined;
+    let releaseFilter: string | undefined;
     if (group.latestRelease !== undefined && group.latestRelease.length > 0) {
-      releaseText = boundText(group.latestRelease, 128, projection, item, '/latestRelease');
-      output.latestRelease = releaseText;
+      output.latestRelease = boundText(
+        group.latestRelease,
+        128,
+        projection,
+        item,
+        '/latestRelease',
+      );
+      releaseFilter = exactLinkFilterValue(group.latestRelease, execution.token);
     }
-    const groupPagePath = pagePathText ?? input.pagePath;
-    const groupRelease = input.release ?? releaseText;
+    const groupPagePath = pagePathFilter ?? input.pagePath;
+    const groupRelease = input.release ?? releaseFilter;
     output.links = [
       consolePerformanceLink(base, [
         ['metric', group.metric],

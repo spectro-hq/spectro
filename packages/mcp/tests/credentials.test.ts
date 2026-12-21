@@ -343,8 +343,9 @@ describe('credential-safe input, cursors, identities, telemetry, and links', () 
     for (const link of array(first.links)) {
       const url = new URL(String(record(link).url));
       expect(url.href).not.toContain(TOKEN);
-      expect(url.searchParams.get('pagePath')).toBe('/checkout/[REDACTED]');
-      expect(url.searchParams.get('release')).toBe('1.0.0-[REDACTED]');
+      expect(url.href).not.toContain('REDACTED');
+      expect(url.searchParams.get('pagePath')).toBeNull();
+      expect(url.searchParams.get('release')).toBeNull();
     }
     for (const link of array(result.links)) {
       expect(String(record(link).url)).not.toContain(TOKEN);
@@ -420,9 +421,9 @@ describe('credential-safe input, cursors, identities, telemetry, and links', () 
     expect(perfOutput.latestRelease).toBe('2.0.0-[REDACTED]');
     for (const link of array(perfOutput.links)) {
       expect(String(record(link).url)).not.toContain(TOKEN);
-      expect(new URL(String(record(link).url)).searchParams.get('pagePath')).toBe(
-        '/checkout/[REDACTED]',
-      );
+      expect(String(record(link).url)).not.toContain('REDACTED');
+      expect(new URL(String(record(link).url)).searchParams.get('pagePath')).toBeNull();
+      expect(new URL(String(record(link).url)).searchParams.get('release')).toBeNull();
     }
 
     const issueMock = createMockFetch(() =>

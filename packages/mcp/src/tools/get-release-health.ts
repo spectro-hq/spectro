@@ -1,5 +1,5 @@
 import type { ReleaseHealthDto } from '../api-dto.js';
-import { TruncationState, sanitizeWithToken, truncateEncodedString } from '../bounds.js';
+import { TruncationState } from '../bounds.js';
 import { ToolError } from '../errors.js';
 import {
   consoleIssuesListLink,
@@ -77,28 +77,30 @@ export async function executeGetReleaseHealth(
     to: input.to,
   };
   const truncation = new TruncationState();
-  const safeReleaseText = (value: string): string =>
-    truncateEncodedString(sanitizeWithToken(value, execution.token), 128).text;
+  const checkedIdentity = (value: string): string => {
+    assertSafeIdentity(value, execution.token);
+    return value;
+  };
   const releases = requested.map((requestedRelease): Record<string, unknown> => {
     const health = found.get(requestedRelease);
-    const safeRequestedRelease = safeReleaseText(requestedRelease);
+    const checkedRequestedRelease = checkedIdentity(requestedRelease);
     if (health === undefined) {
       const status =
         startedFromBeginning && scanStatus === 'complete'
           ? 'not_found_in_window'
           : 'not_found_scan_incomplete';
-      return { requestedRelease: safeRequestedRelease, status };
+      return { requestedRelease: checkedRequestedRelease, status };
     }
     if (health.release !== requestedRelease) {
       throw new ToolError('api_response_invalid', 'The Product API returned an invalid response.');
     }
     assertSafeIdentity(health.latestEventId, execution.token);
-    const safeHealthRelease = safeReleaseText(health.release);
+    const checkedHealthRelease = checkedIdentity(health.release);
     return {
-      requestedRelease: safeRequestedRelease,
+      requestedRelease: checkedRequestedRelease,
       status: 'found',
       health: {
-        release: safeHealthRelease,
+        release: checkedHealthRelease,
         eventCount: health.eventCount,
         errorCount: health.errorCount,
         affectedSessionCount: health.affectedSessionCount,
@@ -109,9 +111,9 @@ export async function executeGetReleaseHealth(
         latestEventId: health.latestEventId,
       },
       links: [
-        consoleIssuesListLink(base, [['release', safeRequestedRelease]]),
-        consolePerformanceLink(base, [['release', safeRequestedRelease]]),
-        consoleNetworkLink(base, [['release', safeRequestedRelease]]),
+        consoleIssuesListLink(base, [['release', checkedRequestedRelease]]),
+        consolePerformanceLink(base, [['release', checkedRequestedRelease]]),
+        consoleNetworkLink(base, [['release', checkedRequestedRelease]]),
       ],
     };
   });

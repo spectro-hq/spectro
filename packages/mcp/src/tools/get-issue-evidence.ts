@@ -168,7 +168,7 @@ export async function executeGetIssueEvidence(
     return output;
   });
 
-  const lifecycleHistoryComplete = history.data.length < input.historyLimit;
+  let lifecycleHistoryComplete = history.data.length < input.historyLimit;
   if (!lifecycleHistoryComplete) {
     truncation.mark('history_limit');
     if (input.historyLimit < 20) truncation.setHint('increase_limit');
@@ -186,14 +186,21 @@ export async function executeGetIssueEvidence(
     return [...set].sort(codePointCompare).slice(0, 10);
   };
 
+  const originalLatestHistory = lifecycleHistory[0];
+  const preservedLifecycleStatus = originalLatestHistory?.status;
+  const preservedLifecycleUpdatedAt =
+    typeof originalLatestHistory?.changedAt === 'string'
+      ? originalLatestHistory.changedAt
+      : undefined;
   const evidenceFound = occurrences.length > 0 || lifecycleHistory.length > 0;
   const deriveLifecycle = (): Record<string, unknown> | undefined => {
-    const first = lifecycleHistory[0];
-    if (first !== undefined) {
-      const updatedAt = first.changedAt;
+    if (occurrences.length === 0 && lifecycleHistory.length === 0) return undefined;
+    if (preservedLifecycleStatus !== undefined) {
       return {
-        status: first.status,
-        ...(typeof updatedAt === 'string' ? { updatedAt } : {}),
+        status: preservedLifecycleStatus,
+        ...(preservedLifecycleUpdatedAt === undefined
+          ? {}
+          : { updatedAt: preservedLifecycleUpdatedAt }),
       };
     }
     if (occurrences.length > 0) return { status: 'open' };
@@ -223,8 +230,11 @@ export async function executeGetIssueEvidence(
   return finalizeToolOutput('get_issue_evidence', doc, truncation, execution.token, () => {
     if (lifecycleHistory.length > 0) {
       lifecycleHistory.pop();
+      lifecycleHistoryComplete = false;
+      doc.lifecycleHistoryComplete = false;
       truncation.addOmitted('historyRecords', 1);
       truncation.mark('budget_limit');
+      truncation.mark('history_limit');
       truncation.setHint('reduce_limit');
       const stillFound = occurrences.length > 0 || lifecycleHistory.length > 0;
       doc.evidenceFound = stillFound;
