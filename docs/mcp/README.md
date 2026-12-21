@@ -1,8 +1,8 @@
-# Spectro MCP and CLI contract (issue #20, step 1)
+# Spectro MCP and CLI contract (issue #20)
 
-Status: implemented in the private, unpublished `@spectro/mcp` package (`packages/mcp`) with CLI, stdio MCP adapter, Console copy controls, unit/schema/contract tests, and opt-in real-boundary integration tests. This is **not** a production acceptance or npm publication record.
+Status: implemented in the private, unpublished `@spectro/mcp` package (`packages/mcp`) with a shared typed read-only Product API client, CLI, stdio MCP server, Console copy controls, unit/schema/contract tests, a local tarball verification script, and an opt-in real PostgreSQL/ClickHouse/JetStream end-to-end integration test. This is **not** a production acceptance, hosted/staging acceptance, or npm publication record.
 
-Baseline: `e8b63be986778f87c3420fd2df9931b3bcd6c141` · Contract version: `spectro-mcp/v1`.
+Baseline: `e8b63be986778f87c3420fd2df9931b3bcd6c141` · Contract version: `spectro-mcp/v1`. Verified implementation evidence is recorded in [TEST_PLAN_V1.md](./TEST_PLAN_V1.md#1-implementation-verification-record).
 
 ## Reading order
 
@@ -11,6 +11,26 @@ Baseline: `e8b63be986778f87c3420fd2df9931b3bcd6c141` · Contract version: `spect
 3. [THREAT_BOUNDARY_V1.md](./THREAT_BOUNDARY_V1.md) — trust boundary, threat register, redaction and untrusted evidence rules, token/config handling, license and publication gates.
 4. [TEST_PLAN_V1.md](./TEST_PLAN_V1.md) — schema/semantic/client/tool/budget/redaction/CLI/MCP/Console/integration tests and issue #20 acceptance mapping.
 5. [`packages/mcp/schemas/v1/`](../../packages/mcp/schemas/v1/README.md) — versioned JSON Schema files (`$id` namespace `https://spectro.dev/schemas/mcp/v1/`) and fixtures.
+
+## Implemented surfaces
+
+- [`packages/mcp/src/`](../../packages/mcp/src/) — strict input validation, typed GET client, redaction/projection, deterministic tokenizer/budget/truncation, six tools, deep links, CLI, stdio MCP, schema bundle.
+- [`packages/mcp/schemas/v1/`](../../packages/mcp/schemas/v1/README.md) — versioned v1 JSON Schemas and fixtures; `tools/list` publishes self-contained bundled input schemas for offline clients.
+- [`packages/mcp/tests/`](../../packages/mcp/tests/) — schema/fixture, tokenizer/bounds/deep-links/errors, client boundary, tool, budget/determinism, CLI, MCP protocol, and spawned binary tests.
+- [`packages/mcp/scripts/verify-package.mjs`](../../packages/mcp/scripts/verify-package.mjs) — packs the private tarball and verifies contents, offline schemas, CLI, and stdio MCP in an isolated consumer without publishing.
+- [`apps/web/src/mcp-copy.ts`](../../apps/web/src/mcp-copy.ts) and [`apps/web/src/mcp-copy-control.tsx`](../../apps/web/src/mcp-copy-control.tsx) — local Console "Copy MCP config" and "Copy Agent investigation prompt" entries and tests.
+- [`tests/integration/mcp-investigation.integration.test.ts`](../../tests/integration/mcp-investigation.integration.test.ts) and [`infra/docker/compose.issue20.yaml`](../../infra/docker/compose.issue20.yaml) — real-boundary investigation and disposable `spectro-issue20` harness, driven by [`scripts/test-issue20-disposable.sh`](../../scripts/test-issue20-disposable.sh).
+
+## Commands
+
+```sh
+pnpm --filter @spectro/mcp build
+pnpm --filter @spectro/mcp test
+pnpm --filter @spectro/mcp verify:package   # local tarball only; no npm publish
+pnpm verify
+pnpm sdk:verify                              # unchanged four ADR-055 MIT packages
+./scripts/test-issue20-disposable.sh         # disposable compose up/migrate/test/down -v
+```
 
 ## Six tools and issue #20 names
 

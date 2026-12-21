@@ -1,6 +1,6 @@
 # MCP and CLI threat boundary V1
 
-Status: contract for the private, unpublished `@spectro/mcp` package and CLI. No implementation or production acceptance is claimed here. This document accompanies [MCP_CONTRACT_V1.md](./MCP_CONTRACT_V1.md), [API_BOUNDARY_V1.md](./API_BOUNDARY_V1.md), and the v1 schemas in [`packages/mcp/schemas/v1/`](../../packages/mcp/schemas/v1/README.md).
+Status: implemented for the private, unpublished `@spectro/mcp` package, CLI, and Console copy controls, with local unit/schema/contract and disposable real-boundary integration evidence recorded in [TEST_PLAN_V1.md](./TEST_PLAN_V1.md#1-implementation-verification-record). No npm publication, hosted/staging acceptance, or production acceptance is claimed. This document accompanies [MCP_CONTRACT_V1.md](./MCP_CONTRACT_V1.md), [API_BOUNDARY_V1.md](./API_BOUNDARY_V1.md), and the v1 schemas in [`packages/mcp/schemas/v1/`](../../packages/mcp/schemas/v1/README.md).
 
 ## 1. Trust boundary and actors
 
@@ -106,10 +106,10 @@ Residual risks accepted for v1:
   - `scripts/verify-sdk-release.mjs` packs and verifies only `protocol`, `types`, `core`, and `browser`, asserting each is MIT and enforcing archive allowlists.
   - `.github/workflows/sdk-release.yml` publishes only those four tarballs to the `alpha` tag on manual dispatch from `main`.
   - Do not extend the root `sdk:verify` allowlist or the release workflow to `@spectro/mcp` as part of implementation unless the separate license decision, legal/review approval, a package-specific tarball/independent-consumer verification, and an explicit release workflow update are complete.
-- This document, the v1 schemas, and their fixtures do not create a package, a license file, a publish workflow, or a release. They do not claim production readiness; ADR-063's end-to-end acceptance, scope/revocation/isolation tests, package artifact verification, and Phase 1 operational gates remain future work.
+- `packages/mcp` is created with `private: true`, version `0.1.0-private.0`, no `license` field, and no `publishConfig`; no license file, publish workflow, or release is added, and the four-package SDK allowlist/workflow remain unchanged. Local tarball verification in an isolated consumer is performed by `packages/mcp/scripts/verify-package.mjs` without publishing. Production readiness, staging acceptance, final package licensing/legal review, and npm publication remain future gates; the local real-boundary integration test is evidence for this workstream, not promotion approval.
 
 ## 10. Explicit non-claims
 
-- Not implemented yet: `@spectro/mcp` package, CLI binary, stdio adapter, Console copy controls, schema validation tests.
-- Not done: package license selection, legal review, npm publication, production acceptance, staging acceptance.
-- Not added: any server-side LLM/AI feature, embeddings, write/mutation capability, direct database access, HTTP listener, new Product API route, or ADR change.
+- Implemented locally: private `@spectro/mcp` package, CLI binary, stdio MCP adapter, Console copy controls, schema/contract/unit/client/tool/budget/redaction tests, local tarball verification, and opt-in real PostgreSQL/ClickHouse/JetStream integration tests.
+- Not done: package license selection, legal review, npm publication, hosted/staging acceptance, production acceptance.
+- Not added: any server-side LLM/AI feature, embeddings, write/mutation capability, direct database access, HTTP/SSE listener, new Product API route, or ADR change.
