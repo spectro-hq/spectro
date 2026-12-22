@@ -4,11 +4,13 @@ Status: Proposed
 
 Date: 2026-12-22
 
-Owner direction: Epic #14 D4 Option A approved on 2026-12-20; exact limits, deletion policy, and self-serve activation remain unapproved
+Owner direction: Epic #14 D4 Option A approved on 2026-12-20; on 2026-12-22 the owner approved **100,000 events and 250 MiB per project per UTC calendar month solely for offline synthetic shadow evaluation**, and **30 days solely as a candidate retention-model input**. The architecture remains Proposed; these approvals do not authorize production limits or activation.
 
 ## Context
 
 Spectro admits validated envelopes to JetStream and processes them at least once into one ClickHouse `spectro.events_v1` table. There is no admission quota or event TTL. Epic #14 D4 Option A establishes the sequence: enforce project limits and establish capacity-backed retention before offering an OIDC free tier with published limits. It does not itself authorize self-serve signup, a numerical free tier, or deletion.
+
+The 2026-12-22 evaluation approval is deliberately narrower than this proposal. It permits offline synthetic measurement using 100,000 events/250 MiB and retention modeling using 30 days. Burst values, permanent event identity/tombstones, historical coverage claims, privacy/erasure, digest-key custody, operational ownership, online shadow, enforcement, logical expiry, physical deletion, and self-serve registration remain unapproved. No real customer data or production connection is authorized for the evaluation.
 
 The current implementation has four important constraints:
 
@@ -25,7 +27,7 @@ This proposal extends ADR-034, ADR-035, and ADR-050. Its detailed implementation
 
 ### Atomic admission authority
 
-Use PostgreSQL as the strongly consistent V1 quota authority, behind a narrow ingestion port and a least-privilege executable database function. Do not add Redis or another storage system before measurements show that the PostgreSQL path cannot meet the approved load envelope.
+Use PostgreSQL as the strongly consistent V1 quota authority, behind a narrow ingestion port and a least-privilege executable database function. Do not add Redis or another storage system before measurements show that the PostgreSQL path cannot meet a future separately approved load envelope.
 
 - Add the stable `project_write_keys.id` to the internal ingestion grant. Never use raw key material as a counter key, log label, usage response, or persisted quota identity.
 - After existing authentication, strict validation, size checks, and project/environment scope checks, reserve the entire envelope in one short PostgreSQL transaction. Revalidate the active key and its scope in that transaction.
@@ -47,6 +49,10 @@ Derive `submission_id` from an unambiguous versioned encoding with length-prefix
 
 Tombstones contain scoped event UUIDs, keyed digests, times, and state, not payloads. Their permanent storage cost, UUID/HMAC privacy, digest-key custody, erasure policy, and backup coverage are explicit activation gates. Backfill from every possible replay source, preserve legacy zero, and observe shadow indexing through the complete SDK-outbox and broker/operator recovery window. Conflicting or incomplete history fails the gate; the current repository cannot prove complete historical coverage, and retention must remain disabled for an uncovered scope.
 
+Digest rotation signs only new records with the current key version and verifies an existing row with its stored old version; old verification keys remain in independent protected custody while any row needs them. Losing a required key freezes the affected scope rather than bypassing verification. Restore the key or perform a separately approved bounded offline re-digest with proven source coverage; never silently rekey, skip old-digest checks, or assume ClickHouse payload coverage.
+
+Permanent tombstones conflict with erasure. Retaining minimal tombstones is the recommended default while legally approved. An erasure path requires a separate decision: stop affected admission/processing and prove every broker, client outbox, artifact, and backup replay source is purged before deleting per-event tombstones. A non-UUID erasure barrier can record the cutover and prevent unsafe deployment, but it cannot classify an unindexed old event and is not a substitute for purging or retaining tombstones. If any replay source remains, keep tombstones and retention disabled. Deleting tombstones without that proof is rejected because it permits resurrection.
+
 ### HTTP, CORS, and SDK behavior
 
 Quota exhaustion returns HTTP `429` with `Retry-After` and the stable machine-readable error code `rate_limited`. The bounded body identifies scope (`key` or `project`), window (`burst` or `monthly`), and resource (`events` or `bytes`) without exposing another tenant's state. `Retry-After` is integer delta-seconds computed from the latest binding constraint and database time.
@@ -65,7 +71,7 @@ The browser SDK must classify transport failures before restoring a batch:
 
 Expose actual admission usage from PostgreSQL, not a delayed ClickHouse approximation. Return confirmed and pending event/byte usage, effective limits, remaining allowance, and UTC reset time for an authorized project. Distinguish admitted item counts from unique stored events and from physical disk bytes. All current organization roles with `project:read` may read usage; only Owner/Admin management surfaces may see associated non-secret key labels. Limit overrides and retention changes are operator-controlled and audited in V1, not arbitrary customer self-service deletion controls.
 
-Start in shadow mode. Existing projects receive an announced effective date, at least one full UTC billing-free observation cycle before enforcement, and a reviewed migration path. Do not infer current-month allowance consumption from historical ClickHouse rows or silently apply a new TTL to old data. No billing or payment semantics are attached to these usage records.
+A future online shadow mode is **not authorized**. If separately approved, existing projects would receive an announced effective date, at least one full UTC billing-free observation cycle before enforcement, and a reviewed migration path. Do not infer current-month allowance consumption from historical ClickHouse rows or silently apply a new TTL to old data. No billing or payment semantics are attached to these usage records.
 
 ### Evidence-gated retention
 
@@ -84,19 +90,31 @@ Backups record policy version, cutoff, event-index/tombstone coverage, and diges
 
 Design the later OIDC path from public CTA through organization/project/key creation to the first real event visible in the Console, with bounded organization/project/key creation, verified identity, CSRF, abuse controls, and idempotent onboarding retries. Keep it disabled until quotas, SDK retry behavior, usage, backup/restore, logical expiry, and approved physical retention pass their gates **and the owner separately authorizes self-serve activation**. A private waitlist remains the fallback. No payment, checkout, subscription, invoice, or paid-tier system is introduced.
 
-## Unapproved numerical candidates
+## Evaluation parameters and unapproved candidates
 
-The following values are review inputs, **not approved limits, published entitlements, or authorization to delete**. The recommended starting candidate is A only because it is the middle operability/cost trade-off for shadow measurement, not because production capacity has been demonstrated.
+### Approved only for offline evaluation
 
-| Candidate                                 | Per-key event burst / refill | Per-project event burst / refill | Per-key byte burst / refill    | Per-project byte burst / refill | Monthly project events | Monthly canonical bytes | Event TTL   |
-| ----------------------------------------- | ---------------------------- | -------------------------------- | ------------------------------ | ------------------------------- | ---------------------- | ----------------------- | ----------- |
-| Lower-cost                                | 100 / 10 per second          | 200 / 50 per second              | 1 MiB / 128 KiB per second     | 2 MiB / 512 KiB per second      | 50,000                 | 100 MiB                 | 30 days     |
-| **A — recommended for shadow evaluation** | **100 / 20 per second**      | **500 / 100 per second**         | **1 MiB / 256 KiB per second** | **4 MiB / 1 MiB per second**    | **100,000**            | **250 MiB**             | **30 days** |
-| Higher-headroom                           | 200 / 50 per second          | 1,000 / 250 per second           | 2 MiB / 512 KiB per second     | 8 MiB / 2 MiB per second        | 250,000                | 500 MiB                 | 90 days     |
+| Parameter                        | Approved value                                         | Boundary                                                                            |
+| -------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| Project evaluation period        | UTC calendar month                                     | Synthetic accounting model only.                                                    |
+| Project event allowance          | 100,000 events                                         | Shadow measurement input, not a production entitlement.                             |
+| Project canonical-byte allowance | 250 MiB                                                | Shadow measurement input, not disk capacity or billing.                             |
+| Retention model input            | 30 days                                                | Candidate model only; no logical expiry or deletion approval.                       |
+| Data and environment             | Synthetic fixtures in fresh isolated offline resources | No real customer data, production/staging connection, deployment, or online shadow. |
 
-All candidate key/project event capacities are at least the schema's 100-item maximum and all byte capacities at least 1 MiB. Acceptance tests must prove a maximum legal envelope succeeds immediately from fully replenished buckets and succeeds after the finite refill delay from zero-token buckets; permanent rejection due solely to burst size is a defect.
+### Unapproved burst candidates
 
-Thirty days minimizes initial storage and matches the current bounded investigation horizon; 90 days improves longer release comparisons but requires substantially more capacity evidence; 180 days is deferred. The implementation plan also proposes unapproved 70% warning / 80% admission-protection disk thresholds and independent operational limits. Every numerical choice requires owner acceptance after representative host-class measurements. Physical TTL additionally requires explicit deletion approval and a disposable-data deletion/restore drill.
+| Candidate                                         | Per-key event capacity / refill | Per-project event capacity / refill | Per-key byte capacity / refill | Per-project byte capacity / refill |
+| ------------------------------------------------- | ------------------------------- | ----------------------------------- | ------------------------------ | ---------------------------------- |
+| Lower-cost                                        | 100 / 10 per second             | 200 / 50 per second                 | 1 MiB / 128 KiB per second     | 2 MiB / 512 KiB per second         |
+| **A — recommended only for synthetic comparison** | **100 / 20 per second**         | **500 / 100 per second**            | **1 MiB / 256 KiB per second** | **4 MiB / 1 MiB per second**       |
+| Higher-headroom                                   | 200 / 50 per second             | 1,000 / 250 per second              | 2 MiB / 512 KiB per second     | 8 MiB / 2 MiB per second           |
+
+All candidate key/project event capacities are at least the schema's 100-item maximum and all byte capacities at least 1 MiB. Tests must prove a maximum legal envelope succeeds immediately from fully replenished buckets and after finite refill from zero-token buckets; permanent rejection due solely to burst size is a defect. These candidates are not approved for online shadow or enforcement.
+
+The unapproved monthly alternatives are 50,000 events/100 MiB (lower cost) and 250,000 events/500 MiB (higher headroom). The recommendation is to compare them offline against the approved 100,000/250 MiB evaluation input, not to publish or enforce any of them. Thirty days is recommended only as the first retention model; 90 days improves longer release comparisons but needs more capacity evidence, while 180 days is deferred. Choosing none of the alternatives leaves the approved evaluation parameters unchanged and all runtime behavior disabled.
+
+Disk thresholds, permanent-index costs, operational values, and every activation decision still need separate owner acceptance. Physical TTL additionally requires explicit deletion approval and a disposable-data deletion/restore drill.
 
 ## Alternatives considered
 
@@ -124,6 +142,14 @@ Rejected. Client time can be old, future, or adversarial; processing time moves 
 
 Rejected. Merge timing does not provide a precise product-visible deadline and restore/replay can make old rows visible. Logical expiry is required independently of eventual physical reclamation.
 
+### Start PR2 without offline index evidence
+
+Rejected as the recommendation. The proposed alternative is to defer implementation entirely; it preserves the current system but leaves quotas, retention, and self-serve blocked. Completing isolated synthetic PostgreSQL/ClickHouse measurements first is recommended because choosing the permanent index without cost, key-custody, and recovery evidence risks an unbounded control-plane obligation. Offline evidence does not authorize PR2 or online shadow.
+
+### Erase tombstones without an anti-replay barrier
+
+Rejected. It favors a simple deletion story over the permanent first-admission guarantee and allows old batches or backups to return as new evidence. The recommended default is minimal retained tombstones with an independently approved erasure barrier/runbook; not choosing that runbook leaves erasure and physical retention blocked.
+
 ### Open OIDC signup with quotas but before recovery and TTL evidence
 
 Rejected under D4's approved sequence. Abuse controls and a free-tier CTA do not substitute for tested retention and recovery behavior.
@@ -139,6 +165,8 @@ Rejected under D4's approved sequence. Abuse controls and a free-tier CTA do not
 - Existing projects and old rows need explicit migration treatment. No current staging or user data is deleted by accepting the architectural direction alone.
 
 ## Migration and rollback
+
+**PR2 is blocked pending actual decisions**, not merely an accepted evaluation label. Before implementation the owner must decide whether any code/schema prototype is authorized; the permanent event-index/tombstone approach and its alternatives; digest-key rotation/loss recovery; privacy/erasure and historical-coverage requirements; test-data/environment boundaries; burst fixtures versus production values; least-privilege roles; and evidence/cost acceptance owners. Online shadow and deployment require a separate approval. Renaming PR2 an “offline probe” or “shadow” does not bypass these gates.
 
 1. Land additive quota and event-index schema, stable key IDs, canonical identity, atomic reservation/fencing tests, and shadow accounting without rejecting traffic. Prove every candidate accepts a maximum legal 100-item/1 MiB envelope from full buckets and after finite refill from empty-token buckets. Change JetStream publisher deduplication identity at a drained or explicitly dual-compatible deployment boundary.
 2. Verify single-publish lease takeover, stale CAS, concurrent ACK-loss/refusal stickiness, released-cycle current-month recharge, and reordered/overlapping-batch first-admission preservation. Then release the SDK retry/CORS behavior and add authorized usage APIs/Console display before enforcement.
@@ -158,3 +186,4 @@ Rejected under D4's approved sequence. Abuse controls and a free-tier CTA do not
 - [Post-alpha roadmap, WS-2C](../architecture/POST_ALPHA_ROADMAP_2026-12.md)
 - [Issue #22 implementation design](../architecture/PROJECT_QUOTAS_AND_RETENTION_PLAN_2026-12.md)
 - [Local event storage sensitivity probe](../architecture/QUOTA_STORAGE_PROBE_2026-12.md)
+- Reserved PostgreSQL index evidence: `docs/architecture/QUOTA_INDEX_PROBE_2026-12.md` (coordinator-owned; not reviewed or included in this change).

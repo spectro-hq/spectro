@@ -2,6 +2,8 @@
 
 Measured on 2026-12-22 against the schema at `440aedbd10a3a56c1b3b6fc9ffd58cadd27ac63d`. This is a local sizing experiment for the D4 proposal. It cannot authorize a free tier, a retention interval, or deletion under ADR-035.
 
+The owner separately approved 100,000 events and 250 MiB per project per UTC calendar month only for isolated synthetic shadow evaluation, and 30 days only as a candidate retention-model input. Those approvals do not make this probe representative capacity evidence and do not authorize real customer data, production connections, online shadow, logical expiry, or deletion.
+
 ## Observation
 
 Each run used one fresh offline ClickHouse 26.3.33.24 instance, one insert of 10,000 synthetic rows, ten project labels and a single event-time partition. Only the width of a high-cardinality hexadecimal string inside the JSON payload changed. Counts and sizes come from active parts in `system.parts`.
