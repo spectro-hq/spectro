@@ -408,6 +408,8 @@ The [PostgreSQL storage probe](./QUOTA_INDEX_PROBE_2026-12.md) measured 38.4 MiB
 
 ### Evidence already on hand
 
+The [C0 decision brief](./QUOTA_C0_DECISIONS_2026-12.md) compares identity layouts and links the synthetic recovery and protocol controls. It records open questions without changing ADR status.
+
 The [local sensitivity appendix](./QUOTA_STORAGE_PROBE_2026-12.md) records two consistent isolated offline runs against fresh ClickHouse 26.3.33.24 instances. At 10,000 rows, 64-, 1,024-, and 8,192-character payload values produced respectively 1,388,156, 6,393,790, and 43,631,421 bytes on disk. It demonstrates payload sensitivity only. It bypassed ingestion validation and did not measure representative event mix, concurrent tenants, latency, merges over time, JetStream, PostgreSQL, artifacts, backups, or TTL.
 
 ### Gate C1 — representative workload on intended host class
