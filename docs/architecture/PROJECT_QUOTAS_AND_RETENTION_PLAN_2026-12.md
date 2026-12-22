@@ -1,0 +1,438 @@
+# Issue #22 implementation design: project quotas and ClickHouse retention
+
+Status: Proposed for review; documentation only
+
+Date: 2026-12-22
+
+Baseline: `440aedbd10a3a56c1b3b6fc9ffd58cadd27ac63d`
+
+Decision record: [ADR-067](../adr/ADR-067_PROJECT_QUOTAS_AND_CLICKHOUSE_TTL.md)
+
+Roadmap: [WS-2C](./POST_ALPHA_ROADMAP_2026-12.md)
+
+> Epic #14 D4 Option A approves the direction and its order, not a numerical free tier or deletion. Every number below is an **unapproved candidate**. This design does not enable registration, change the protocol, select a payment model, or authorize deletion. Physical TTL requires an accepted ADR, representative capacity evidence, explicit owner deletion approval, and the restore drills below. Public OIDC self-serve requires a further, separate activation authorization.
+
+## 1. Purpose and review boundaries
+
+Deliver the following in dependency order:
+
+1. Atomic per-key and per-project burst protection and per-project monthly event/byte quotas.
+2. Stable `429 rate_limited` responses with CORS-readable `Retry-After`, real SDK retry classification, and idempotent identical-envelope retries.
+3. Authorized Console usage based on admission records rather than delayed storage counts.
+4. Logical event expiry followed by capacity-backed, explicitly approved physical ClickHouse TTL.
+5. Backup/restore behavior that cannot resurrect expired data or erase uncertain quota usage.
+6. Only after a separate activation decision, a bounded no-payment OIDC path from public CTA to the first real event.
+
+### Non-goals
+
+- No event/envelope schema change, per-event partial rejection, new event type, or API key inside event data.
+- No Redis, Kafka, new query plane, multi-region consensus, or exactly-once claim across PostgreSQL, JetStream, and ClickHouse.
+- No payment, checkout, subscription, invoice, overage charge, pricing page, or automatic paid upgrade.
+- No arbitrary customer SQL, unbounded usage export, customer-triggered physical deletion, or retention reduction from the Console.
+- No retroactive usage backfill, silent legacy-data deletion, forced historical reprocessing, or unbounded TTL materialization.
+- No change to ADR-059 decision/artifact retention or ADR-062 observation/history retention as a side effect of event TTL.
+- No public signup merely because quota enforcement works; a private waitlist remains the fallback.
+
+## 2. Baseline facts that constrain the design
+
+| Boundary           | Current implementation                                                                                                                                                 | Required consequence                                                                                                                                 |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ingestion          | `apps/ingest/src/app.ts` authenticates, validates the complete envelope, checks every event's project/environment, appends once, then returns `202`.                   | Quota reservation belongs after validation/scope checks and before the single append. Any quota failure rejects the whole envelope.                  |
+| Key identity       | `apps/ingest/src/write-key-authorizer.ts` returns project/environment/origins only; `project_write_keys.id` exists in migration 006 but is not returned.               | Add stable internal `keyId` to the grant. Never key counters by raw credentials or expose verifiers.                                                 |
+| Database privilege | Staging `spectro_ingest` is default-read-only and has only `SELECT` on `project_write_keys`.                                                                           | Use a separate least-privilege reservation role and executable function, not broad `INSERT/UPDATE` grants or the API schema-owner role.              |
+| Durable identity   | `packages/pipeline/src/admission.ts` derives envelope ID from version, `sentAt`, and ordered event IDs. JetStream uses it as `msgID`; duplicate window is two minutes. | A reconstructed retry with new `sentAt` needs a separate stable submission identity. Two-minute broker deduplication is not the accounting boundary. |
+| Delivery           | JetStream is a work queue with explicit ACK. The processor ACKs only after its durable work; redelivery and termination are possible.                                  | A message absent from the stream may have succeeded and been consumed. Absence cannot release a pending quota reservation.                           |
+| Browser transport  | `packages/browser/src/transport.ts` throws the same error for every non-2xx and does not read response headers/body codes.                                             | Parse bounded error metadata and `Retry-After`; distinguish permanent, retryable, and ambiguous failures.                                            |
+| Browser scheduling | `packages/browser/src/index.ts` retries all failures with exponential delay; reconnect resets it, and keepalive can bypass the normal next-retry gate.                 | Server retry bounds must survive reconnect and apply to every send lane. Permanent rejection must not consume all eight outbox attempts.             |
+| Event storage      | `events_v1` partitions by client `event_time`; `ReplacingMergeTree` versions on mutable `processed_at_ms`.                                                             | Client and processing times cannot define trusted retention. Queries need logical expiry independent of asynchronous physical merges.                |
+| Admission metadata | New processing carries immutable `admitted_at_ms`; existing rows default to `0`. ADR-062 already treats missing admission metadata as historical-only.                 | New rows use immutable admission time. Legacy zero remains zero and receives an explicit cutover fallback, never a fabricated backfill.              |
+| Other ledgers      | ADR-059 freezes symbolication decisions before ClickHouse; ADR-062 persists occurrence observations and lifecycle history independently.                               | Event TTL cannot cascade into correctness/recovery ledgers or artifacts. Their own replay and operator-recovery horizons remain authoritative.       |
+| Recovery           | Existing drills prove bounded component/application restoration, not arbitrary non-empty broker recovery or a production RPO/RTO.                                      | Add quota/expiry-specific checkpoint manifests and expired-cohort restore tests without claiming broader recovery certification.                     |
+
+## 3. Candidate policy and option trade-offs
+
+### 3.1 Unapproved admission/retention profiles
+
+All byte values below refer to canonical validated envelope bytes unless explicitly labeled disk. Limits apply independently; reaching either events or bytes rejects admission. Monthly windows are UTC calendar months, not customer-local months or rolling 30-day windows.
+
+| Candidate                                 | Key events: capacity / refill | Project events: capacity / refill | Key bytes: capacity / refill | Project bytes: capacity / refill | Project monthly events | Project monthly bytes | TTL         |
+| ----------------------------------------- | ----------------------------- | --------------------------------- | ---------------------------- | -------------------------------- | ---------------------- | --------------------- | ----------- |
+| Lower-cost                                | 50 / 10/s                     | 200 / 50/s                        | 1 MiB / 128 KiB/s            | 2 MiB / 512 KiB/s                | 50,000                 | 100 MiB               | 30 days     |
+| **A — recommended shadow starting point** | **100 / 20/s**                | **500 / 100/s**                   | **1 MiB / 256 KiB/s**        | **4 MiB / 1 MiB/s**              | **100,000**            | **250 MiB**           | **30 days** |
+| Higher-headroom                           | 200 / 50/s                    | 1,000 / 250/s                     | 2 MiB / 512 KiB/s            | 8 MiB / 2 MiB/s                  | 250,000                | 500 MiB               | 90 days     |
+
+**Recommendation:** use A only for shadow evaluation until the capacity gates pass. It permits one maximum-size envelope at an empty key bucket, gives a project four such envelopes of headroom, and lets the monthly ceilings dominate sustained abuse. The lower-cost option protects disk sooner but increases retry/rejection friction for bursty browser sessions. The higher-headroom option reduces false throttling and supports longer investigations, but has no supporting host-capacity evidence.
+
+Thirty days is the recommended candidate for the first free profile because it bounds initial storage and aligns with existing bounded investigation queries. Ninety days is preferable only if measured query demand and merge/backup headroom justify it. One hundred eighty days is deferred. None is an approved deletion interval.
+
+### 3.2 Other unapproved operational candidates
+
+| Setting                                 | Candidate                                                                                                                        | Reason and limit                                                                                                                   |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Disk warning                            | 70% used on any required data volume                                                                                             | Stop new self-serve provisioning and alert the operator; existing admission continues if otherwise healthy.                        |
+| Disk admission protection               | 80% used                                                                                                                         | Return retryable `503 capacity_unavailable`, not `429`, and do not reserve quota. Never delete data merely to cross the threshold. |
+| Capacity `Retry-After`                  | 60 seconds                                                                                                                       | A coarse retry hint for global capacity, separate from tenant quota.                                                               |
+| Confirmed/released quota-ledger cleanup | Older than 400 days and outside every recovery horizon                                                                           | Audit/debug retention only; not billing. Pending rows are never deleted by this age-only cleanup.                                  |
+| Self-serve creation profile             | 1 automatically created organization per user; at most 3 projects, 3 environments/project, and 5 active keys/project/environment | Applies only to a later approved public profile; does not reduce existing workspaces.                                              |
+| Self-serve onboarding attempts          | 5 per verified user/day plus 30 per source IP/hour                                                                               | Requires privacy-reviewed, short-lived operational IP handling; OIDC verification alone is not anti-abuse proof.                   |
+
+The disk thresholds are guards, not capacity estimates. In particular, 80% of the ADR-054 80 GB staging disk is not a production entitlement or recommended production size.
+
+## 4. Control-plane contracts
+
+Names below are logical implementation contracts, not authorization to run migrations.
+
+### 4.1 Policy and reservation records
+
+- `project_admission_policies`: project, policy revision, monthly event/byte limits, key/project bucket capacities and refill rates, mode (`off`, `shadow`, `enforce`), effective time, and operator audit reference. Retention configuration is separate so quota rollback cannot alter deletion policy.
+- `admission_rate_buckets`: scope type (`key` or `project`), stable scope ID, resource (`events` or `bytes`), remaining tokens, and last database refill time. Environment is part of the key scope indirectly through the key record; project buckets aggregate all its environments.
+- `project_usage_periods`: project, UTC period start, confirmed-plus-pending reserved events/bytes, and optional environment breakdown. Reservation state determines how much is pending versus confirmed; the total reserved counter is changed only on reserve/release.
+- `admission_reservations`: project/environment, first stable key ID, submission ID, ordered-content digest, original admitted time, original canonical event/byte counts, UTC period, state (`pending`, `confirmed`, `released`), and created/updated/resolved database times. No raw key, origin, headers, event JSON, traits, URLs, stack, or payload is stored.
+- `retention_state`: singleton policy revision, legacy cutover, logical/physical mode, and monotonic trusted-time floor. Project-specific deletion overrides are not exposed in V1.
+- `onboarding_attempts` (later gate only): verified user, idempotency identity, state, created resources, and expiry. It contains no OIDC tokens or raw write key.
+
+The ingestion reservation function is owned by a dedicated quota owner and exposed as a narrowly reviewed `SECURITY DEFINER` function with `PUBLIC` execute revoked. It has a fixed fully qualified `search_path`, validates all arguments, and returns only bounded grant/reservation results. The caller has execute only on that function, not general table writes; the owner has no Console-session, membership, artifact, alert, or arbitrary table access. Product API reads usage through its own restricted repository.
+
+### 4.2 Submission identity
+
+Define:
+
+```text
+submission_id = SHA-256(
+  "spectro-admission-v1" || project_id || environment || ordered_event_ids
+)
+content_digest = SHA-256(canonical_ordered_event_content_without_envelope_sentAt)
+```
+
+The submission ID is scoped to project/environment, so retry after key rotation still deduplicates. Event IDs remain the durable storage identity. `Spectro-Envelope-Id` continues to validate the actual envelope content under ADR-034. The publisher's JetStream `msgID` changes to submission ID; processor payload validation continues to use `Spectro-Envelope-Id`.
+
+The first reservation stores the original admitted time from the PostgreSQL clock and original canonical counts. Identical retries reuse those values even if an older SDK reconstructs `sentAt`. The same submission ID with different ordered event content returns `409 admission_conflict` without publishing or charging again.
+
+This deduplicates the normal retry of the same ordered batch. Two differently grouped envelopes with overlapping event IDs are not a globally deduplicated transaction; they may consume separate admission usage while ClickHouse still converges by event ID. The Console wording must not claim unique-event billing.
+
+## 5. Atomic admission sequence
+
+### 5.1 Happy path
+
+1. Enforce the existing raw body limit, key shape, and global capacity guard.
+2. Resolve the write key, including stable key ID, and apply existing origin policy.
+3. Perform depth, schema, canonical envelope-byte, single-event-byte, and complete project/environment scope validation. Invalid requests never reach reservation.
+4. Compute item count, canonical bytes, submission ID, and content digest.
+5. Call the atomic reservation function. It revalidates the active key and exact scope, reads or inserts the submission reservation, refills and checks every bucket, and checks both monthly resources.
+6. Commit the reservation before publishing. Publish one envelope with the reserved admitted time and stable submission `msgID`.
+7. After the JetStream publish ACK, confirm that same reservation. Return `202` with the original item count. Failure of this confirmation is logged as a bounded code and reconciled; it does not deny an already durable admission.
+8. Processing and ClickHouse behavior remain asynchronous and at least once.
+
+### 5.2 Atomic SQL behavior
+
+For a new submission, one transaction must:
+
+- lock/insert the reservation and wait out concurrent insert races;
+- lock project monthly usage, project buckets, then key buckets in one documented order;
+- revalidate the unrevoked key and project/environment binding;
+- use `clock_timestamp()` and UTC `date_trunc` from PostgreSQL, never `sentAt`, browser time, or an ingestion replica clock;
+- refill with exact numeric arithmetic, cap at capacity, and round so no fraction creates a free event/byte;
+- test all key/project event/byte constraints before applying any deduction;
+- insert the monthly reservation and bucket deductions together, or roll back all of them.
+
+For an existing reservation, lock it first. A digest mismatch is a conflict. A confirmed match returns duplicate success with no deduction. A pending match performs no additional monthly deduction; its publish retry may resolve the original reservation. A released match represents a definitive prior non-admission and follows an explicit retry transition without changing the original admitted time.
+
+Two ingestion replicas handling the same project therefore serialize on PostgreSQL, not on a process-local mutex. Deadlock retries repeat the complete function with the same submission ID; they never execute a partial reserve followed by a compensating client-side update.
+
+In `shadow`, actual reservations and monthly usage are still recorded, and every candidate constraint is evaluated, but a limit failure emits a bounded `would_reject` decision and publishing remains allowed. Monthly counts may exceed the candidate; burst buckets record the deficit without becoming a negative debt that would suppress traffic after enforcement. The first enforced month starts at a clean UTC boundary, so shadow overage is not carried into it.
+
+### 5.3 Rejection and response contract
+
+On any exhausted key/project bucket or monthly allowance:
+
+- no JetStream publish occurs;
+- no monthly event/byte allowance is consumed by the rejected attempt;
+- no partial envelope or item is accepted;
+- the response is the same bounded shape for every limiting replica.
+
+Example:
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 17
+Access-Control-Expose-Headers: Retry-After
+Content-Type: application/json
+
+{
+  "error": {
+    "code": "rate_limited",
+    "message": "The project admission limit has been reached.",
+    "scope": "project",
+    "window": "monthly",
+    "resource": "bytes"
+  }
+}
+```
+
+`Retry-After` is the ceiling of the longest deficit/refill duration or seconds to UTC month reset, with a one-second minimum. The body does not reveal other projects, raw keys, SQL state, event IDs, or private payloads. Rejection metrics use stable internal IDs and bounded aggregation rather than per-request payload logs.
+
+A quota-store outage returns `503 quota_unavailable`; global disk protection returns `503 capacity_unavailable`. Both may carry `Retry-After`. Neither silently switches to `off` or `shadow`.
+
+## 6. Publish uncertainty, idempotency, and reconciliation
+
+### 6.1 Reservation state machine
+
+| Outcome after reservation                              | Reservation action                                                 | HTTP behavior                                          | Retry behavior                                                                          |
+| ------------------------------------------------------ | ------------------------------------------------------------------ | ------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| Publish ACK received; confirmation succeeds            | `confirmed`                                                        | `202`                                                  | Identical retry returns recorded success; no new charge/publish.                        |
+| Publish ACK received; confirmation fails               | Leave `pending`; emit reconciliation alert                         | Still `202`, because durable admission is known        | Identical retry may publish with the same submission ID/admitted time and confirm once. |
+| Definitive broker refusal proving not stored           | Release original month's monthly reservation; leave burst deducted | Retryable `503` for transient broker unavailability    | Same submission can retry without double monthly charge.                                |
+| Timeout, disconnect, process crash, or unknown outcome | Leave `pending`; pending counts against allowance                  | `503 admission_unavailable` if the process can respond | Same submission retries the original reservation; never create a new monthly charge.    |
+| Quota reservation itself fails                         | No reservation and no publish                                      | `429` for exhaustion; `503` for infrastructure         | SDK follows classification and `Retry-After`.                                           |
+
+Burst deductions are not refunded on publish failure, which prevents repeated failed publishes from bypassing abuse protection. Monthly usage represents admitted plus uncertain admissions, so definitive non-admission can release it. All confirmation/release operations target the reservation's original UTC period even if the clock has crossed month end.
+
+### 6.2 Reconciliation rules
+
+A bounded worker reads pending reservations and emits age/usage metrics. It may use positive broker or processed-event evidence to assist confirmation, but it must obey these rules:
+
+- Work-queue absence is not non-admission evidence; ACKed messages disappear after processing.
+- ClickHouse absence is not non-admission evidence; processing may be delayed, terminated, or affected by retention.
+- A same-scope event-ID match can support an operator investigation but does not prove the whole envelope was the same without the content digest and admission evidence.
+- PostgreSQL stores no payload, so the reconciler cannot safely republish a crashed request on its own.
+- Only a definitive publisher result or reviewed operator evidence can release uncertainty. Operator release records actor, reason, evidence reference, and reservation ID, never private payload.
+- Pending reservations cease limiting the next UTC month naturally. They remain visible as previous-period reconciliation items until resolved; age cleanup never silently converts pending to released.
+
+This deliberately favors availability loss from a temporarily exhausted allowance over undercounting admitted data. The trade-off and pending count must be visible rather than presented as exact unique-event usage.
+
+## 7. SDK and CORS implementation
+
+### 7.1 Failure classification
+
+Extend the internal transport error with bounded `status`, machine `code`, `retryAfterMs`, and classification. Read only a small JSON error body; never copy the raw body into `onError`. Missing/malformed headers or bodies use safe defaults.
+
+| Failure                                                         | Delivery action                                                                                                                         |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Network error, invalid successful response, `408`, `429`, `5xx` | Restore the same ordered records and retry within existing queue/outbox bounds.                                                         |
+| `400`, `401`, `403`, `409`, `413`                               | Do not retry. Remove the batch's persisted urgent copies and report one sanitized error.                                                |
+| `429` or `503` with valid `Retry-After`                         | Next attempt is no earlier than the header lower bound, plus jitter; do not count a fast loop against the eight-attempt outbox ceiling. |
+| Monthly quota delay beyond outbox age                           | Existing 24-hour expiry and queue eviction still apply; report drops. Do not imply eventual guaranteed delivery.                        |
+
+Retry scheduling uses `max(existing exponential backoff, server Retry-After)` and adds bounded jitter **after** that lower bound. Reconnect may trigger evaluation but cannot reset the server bound. Ordinary, immediate, batch-ready, page-hidden, and `pagehide` sends all consult the same gate. A timer wakes at most every 60 seconds to reevaluate long delays without scheduling a JavaScript timeout beyond its safe range or sending early.
+
+Waiting for `Retry-After` is not a send attempt. Each completed `429` response still follows the existing failed-attempt/outbox accounting, while its server-supplied delay prevents a fast retry loop; actual attempts, queue/outbox capacity, and 24-hour age remain bounded. A permanent response removes only the rejected batch; later new captures may still be attempted and rejected according to server policy.
+
+### 7.2 CORS
+
+Add `Retry-After` to `Access-Control-Expose-Headers` on ingestion responses. Continue allowing only POST/OPTIONS and required headers. OPTIONS performs no quota reservation and has no `Retry-After` authority.
+
+A preflight does not contain the actual `X-Spectro-Key` value, so it cannot replace the POST's key/origin authorization. The POST must still enforce the key's allowed origins and project/environment binding. An empty origin allowlist retains its current meaning; a non-empty list fails closed. Caddy remains a reverse proxy and must not strip `Retry-After` or the expose header.
+
+### 7.3 Compatibility rollout
+
+Release SDK classification before server enforcement. Test both current SDK behavior and the updated SDK against `429`: old clients use bounded generic retries and ignore the header; new clients must never send earlier than it. Do not gate correctness on trusting `context.sdk.version`, which is event data rather than an authenticated transport capability.
+
+## 8. Usage API and Console
+
+Propose an authorized read endpoint such as `GET /v1/projects/:projectId/usage`. The response contains:
+
+- policy revision, enforcement mode, and `generatedAt`;
+- UTC period start/reset;
+- for events and canonical bytes: confirmed, pending, effective limit, and `remaining = max(limit - confirmed - pending, 0)`;
+- optional per-environment breakdown sourced from the same reservations;
+- previous-period pending reconciliation count when nonzero.
+
+Use exact integer JSON fields and explicit `bytes` units. The UI may format MiB but must not silently mix decimal MB and binary MiB. Labels are **Admitted events**, **Admitted envelope bytes**, and **Pending reconciliation**—not “unique events stored,” “ClickHouse disk,” or “billable usage.” There is no price or payment action.
+
+Authorization resolves project to organization on every request and requires `project:read`; cross-project and unknown-project requests use the existing non-enumerating denial behavior. Responses are bounded and `no-store`. Owner/Admin may navigate to non-secret key management; Member/Viewer usage read does not grant key or policy mutation. V1 policy overrides are operator actions with audit, not a new self-service permission.
+
+The Console shows a current-period summary, reset time, pending explanation, limit-reached state, and a link to the real ingestion/API guide. It does not claim that increasing a limit is available or that data remains queryable until physical merge completes.
+
+## 9. Tenant isolation and abuse controls
+
+- Revalidate key ID, revocation, project, and environment in the reservation transaction so revocation racing with the initial lookup cannot acquire new allowance.
+- The per-key bucket limits one exposed/rotated key's burst; project buckets and monthly quotas aggregate all keys/environments so creating another key cannot multiply entitlement.
+- A compromised browser write key can still intentionally consume its project's allowance. Origin restrictions, rotation/revocation, rejection monitoring, and project caps limit but do not eliminate this documented public-key risk.
+- New keys do not reset monthly usage or submission identity. Key rotation preserves project quota and identical-retry deduplication.
+- Global body/concurrency limits, the disk guard, and bounded PostgreSQL pool/timeouts protect shared infrastructure. Per-tenant quota cannot substitute for edge protection against invalid-key floods.
+- Do not log raw keys, authorization headers, origin lists with private development URLs, rejected payloads, event content, OIDC tokens, or onboarding secrets. Audit stable resource IDs and bounded reason codes only.
+- Self-serve creation, when separately enabled, uses verified OIDC subject, enabled Spectro user, same-origin/CSRF checks, transactional creation caps, and idempotent retries. Verified email is not proof of a trustworthy tenant.
+
+## 10. Trusted-time retention design
+
+### 10.1 Deadline and legacy rows
+
+For policy interval `R` and approved cutover `C`:
+
+```text
+retention_anchor_ms = admitted_at_ms > 0 ? admitted_at_ms : C
+retention_deadline_ms = retention_anchor_ms + R
+logically_expired = retention_deadline_ms <= effective_trusted_now_ms
+```
+
+`C` is one migration constant, not each replay's processing time. Existing zero rows therefore receive a full interval from cutover but cannot live longer through replay. Do not copy `C` into `admitted_at_ms`; regression logic must continue to see those rows as historical-only. After cutover, new publishers must always supply valid positive admitted time; a new zero value is an internal contract failure, not a reason to use client time.
+
+Offline events use their eventual first reservation's admitted time, not their old event timestamp. The existing SDK outbox remains bounded to 24 hours. A late redelivery retains the original admitted time from the reservation/JetStream header and cannot extend its deadline.
+
+### 10.2 Logical expiry
+
+Centralize the predicate and inject the same `asOf` into every bounded read: event explorer, session drill-down, issues/occurrences, performance, network, release health, live polling, time series, alert thresholds, and MCP calls through the Product API. Cursor pagination carries that `asOf` so later pages do not use a different expiry boundary.
+
+`effective_trusted_now` is the maximum of the API's synchronized server time and the PostgreSQL recovery floor for that policy. ClickHouse receives it as a parameterized timestamp. Infrastructure NTP/skew checks are mandatory; a clock ahead of the approved skew blocks processor/physical-retention startup rather than deleting early.
+
+The processor compares immutable admission deadline with trusted time before writing. An already expired event replay is recorded as `skipped_expired` after durable decision/audit obligations are satisfied; it must not create a newer `processed_at_ms` row that becomes visible. A mixed-age replay processes every unexpired event and skips only expired ones, then ACKs the envelope only after all required unexpired writes and decisions are durable. This is not partial admission: the complete envelope was previously admitted, and filtering occurs only after each event's immutable retention deadline.
+
+### 10.3 Physical TTL
+
+Only after logical expiry and recovery gates pass, add a row TTL equivalent to the deadline expression. Expected semantics:
+
+- expired rows disappear logically at the API deadline even while still physically present;
+- ClickHouse removes physical rows during later merges; no immediate disk-reclaim promise is made;
+- whole-part deletion occurs only when the entire part is eligible; monthly client-time partitions can contain mixed admission deadlines;
+- `system.parts`, merge/mutation errors, TTL lag, disk-free trend, and expired-visible-count are monitored;
+- production `MATERIALIZE TTL`, `OPTIMIZE FINAL`, and manual mutations are not routine rollout steps. Any exceptional backfill requires its own resource plan and approval.
+
+The ClickHouse DDL and API policy helper derive from one reviewed policy version/cutover. Tests compare their boundary results at exactly before, at, and after the deadline to prevent drift.
+
+## 11. Storage, backup, restore, and non-resurrection
+
+### 11.1 Independent ownership
+
+| Store                                 | Event-TTL relationship                                                                                                                                                                                      |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ClickHouse `events_v1`                | The only store governed by this event logical/physical retention interval.                                                                                                                                  |
+| JetStream                             | Existing work-queue ACK, stream-size, delivery, and recovery policies remain independent. It is not an event archive or quota ledger.                                                                       |
+| PostgreSQL usage/audit                | Confirmed/released reservation cleanup has its own candidate 400-day minimum and recovery constraints; pending is not age-deleted. No billing meaning.                                                      |
+| ADR-059 decisions/artifacts           | Retain decisions and every referenced artifact/blob for the complete JetStream redelivery and operator-recovery horizon. Event deletion does not relax `ON DELETE RESTRICT` or permit regrouping on replay. |
+| ADR-062 observations/lifecycle/alerts | Keep occurrence deduplication, resolution watermarks, history, and delivery idempotency for their own replay/audit horizons. An expired event row does not reopen, resolve, erase, or re-notify an issue.   |
+| Release metadata/blobs                | Separate artifact quota/lifecycle; not garbage-collected merely because related events expire.                                                                                                              |
+| Backups                               | Immutable backup schedule/retention is independent. A backup is not rewritten to mimic live TTL, but its restored reads must obey current expiry.                                                           |
+
+### 11.2 Checkpoint manifest additions
+
+Record source/image and migration versions, quota policy revision, reservation counts by state and UTC period, retention policy/cutover, trusted backup cutoff, recovery floor, JetStream admission/processing positions, ClickHouse logical/physical counts, and protected artifact/ledger references. Do not include raw keys, payloads, secrets, or expanded environment files.
+
+Independent PostgreSQL/ClickHouse snapshots still are not a distributed transaction. Preserve pending reservations conservatively rather than resetting them because a ClickHouse export lacks rows. Restored quota usage comes from the PostgreSQL checkpoint, not inferred from ClickHouse counts.
+
+### 11.3 Restore sequence
+
+1. Restore into isolated, non-public resources using the existing custody/encryption rules.
+2. Before API, ingestion, processor, or physical TTL starts, validate synchronized time and restore the current retention policy. Set the recovery floor to at least the recorded backup cutoff and previous floor.
+3. Apply compatible migrations and the current logical-expiry predicate. Old application binaries without that predicate remain blocked.
+4. Reconcile pending reservations without auto-release from absence. Confirm that existing usage, keys, organizations, and policy revisions align by stable IDs.
+5. Verify an unexpired control event and an expired cohort through every real API surface. Expired rows must remain invisible even if physically restored.
+6. Start the processor against a controlled non-empty broker fixture. An expired redelivery must not become visible or extend its deadline; an unexpired duplicate must converge with unchanged `admitted_at_ms`.
+7. Permit physical TTL only after logical checks pass. Record eventual physical deletion and disk behavior separately; backup bytes themselves remain protected.
+8. Do not open public ingress or real outbound notifications during the drill. Failed checks leave the capacity/deletion/self-serve gates closed.
+
+Rollback from logical expiry can disable future enforcement only by an explicit reviewed policy decision; it must not selectively reveal already expired cohorts to one stale API binary. Rollback after physical deletion stops future deletion but cannot recreate reclaimed rows. Restoring an older backup for disaster recovery still follows the non-resurrection rules rather than becoming a retention bypass.
+
+## 12. Existing-project protection
+
+- Deploy `off -> shadow -> enforce` per project, with `off` prohibited as a substitute for the public self-serve gate.
+- Publish the actual candidate limits internally only when enforcement matches them. Do not advertise the numerical candidates in this document as available public entitlements.
+- Give existing projects an announced effective date and at least one complete UTC shadow cycle. Start the first enforced allowance at a clean UTC month boundary; do not fabricate previous usage from ClickHouse.
+- Review projects already above a candidate limit and assign an explicit operator-reviewed policy rather than unexpectedly rejecting all traffic at deployment.
+- Give legacy zero-admission rows the full selected interval from `C`. No old partition is physically deleted in the same rollout that introduces the fallback.
+- Quota rollback preserves ledgers; TTL rollback cannot restore physically deleted data. Self-serve creation caps never retroactively delete existing organizations, projects, environments, or keys.
+
+## 13. Flags, permissions, and observability
+
+Proposed operational switches are intentionally independent:
+
+| Switch                 | Values/default                                                | Guard                                                                                                 |
+| ---------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Quota mode             | `off` / `shadow` / `enforce`; existing installs default `off` | Public self-serve requires `enforce`; changes are per-project and audited.                            |
+| Retention mode         | `off` / `logical` / `physical`; default `off`                 | `physical` requires logical health, accepted exact interval, deletion approval, and restore evidence. |
+| Self-serve             | `off` / `waitlist` / `oidc`; default `off`                    | `oidc` requires a separate owner activation decision after all prerequisite gates.                    |
+| Outbound notifications | Existing independent controls                                 | Recovery drills keep real outbound delivery disabled.                                                 |
+
+Monitor reservation latency/error rate, lock contention, pool saturation, `429` by bounded scope/reason, pending age/count, duplicate success, ACK uncertainty, reconciliation actions, SDK retry compliance in real-browser tests, disk usage on every volume, logical expired-visible violations, physical TTL lag, and restore discrepancies. Metrics and logs never contain raw credentials or private event payloads.
+
+## 14. Capacity measurement gates
+
+### Evidence already on hand
+
+The [local sensitivity appendix](./QUOTA_STORAGE_PROBE_2026-12.md) records the coordinator's two consistent isolated offline runs against fresh ClickHouse 26.3.33.24 instances. At 10,000 rows, 64-, 1,024-, and 8,192-character payload values produced respectively 1,388,156, 6,393,790, and 43,631,421 bytes on disk. It demonstrates payload sensitivity only. It bypassed ingestion validation and did not measure representative event mix, concurrent tenants, latency, merges over time, JetStream, PostgreSQL, artifacts, backups, or TTL.
+
+### Gate C1 — representative workload on intended host class
+
+Use validated synthetic events with documented distributions for errors (including symbolicated frames), performance, network, interactions, sessions/pages, and custom payloads. Include multiple simultaneous tenants, small-envelope part churn, maximum-size boundaries, month rollover bursts, duplicate/redelivered envelopes, and late offline events.
+
+Record host/container resources, PostgreSQL reservation p50/p95/p99 and saturation, actual rejection by tenant, JetStream backlog/disk, ClickHouse active plus merge-peak disk and part counts, API query p95/p99 with `FINAL` and expiry predicates, and artifact/backup scratch space. Compare shadow profiles rather than converting wire bytes to disk with a fixed multiplier.
+
+### Gate C2 — race and failure evidence
+
+Prove cross-replica atomicity, identical-retry deduplication, revocation races, month rollover, crash points before/after publish/ACK/confirmation, and conservative reconciliation. Load must include rejected-request floods so the quota store itself does not become an amplification vector.
+
+### Gate C3 — retention and recovery evidence
+
+On disposable data, measure logical deadline correctness, physical deletion lag, mixed-part behavior, merge-peak disk, and queries during deletion. Restore an expired cohort with non-empty JetStream and pending quotas; prove no query resurrection, replay resurrection, allowance reset, or artifact/ledger cascade. Existing bounded drills do not satisfy this new matrix by themselves.
+
+### Gate C4 — explicit owner choices
+
+Record approved profile numbers, TTL interval, legacy cutover, disk thresholds, operational ownership, and deletion authorization. Publish limits only after enforcement and UI agree. Physical deletion remains disabled until C1–C4 pass. Self-serve then needs its separate activation decision.
+
+## 15. Phased PRs and acceptance
+
+### PR 1 — this decision and implementation design
+
+- ADR-067 remains Proposed; roadmap/index links resolve; local probe is included without inflated claims.
+- Documentation formatting and local-link checks pass. No code/config/protocol, database, migration, deployment, or registration change.
+
+### PR 2 — additive quota schema and shadow reservation
+
+- Stable key ID reaches the internal grant; separate reservation role cannot read Console secrets or perform arbitrary table writes.
+- Real PostgreSQL tests cover concurrent same/different envelopes on multiple clients, deterministic lock order, exact event/byte boundaries, revocation/scope races, bucket refill, UTC rollover, and rollback with zero partial deduction.
+- Shadow mode never returns a quota `429`; counters match independent expected fixtures.
+
+### PR 3 — submission identity, publish outcomes, and reconciliation
+
+- Real JetStream tests cover crash/timeout before publish, after publish before ACK, after ACK before confirmation, duplicate retry beyond the two-minute broker window, and key rotation.
+- Identical retries charge once and preserve original admitted time; conflicting content cannot publish; arbitrary overlapping batches are documented and tested as non-global deduplication.
+- Pending survives absence and restore; no automatic release from work-queue or ClickHouse absence. Known ACK followed by accounting failure still returns `202`.
+
+### PR 4 — SDK failure classes and CORS
+
+- Unit and real-browser tests prove `429 rate_limited` plus exposed `Retry-After`, no early ordinary/immediate/reconnect/keepalive retry, jitter after the bound, and no long unsafe timer.
+- Permanent errors remove only the rejected batch; `408`, network ambiguity, `429`, and `5xx` restore records. Outbox count/byte/24-hour/attempt bounds and privacy redaction remain intact.
+- OPTIONS performs no admission or accounting. Actual cross-origin POST still enforces key origin and scope. Updated and legacy SDK behavior are both documented/tested.
+
+### PR 5 — usage API and Console
+
+- Every role with `project:read` can read only its own project's exact usage; outsiders cannot enumerate projects. Responses are no-store and contain no credentials or payload.
+- Confirmed/pending/limit/remaining/reset match PostgreSQL fixtures through ACK uncertainty, release, duplicate, and month rollover. Units and “admitted, not unique stored/disk/billable” wording are explicit.
+- Keyboard-accessible, responsive usage and limit states use TanStack Query for server state; no payment or unsupported upgrade CTA appears.
+
+### PR 6 — quota enforcement rollout
+
+- Existing-project shadow observation and effective-date/grace requirements are recorded; over-limit projects have reviewed policies.
+- Real multi-replica integration proves atomic `429` with correct latest-constraint `Retry-After`, no JetStream message, and no allowance deduction on rejection.
+- Canary/rollback returns to shadow without deleting ledgers. Public limits are still not opened to self-serve.
+
+### PR 7 — logical expiry and legacy migration
+
+- Tests cover positive admission, legacy zero with fixed cutover, old/future/adversarial client timestamps, offline retry, exact deadline, and replay with newer processing time.
+- Every listed API/alert/MCP surface excludes expired rows with a stable cursor `asOf`; no expired replay becomes visible. Missing new admission metadata fails the internal contract rather than using client time.
+- Restore drill proves an expired cohort is invisible before physical TTL is enabled.
+
+### PR 8 — explicitly approved physical TTL
+
+- The exact interval/cutover/deletion approval and C1–C4 evidence are linked before migration.
+- Disposable ClickHouse tests cover row deletion during merge, mixed partitions, TTL lag, disk peak/reclaim, no forced unbounded optimization, and restore/non-empty replay non-resurrection.
+- ADR-059 decisions/artifacts and ADR-062 observations/history/deliveries survive according to their independent policies. Rollback documentation does not promise recovery of physically deleted rows.
+
+### PR 9 — separately authorized OIDC self-serve vertical slice
+
+1. Public CTA opens the approved signup/waitlist path; existing login and invitation flows remain unchanged.
+2. Managed OIDC Authorization Code + PKCE returns to the existing same-origin session flow. Enabled user, verified required profile, state/nonce, CSRF, and continuation validation are enforced.
+3. An idempotent onboarding transaction creates at most the approved organization/project/environment/default key resources with caps and audit. Refresh/retry cannot duplicate them; raw default key appears once and only its verifier is stored.
+4. The Console presents the real ingestion endpoint and SDK setup, then a real browser sends a privacy-safe first event through HTTP ingestion -> JetStream -> processor -> ClickHouse.
+5. The first event appears in the authorized explorer and admission usage changes correctly. A pending/not-yet-visible state is honest; onboarding never claims success from key creation alone.
+6. Tests cover cross-tenant denial, revoked/disabled user, replayed onboarding, creation caps, origin/key abuse, quota reached before first event, and no-payment behavior. Local synthetic OIDC integration is supplemented by an approved staging real-OIDC browser acceptance before public activation.
+
+Failure of any prerequisite keeps the public path at `waitlist`/`off`; PR 9 is not implied by acceptance of PRs 1–8.
+
+## 16. Decisions still required
+
+1. Exact key/project burst capacities and refill rates, monthly event/byte limits, and whether candidate A is appropriate after C1/C2.
+2. Event TTL interval, legacy cutover, physical deletion approval, and whether logical expiry should precede it for a full observation period.
+3. Disk warning/admission thresholds, quota-ledger cleanup interval, and operational response ownership.
+4. Final usage wording and public limit documentation after enforcement is demonstrably identical.
+5. Whether/when self-serve is authorized, its creation/abuse limits, required verified OIDC profile, and waitlist fallback.
+6. Any future migration away from PostgreSQL hot-path reservations requires new measurements and an ADR; it is not pre-approved here.

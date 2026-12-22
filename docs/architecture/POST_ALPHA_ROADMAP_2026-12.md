@@ -155,11 +155,11 @@ Phase 1 is the minimum production-readiness loop: usable credentials and guidanc
 
 #### WS-2C — Ingestion quotas, retention TTL, and self-serve onboarding
 
-**Issue:** [#22](https://github.com/spectro-hq/spectro/issues/22) · **Gates:** D4 + a new accepted quota/retention ADR
+**Issue:** [#22](https://github.com/spectro-hq/spectro/issues/22) · **Gates:** D4 + a new accepted quota/retention ADR + separate self-serve activation authorization · **ADR:** [ADR-067 (proposed)](../adr/ADR-067_PROJECT_QUOTAS_AND_CLICKHOUSE_TTL.md) · **Design:** [Project quotas and ClickHouse retention](./PROJECT_QUOTAS_AND_RETENTION_PLAN_2026-12.md)
 
-- **Scope:** Enforce per-project admission rate/volume guards, implement measured ClickHouse retention, expose actual usage and limits, then replace public GitHub early-access requests with self-serve OIDC onboarding for a bounded free tier or a private waitlist.
+- **Scope:** Enforce per-project admission rate/volume guards, implement measured ClickHouse retention, expose actual usage and limits, then—only after separate activation authorization—replace public GitHub early-access requests with self-serve OIDC onboarding for a bounded free tier or retain a private waitlist. Exact quota numbers and deletion policy remain unapproved in the proposed design.
 - **Non-goals:** No unmetered public signup, silent data deletion, payment/billing system before a separate decision, per-event schema change, or retention/rollup tier unsupported by measured capacity.
-- **Dependencies and required ADRs:** D4, ADR-035 retention evidence, ADR-050 admission and organization boundaries, ADR-054 backup/custody requirements, and a new accepted ADR defining quotas, TTL, deletion, and plan semantics.
+- **Dependencies and required ADRs:** D4, ADR-035 retention evidence, ADR-050 admission and organization boundaries, ADR-054 backup/custody requirements, and accepted ADR-067 defining quotas, TTL, deletion, and plan semantics. The [local storage sensitivity probe](./QUOTA_STORAGE_PROBE_2026-12.md) supports independent event/byte budgets but does not satisfy representative capacity or deletion gates.
 - **Verification / acceptance gate:** Atomic envelope rejection with stable machine-readable errors under race conditions; project/environment isolation; quota recovery and usage reconciliation; TTL partition/deletion tests on disposable data plus restore drill; signup, onboarding, CSRF, abuse limits, and public-CTA integration tests; published limits match enforcement.
 - **Key risks:** Irreversible TTL deletion, quota races, abusive signup, cost amplification, misleading usage numbers, and premature pricing/support commitments.
 
