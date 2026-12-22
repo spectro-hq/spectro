@@ -90,6 +90,29 @@ export class SpectroClient implements SpectroClientPublic {
     this.#contextOverrides = { ...this.#contextOverrides, ...context };
   }
 
+  precheck(input: CaptureInput): boolean {
+    try {
+      const candidate = validateCandidate({
+        id: uuidv7(),
+        type: input.type,
+        name: input.name,
+        version: EVENT_VERSION,
+        timestamp: input.timestamp ?? Date.now(),
+        context: createEventContext({
+          ...this.#options,
+          ...this.#contextOverrides,
+          ...input.context,
+        }),
+        payload: sanitizePayload(input),
+      });
+      validateCandidate(sanitizeReturnedEvent(candidate));
+      return true;
+    } catch (error) {
+      this.#report(error);
+      return false;
+    }
+  }
+
   capture(input: CaptureInput, options: CaptureOptions = {}): string | undefined {
     try {
       if (!EVENT_NAME_PATTERN.test(input.name)) {
@@ -337,6 +360,27 @@ function assertEventInvariants(returned: object, original: SpectroEvent): void {
   const project = readReturnedObject(context, 'project');
   if (Reflect.get(project, 'id') !== original.context.project.id) {
     throw new SpectroValidationError('beforeSend cannot change event context.project.id');
+  }
+  if (original.type === 'error') assertComponentStackInvariant(returned, original);
+}
+
+function assertComponentStackInvariant(returned: object, original: SpectroEvent<'error'>): void {
+  const payload = readReturnedObject(returned, 'payload');
+  const componentStack: unknown = Reflect.get(payload, 'componentStack');
+  const originalStack = original.payload.componentStack;
+  if (originalStack === undefined) {
+    if (componentStack !== undefined) {
+      throw new SpectroValidationError('beforeSend cannot add error componentStack');
+    }
+    return;
+  }
+  if (componentStack === undefined) return;
+  if (
+    !Array.isArray(componentStack) ||
+    componentStack.length !== originalStack.length ||
+    componentStack.some((name, index) => name !== originalStack[index])
+  ) {
+    throw new SpectroValidationError('beforeSend cannot change error componentStack');
   }
 }
 

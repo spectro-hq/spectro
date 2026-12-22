@@ -295,6 +295,68 @@ describe('POST /v1/envelope', () => {
     expect(store.all()).toHaveLength(0);
   });
 
+  it('accepts bounded component summaries and rejects invalid siblings atomically', async () => {
+    const store = new InMemoryEventStore();
+    const app = createIngestApp({ apiKey: 'sp_test', store });
+    apps.push(app);
+    const event = {
+      id: '01994f34-b106-79a3-9865-d835ac0347a9',
+      type: 'error',
+      name: 'manual_error',
+      version: 1,
+      timestamp: Date.now(),
+      context: {
+        sdk: { name: '@spectro/react', version: '0.1.0-alpha.1' },
+        project: { id: 'prj_test' },
+        environment: 'production',
+      },
+      payload: {
+        mechanism: 'manual',
+        message: 'Checkout failed',
+        handled: true,
+        componentStack: ['CheckoutForm', 'CheckoutPage'],
+      },
+    };
+    const accepted = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { 'x-spectro-key': 'sp_test' },
+      payload: { version: 1, sentAt: Date.now(), items: [{ type: 'event', payload: event }] },
+    });
+    expect(accepted.statusCode).toBe(202);
+    expect(store.all()[0]).toMatchObject({
+      payload: { componentStack: ['CheckoutForm', 'CheckoutPage'] },
+    });
+
+    const rejected = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { 'x-spectro-key': 'sp_test' },
+      payload: {
+        version: 1,
+        sentAt: Date.now(),
+        items: [
+          {
+            type: 'event',
+            payload: { ...event, id: '01994f34-b106-79a3-9865-d835ac0347aa' },
+          },
+          {
+            type: 'event',
+            payload: {
+              ...event,
+              id: '01994f34-b106-79a3-9865-d835ac0347ab',
+              payload: { ...event.payload, componentStack: ['CheckoutForm (app.js:1:2)'] },
+            },
+          },
+        ],
+      },
+    });
+    expect(rejected.statusCode).toBe(400);
+    expect(rejected.json()).toMatchObject({ error: { code: 'invalid_envelope' } });
+    expect(rejected.body).not.toContain('CheckoutForm (app.js:1:2)');
+    expect(store.all()).toHaveLength(1);
+  });
+
   it('rejects deeply nested custom properties before persistence', async () => {
     const store = new InMemoryEventStore();
     const app = createIngestApp({ apiKey: 'sp_test', store });

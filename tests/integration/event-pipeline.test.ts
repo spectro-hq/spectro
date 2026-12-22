@@ -93,7 +93,7 @@ describeIntegration('durable event pipeline', () => {
             payload: {
               id: errorEventId,
               type: 'error',
-              name: 'runtime_error',
+              name: 'manual_error',
               version: EVENT_VERSION,
               timestamp: 1_789_368_123_457,
               context: {
@@ -108,10 +108,11 @@ describeIntegration('durable event pipeline', () => {
                 },
               },
               payload: {
-                mechanism: 'runtime',
+                mechanism: 'manual',
                 name: 'CheckoutError',
                 message: 'Checkout failed for order 48291',
-                handled: false,
+                handled: true,
+                componentStack: ['CheckoutForm', 'CheckoutPage'],
                 stack: [
                   {
                     filename: 'https://app.example/assets/app.js',
@@ -232,7 +233,7 @@ describeIntegration('durable event pipeline', () => {
             query: `
           SELECT
             count() AS count,
-            countIf(event_name = 'runtime_error' AND error_fingerprint != '') AS fingerprinted,
+            countIf(event_name = 'manual_error' AND error_fingerprint != '') AS fingerprinted,
             countIf(event_type = 'performance' AND event_name = 'web_vital_lcp') AS performance_count,
             countIf(event_type = 'network' AND event_name = 'fetch_request') AS network_count,
             countIf(event_type = 'interaction' AND event_name = 'element_click') AS interaction_count
@@ -304,7 +305,7 @@ describeIntegration('durable event pipeline', () => {
 
       const errorResponse = await apiApp.inject({
         method: 'GET',
-        url: `${baseQuery}&type=error&name=runtime_error&sessionId=ses_integration&pageId=page_integration`,
+        url: `${baseQuery}&type=error&name=manual_error&sessionId=ses_integration&pageId=page_integration`,
         headers: { authorization: 'Bearer integration-query-secret' },
       });
       expect(errorResponse.statusCode).toBe(200);
@@ -313,7 +314,10 @@ describeIntegration('durable event pipeline', () => {
           expect.objectContaining({
             event: expect.objectContaining({
               id: errorEventId,
-              name: 'runtime_error',
+              name: 'manual_error',
+              payload: expect.objectContaining({
+                componentStack: ['CheckoutForm', 'CheckoutPage'],
+              }),
               context: expect.objectContaining({
                 session: expect.objectContaining({ id: 'ses_integration' }),
                 page: expect.objectContaining({ id: 'page_integration' }),

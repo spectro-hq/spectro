@@ -1,0 +1,19 @@
+{
+  "id": "01994f34-b106-79a3-9865-d835ac0347a9",
+  "type": "error",
+  "name": "manual_error",
+  "version": 1,
+  "timestamp": 1789368123456,
+  "context": {
+    "sdk": { "name": "@spectro/react", "version": "0.1.0-alpha.1" },
+    "project": { "id": "prj_checkout" },
+    "environment": "test"
+  },
+  "payload": {
+    "mechanism": "manual",
+    "name": "CheckoutError",
+    "message": "Checkout failed",
+    "handled": true,
+    "componentStack": ["CheckoutForm (https://app.example/app.js:1:2)"]
+  }
+}
