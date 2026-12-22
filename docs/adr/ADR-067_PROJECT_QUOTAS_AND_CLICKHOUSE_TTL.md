@@ -6,6 +6,8 @@ Date: 2026-12-22
 
 Owner direction: Epic #14 D4 Option A approved on 2026-12-20; on 2026-12-22 the owner approved **100,000 events and 250 MiB per project per UTC calendar month solely for offline synthetic shadow evaluation**, and **30 days solely as a candidate retention-model input**. The architecture remains Proposed; these approvals do not authorize production limits or activation.
 
+Following the merge of [the C0 decision brief](../architecture/QUOTA_C0_DECISIONS_2026-12.md), the owner authorized a **disposable offline prototype** using synthetic records, text project/environment scope and explicit event-to-cycle links. The experiment may test database concurrency, isolation, scope retirement, expiry and recovery and evaluate key custody with test keys. This additional authorization leaves the architecture Proposed and grants no runtime or persistent schema change.
+
 ## Context
 
 Spectro admits validated envelopes to JetStream and processes them at least once into one ClickHouse `spectro.events_v1` table. There is no admission quota or event TTL. Epic #14 D4 Option A establishes the sequence: enforce project limits and establish capacity-backed retention before offering an OIDC free tier with published limits. It does not itself authorize self-serve signup, a numerical free tier, or deletion.
@@ -166,7 +168,7 @@ Rejected under D4's approved sequence. Abuse controls and a free-tier CTA do not
 
 ## Migration and rollback
 
-**PR2 is blocked pending actual decisions**, not merely an accepted evaluation label. Before implementation the owner must decide whether any code/schema prototype is authorized; the permanent event-index/tombstone approach and its alternatives; digest-key rotation/loss recovery; privacy/erasure and historical-coverage requirements; test-data/environment boundaries; burst fixtures versus production values; least-privilege roles; and evidence/cost acceptance owners. Online shadow and deployment require a separate approval. Renaming PR2 an “offline probe” or “shadow” does not bypass these gates.
+**Persistent PR 2 remains blocked.** The isolated prototype does not decide the permanent event-index/tombstone approach or its alternatives; the owner must still decide digest-key rotation/loss recovery; privacy/erasure and historical-coverage requirements; test-data/environment boundaries; burst fixtures versus production values; least-privilege roles; and evidence/cost acceptance owners. Online shadow and deployment require a separate approval. Renaming PR2 an “offline probe” or “shadow” does not bypass these gates.
 
 1. Land additive quota and event-index schema, stable key IDs, canonical identity, atomic reservation/fencing tests, and shadow accounting without rejecting traffic. Prove every candidate accepts a maximum legal 100-item/1 MiB envelope from full buckets and after finite refill from empty-token buckets. Change JetStream publisher deduplication identity at a drained or explicitly dual-compatible deployment boundary.
 2. Verify single-publish lease takeover, stale CAS, concurrent ACK-loss/refusal stickiness, released-cycle current-month recharge, and reordered/overlapping-batch first-admission preservation. Then release the SDK retry/CORS behavior and add authorized usage APIs/Console display before enforcement.
