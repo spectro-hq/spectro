@@ -29,21 +29,23 @@ Use PostgreSQL as the strongly consistent V1 quota authority, behind a narrow in
 
 - Add the stable `project_write_keys.id` to the internal ingestion grant. Never use raw key material as a counter key, log label, usage response, or persisted quota identity.
 - After existing authentication, strict validation, size checks, and project/environment scope checks, reserve the entire envelope in one short PostgreSQL transaction. Revalidate the active key and its scope in that transaction.
-- Enforce independent per-key and per-project event/byte token buckets for bursts, and per-project UTC calendar-month event/byte quotas. A single envelope is atomic: either every reservation succeeds and publishing may proceed, or no quota is consumed and nothing is published.
+- Enforce independent per-key and per-project event/byte token buckets for bursts, and per-project UTC calendar-month event/byte quotas. Every burst capacity must hold the protocol's maximum legal 100-item/1 MiB envelope; a fully replenished bucket accepts it immediately and a zero-token bucket has a finite refill wait. A single envelope is atomic: either every reservation succeeds and publishing may proceed, or no quota is consumed and nothing is published.
 - Count event items and canonical UTF-8 bytes of the validated serialized envelope. The existing raw HTTP 1 MiB body limit remains an independent parser/abuse bound. Do not equate wire, canonical, decompressed, or ClickHouse disk bytes.
 - Serialize counter updates in a deterministic lock order using database time. In-memory-only counters, ClickHouse counts, and best-effort replica locking are not admission authorities.
 - If quota state is unavailable, fail closed with a retryable `503`; do not bypass limits. A deliberately configured `off` mode is for existing installations only and cannot satisfy the public self-serve launch gate.
 
-### Stable submission identity and uncertain acknowledgements
+### Fenced publishing and event-level first admission
 
-Derive an internal submission ID from project, environment, and ordered event IDs, and retain a digest of the ordered event content excluding transport `sentAt`. Store the first reservation's admitted time, event/byte counts, and state without storing the event payload in PostgreSQL.
+Derive `submission_id` from an unambiguous versioned encoding with length-prefixed project/environment and 16-byte ordered UUIDs. Digest complete RFC 8785-canonicalized events with versioned HMAC-SHA256. `Spectro-Envelope-Id` remains ADR-034's identity over version, `sentAt`, and ordered IDs; it is not a complete-content check. Reuse submission ID as the JetStream publisher deduplication ID without changing the Event Protocol.
 
-- Reuse the submission ID as the JetStream publisher deduplication ID. Preserve `Spectro-Envelope-Id` as the content-integrity header defined by ADR-034; this proposal changes only the publisher retry identity, not the Event Protocol or processor payload validation.
-- An identical retry in the same project/environment reuses the original reservation and `admitted_at_ms`, including across write-key rotation. It never consumes the same monthly allowance twice. A confirmed duplicate returns the original accepted result without another publish. Conflicting content for the same submission ID is rejected without publishing.
-- Reserve before publish. On a definitive not-stored broker result, release the monthly reservation; burst consumption may remain as abuse protection. On publish acknowledgement, confirm the reservation and return `202`. An accounting-confirmation failure after a known durable publish does not change that `202` into a misleading failure.
-- A timeout, disconnect, or crash with unknown publish outcome leaves the reservation `pending`. Pending counts against quota. An identical retry may publish again with the same submission ID and admitted time, then confirm once after acknowledgement.
-- Reconciliation may confirm only from positive durable evidence. Absence from the work queue or ClickHouse is not proof that admission failed: a message may already have been consumed, terminated, or expired. Never automatically release a reservation from absence alone. Operator resolution requires evidence and an audit record; month rollover naturally ends its effect on the new month's quota.
-- This design provides idempotent identical-envelope retries, not exactly-once accounting for arbitrary overlapping batches or a cross-database transaction. ClickHouse event-ID convergence remains the permanent replay boundary.
+- One reservation cycle has at most one active publish owner, represented by a database lease, monotonic fence, and opaque attempt token. Other callers receive retryable `503 admission_in_progress`. Results mutate shared state only through fenced CAS; stale results cannot confirm, release, or change a newer lease.
+- Lease expiry, timeout, disconnect, or crash makes the attempt and reservation **uncertain**. A later fence may retry, but uncertainty is sticky. A definitive refusal releases monthly allowance only when no earlier attempt was ambiguous or acknowledged. A refusal after any earlier uncertainty can never release it, including the A-lost-ACK/B-refusal race.
+- Positive stale-attempt evidence is retained for reconciliation but does not authorize a stale shared-state transition. Reconciliation requires positive durable evidence; operator release must prove every attempt was not stored.
+- `released` means definitively not admitted and has no accepted admission time. An identical later submission starts a new cycle, rechecks and charges the current UTC month/buckets atomically, and assigns a fresh candidate only to never-admitted events. Original-month release/new-month charge is explicit; uncertain retries keep their original month/time.
+- Maintain a PostgreSQL event-level first-admission index and reservation links. Reordered and overlapping batches reuse each existing event's original time while genuinely new events in the same envelope receive a fresh time and are not dropped. Same-ID/different-content envelopes fail atomically.
+- Require a read-only processor port to batch-resolve and verify every event's index record before symbolication/writing. The processor and ADR-062 observer use each returned first-admission time rather than copying one envelope time onto every row. Missing/mismatched records fail closed without ClickHouse writes; transient lookup failure retries without ACK. Confirmed/uncertain events retain permanent tombstones after physical ClickHouse deletion, so later rebatches cannot renew expired evidence.
+
+Tombstones contain scoped event UUIDs, keyed digests, times, and state, not payloads. Their permanent storage cost, UUID/HMAC privacy, digest-key custody, erasure policy, and backup coverage are explicit activation gates. Backfill from every possible replay source, preserve legacy zero, and observe shadow indexing through the complete SDK-outbox and broker/operator recovery window. Conflicting or incomplete history fails the gate; the current repository cannot prove complete historical coverage, and retention must remain disabled for an uncovered scope.
 
 ### HTTP, CORS, and SDK behavior
 
@@ -71,12 +73,12 @@ For rows with valid immutable admission metadata, anchor retention to `admitted_
 
 Apply retention in two independently gated stages:
 
-1. **Logical expiry:** every Product API and alert read excludes rows whose effective retention deadline has passed, using a trusted server time and a monotonic recovery floor. Processor replay must not make an already expired admission visible again.
+1. **Logical expiry:** every Product API and alert read excludes rows whose effective retention deadline has passed. Every request and every cursor page recomputes the current trusted expiry clock; cursors carry keyset position only and cannot freeze or forge expiry. Event-level first-admission metadata and tombstones ensure that reordered/overlapping batches and processor replay cannot renew an expired event, while new events sharing their batch remain admissible.
 2. **Physical deletion:** an explicit ClickHouse row TTL eventually removes expired rows during merge. Logical expiry is the product deadline; physical disk reclamation is asynchronous. Mixed partitions and late parts may delay whole-part drops. Routine `OPTIMIZE FINAL` or an unmeasured production `MATERIALIZE TTL` is not part of this decision.
 
-This policy applies only to `spectro.events_v1`. JetStream work-queue retention, PostgreSQL quota/audit records, issue lifecycle/history, ADR-059 symbolication decisions and referenced artifacts, ADR-062 occurrence observations and alert deliveries, and backup snapshots have independent correctness and retention horizons. Event TTL must not cascade into those stores. In particular, deleting event rows cannot shorten the symbolication replay/recovery window or erase regression evidence still required by ADR-062.
+This policy applies only to `spectro.events_v1`. JetStream work-queue retention, PostgreSQL quota/audit records, permanent event first-admission/tombstone records, issue lifecycle/history, ADR-059 symbolication decisions and referenced artifacts, ADR-062 occurrence observations and alert deliveries, and backup snapshots have independent correctness and retention horizons. Event TTL must not cascade into those stores. In particular, deleting event rows cannot shorten the symbolication replay/recovery window, erase regression evidence still required by ADR-062, or delete the tombstones that prevent physical-deletion rebatch resurrection.
 
-Backups record policy version and cutoff. Restore preserves pending quota reservations and applies the current logical expiry and recovery floor before opening reads. Restoring an older snapshot must not resurrect an expired cohort in queries, and late JetStream replay must not reinsert it as visible evidence. Physical TTL removal is irreversible without a separately governed historical restore; rollback can stop future deletion but cannot recreate deleted rows.
+Backups record policy version, cutoff, event-index/tombstone coverage, and digest-key versions. Restore preserves pending/uncertain quota reservations and applies current logical expiry and recovery floor before opening reads. It must prove tombstone coverage of every possible replay source; otherwise the restored environment remains isolated with admission, processing, and retention disabled. Restoring an older snapshot must not resurrect an expired cohort in queries, and late or rebatched JetStream replay must not reinsert it as visible evidence or renew ADR-062 eligibility. Physical TTL removal is irreversible without a separately governed historical restore; rollback can stop future deletion but cannot recreate deleted rows.
 
 ### Self-serve remains a separate activation gate
 
@@ -88,9 +90,11 @@ The following values are review inputs, **not approved limits, published entitle
 
 | Candidate                                 | Per-key event burst / refill | Per-project event burst / refill | Per-key byte burst / refill    | Per-project byte burst / refill | Monthly project events | Monthly canonical bytes | Event TTL   |
 | ----------------------------------------- | ---------------------------- | -------------------------------- | ------------------------------ | ------------------------------- | ---------------------- | ----------------------- | ----------- |
-| Lower-cost                                | 50 / 10 per second           | 200 / 50 per second              | 1 MiB / 128 KiB per second     | 2 MiB / 512 KiB per second      | 50,000                 | 100 MiB                 | 30 days     |
+| Lower-cost                                | 100 / 10 per second          | 200 / 50 per second              | 1 MiB / 128 KiB per second     | 2 MiB / 512 KiB per second      | 50,000                 | 100 MiB                 | 30 days     |
 | **A — recommended for shadow evaluation** | **100 / 20 per second**      | **500 / 100 per second**         | **1 MiB / 256 KiB per second** | **4 MiB / 1 MiB per second**    | **100,000**            | **250 MiB**             | **30 days** |
 | Higher-headroom                           | 200 / 50 per second          | 1,000 / 250 per second           | 2 MiB / 512 KiB per second     | 8 MiB / 2 MiB per second        | 250,000                | 500 MiB                 | 90 days     |
+
+All candidate key/project event capacities are at least the schema's 100-item maximum and all byte capacities at least 1 MiB. Acceptance tests must prove a maximum legal envelope succeeds immediately from fully replenished buckets and succeeds after the finite refill delay from zero-token buckets; permanent rejection due solely to burst size is a defect.
 
 Thirty days minimizes initial storage and matches the current bounded investigation horizon; 90 days improves longer release comparisons but requires substantially more capacity evidence; 180 days is deferred. The implementation plan also proposes unapproved 70% warning / 80% admission-protection disk thresholds and independent operational limits. Every numerical choice requires owner acceptance after representative host-class measurements. Physical TTL additionally requires explicit deletion approval and a disposable-data deletion/restore drill.
 
@@ -106,7 +110,11 @@ Operationally attractive at higher throughput, but rejected for the first slice 
 
 ### Charge only after JetStream acknowledgement
 
-Rejected. Concurrent envelopes could all pass before any is charged. Pre-publish reservation is necessary; the pending state addresses the unavoidable uncertain outcome without pretending atomicity across PostgreSQL and JetStream.
+Rejected. Concurrent envelopes could all pass before any is charged. Pre-publish reservation and fenced ownership are necessary; sticky uncertainty addresses the unavoidable unknown outcome without pretending atomicity across PostgreSQL and JetStream.
+
+### Deduplicate only identical envelope batches
+
+Rejected. Normal SDK rebatching can place an old event beside a new one under a new submission ID. Without durable event-level first-admission records and tombstones, the newer envelope time would renew retention and could resurrect physically deleted evidence. Rejecting the whole mixed batch would incorrectly discard the new event.
 
 ### Retain by client event time or processing time
 
@@ -124,18 +132,19 @@ Rejected under D4's approved sequence. Abuse controls and a free-tier CTA do not
 
 - Event and envelope JSON Schemas, event timestamps, SDK capture methods, and project/environment context do not change. Ingestion gains bounded HTTP error metadata; SDK transport gains failure classification.
 - Ingestion's current read-only PostgreSQL role is insufficient for reservations. Use a separate least-privilege role/function with no general table writes, a fixed `search_path`, and no access to Console credentials or event payloads.
-- PostgreSQL joins the admission hot path. Reservation latency, lock contention, connection saturation, and failure behavior require measurement and explicit degradation behavior.
-- A confirmed `202` still means durable JetStream admission, not ClickHouse visibility or exactly-once processing. Pending accounting is visible and conservative rather than falsely exact.
-- Logical expiry becomes a shared query correctness requirement across events, issues, sessions, performance, network, releases, live polling, time series, alerts, and MCP-backed API reads.
+- PostgreSQL joins the admission hot path and the processor's bounded pre-write lookup. Reservation latency, up-to-100-event index writes/reads, lock contention, connection saturation, and failure behavior require measurement and explicit degradation behavior. Processor lookup outage cannot produce a fallback row or JetStream ACK.
+- Permanent event-index/tombstone growth and keyed-digest custody are new obligations, not an existing repository capability. Their cost, privacy/erasure policy, and demonstrable historical/replay coverage must be accepted before retention activation; incomplete coverage fails closed.
+- A confirmed `202` still means durable JetStream admission, not ClickHouse visibility or exactly-once processing. Pending/uncertain accounting is visible and conservative rather than falsely exact.
+- Logical expiry becomes a shared query correctness requirement across events, issues, sessions, performance, network, releases, live polling, time series, alerts, and MCP-backed API reads. Each cursor page uses the current trusted expiry clock; cursors cannot freeze it.
 - Existing projects and old rows need explicit migration treatment. No current staging or user data is deleted by accepting the architectural direction alone.
 
 ## Migration and rollback
 
-1. Land additive quota schema, stable key IDs, atomic reservation tests, and shadow accounting without rejecting traffic. Change JetStream publisher deduplication identity at a drained or explicitly dual-compatible deployment boundary.
-2. Verify ACK-loss/crash reconciliation, then release the SDK retry/CORS behavior. Add authorized usage APIs and Console display before enforcement.
+1. Land additive quota and event-index schema, stable key IDs, canonical identity, atomic reservation/fencing tests, and shadow accounting without rejecting traffic. Prove every candidate accepts a maximum legal 100-item/1 MiB envelope from full buckets and after finite refill from empty-token buckets. Change JetStream publisher deduplication identity at a drained or explicitly dual-compatible deployment boundary.
+2. Verify single-publish lease takeover, stale CAS, concurrent ACK-loss/refusal stickiness, released-cycle current-month recharge, and reordered/overlapping-batch first-admission preservation. Then release the SDK retry/CORS behavior and add authorized usage APIs/Console display before enforcement.
 3. Enable quota enforcement per project after the observation/grace gate. Rollback returns affected projects to shadow/off while preserving ledgers and audit records; it does not erase legitimate usage.
-4. Deploy logical expiry with the legacy cutover fallback and replay guards. Verify every read surface and restore path before proposing a physical TTL migration.
-5. After exact retention/deletion approval and disposable-data evidence, add physical TTL without forced materialization. Rollback can remove future TTL deletion but cannot restore data already reclaimed. Old API binaries without logical expiry must remain blocked while retention is active.
+4. Backfill and prove event-index/tombstone coverage, then deploy per-event replay guards and logical expiry with the legacy cutover fallback. Verify fresh-clock cursor pages, every read surface, ADR-062 regression behavior, and restore paths before proposing physical TTL. Incomplete history leaves retention disabled.
+5. After exact retention/deletion approval plus index cost/privacy/coverage acceptance and disposable-data evidence, add physical TTL without forced materialization. Test rebatch-after-deletion with a mixed old/new envelope. Rollback can remove future TTL deletion but cannot restore data already reclaimed. Old API binaries without logical expiry must remain blocked while retention is active.
 6. Keep self-serve disabled by default. Any later activation is a separate audited configuration/authorization step, not a side effect of quota or TTL rollout.
 
 ## References
