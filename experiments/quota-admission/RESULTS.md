@@ -1,12 +1,13 @@
 # Observed verification record
 
 - Date: 2026-12-22
-- Baseline: `b1d2a072187434147a5351fb068ba4c4b6cce5b1`
+- Initial baseline: `b1d2a072187434147a5351fb068ba4c4b6cce5b1`
+- Blocking-regression baseline: `8124e79852e5aaf6816553cb62de9adb0cb8efe6`
 - Command: `./experiments/quota-admission/run.sh`
 - Database: PostgreSQL 18.6 from local `postgres:18-alpine` (`sha256:6def1cb8d5ffa3443c527419cc13f395ab328c27bf90fcb1e80831aae4103bc3`)
 - Docker server: 29.8.2
 
-## Final passing run
+## Initial passing run
 
 The complete command exited **0**. Protocol build (`tsc -b`), fixture generation, all SQL assertions, independent-connection concurrency, negative controls, actual dump/restore, recovery, and cleanup completed.
 
@@ -57,6 +58,41 @@ ok - restored ACK-loss cycle remains uncertain
 
 The Alpine image emitted `sh: locale: not found` and `no usable system locales were found`; `initdb --locale=C` and the suite continued successfully. No assertion was skipped.
 
+## Blocking-regression follow-up
+
+Independent review was interrupted by quota limits and has not approved the prototype or these fixes. The reported terminal-cycle and recovery fail-open cases were addressed, and the complete self-verification command again exited **0**.
+
+The follow-up run preserved the original result counts and non-resurrection/tenant-isolation assertions:
+
+```text
+ identities | links | cycles | attempts | uncertain_cycles | identity_bytes | link_bytes
+------------+-------+--------+----------+------------------+----------------+------------
+        220 |   223 |     23 |       26 |                1 |         147456 |      90112
+
+PASS - all isolated synthetic quota admission and recovery checks passed
+```
+
+Observed follow-up archive/recovery output:
+
+```text
+pg_dump archive bytes: 91291
+ok - deterministic database manifest survives real pg_dump/pg_restore: 37b8d6f0039eb9effbd61358a2206f0160687110207af2060451daa1e18ba285
+ok - recovery projection detects missing_link: 4a86f28d799f3ae6649f31ab74209ece611c1bca829aaee5666ba7e90c588b19
+ok - recovery projection detects missing_identity: b3cd1cf4fbf7c10ea1917e4c81ef93070b9e60dadec74ae9c73fbc416ecdd3e1
+ok - recovery projection detects lost_uncertainty: 40aea91996702f1585186dea254782151159b8f72003979de5c165e826b12499
+ok - recovery projection detects renewed_anchor: f3a66777177c39f5194b017257a901d4a21ac0ed0c0bbde4e011050c1f30ff14
+```
+
+New executable assertions covered:
+
+- confirmed ACK/refusal/uncertain replays, released ACK/reconciliation, invalid and NULL callback arguments, and stale contradictory callbacks with exact before/after usage, cycle, attempt, identity, and link snapshots;
+- injected positive evidence on a released cycle, which still remained released and charged correctly;
+- an expired current ACK becoming uncertain without confirmation, release, double charge, or first-admission changes;
+- NULL/empty policy inputs, signatures, revisions, recovery floors, keys, and key-version arrays with unchanged recovery state;
+- NULL manifest decisions, NULL/empty/invalid version arrays, unknown versions, nonexistent scopes, and incomplete cycle-link dependencies;
+- an old submission digest version alongside a version-two identity, requiring both versions before reopening;
+- all initial expiry, legacy-zero, restore, retirement, and tenant-isolation controls.
+
 ## Failed development runs retained
 
 These failures occurred before the passing run; none was counted as evidence of correct behavior.
@@ -69,6 +105,8 @@ These failures occurred before the passing run; none was counted as evidence of 
 | SQL assertion conversion              | `cannot cast type bigint to jsonb`                                            | Replaced direct numeric casts with `to_jsonb(...)`.                                                                            |
 | Released-time assertion               | `expected null, got <NULL>`                                                   | Asserted SQL `first_ms IS NULL` rather than confusing SQL NULL with JSON `null`.                                               |
 | Expected-old-policy control           | `ERROR: syntax error at or near ":"`                                          | Moved psql-variable SQL from `-c` into `ON_ERROR_STOP` SQL files so the test reaches `stale_policy` and authentication checks. |
+| Callback regression variable name     | `column reference "cycle_id" is ambiguous`                                    | Renamed/qualified PL/pgSQL test variables; reran the actual callback assertions.                                               |
+| Recovery version-array validation     | `column "value" does not exist`                                               | Added explicit `unnest(...) AS version(value)` aliases.                                                                        |
 
 ## Verification boundaries
 

@@ -8,8 +8,13 @@ CREATE OR REPLACE FUNCTION quota.check_known_answer(
 ) RETURNS boolean
 LANGUAGE sql
 AS $$
-  SELECT p_supplied_key IS NOT NULL
-    AND encode(public.hmac(p_input, p_supplied_key, 'sha256'), 'hex') = p_expected;
+  SELECT CASE
+    WHEN p_version IS NULL OR p_version <= 0
+      OR p_input IS NULL OR p_input = ''
+      OR p_expected IS NULL OR p_expected !~ '^[0-9a-f]{64}$'
+      OR p_supplied_key IS NULL OR p_supplied_key = '' THEN false
+    ELSE coalesce(encode(public.hmac(p_input, p_supplied_key, 'sha256'), 'hex') = p_expected, false)
+  END;
 $$;
 
 CREATE OR REPLACE FUNCTION quota.apply_recovery_policy(
@@ -23,18 +28,61 @@ AS $$
 DECLARE
   v_policy jsonb;
   v_revision bigint;
+  v_floor bigint;
+  v_key_versions integer[];
   v_retired jsonb;
 BEGIN
-  IF encode(public.hmac(p_policy_text, p_policy_key, 'sha256'), 'hex') <> p_signature THEN
+  IF p_policy_text IS NULL OR btrim(p_policy_text) = ''
+    OR p_signature IS NULL OR p_signature !~ '^[0-9a-f]{64}$'
+    OR p_policy_key IS NULL OR p_policy_key = ''
+    OR p_minimum_revision IS NULL OR p_minimum_revision <= 0 THEN
+    RAISE EXCEPTION 'invalid_recovery_policy';
+  END IF;
+  IF encode(public.hmac(p_policy_text, p_policy_key, 'sha256'), 'hex') IS DISTINCT FROM p_signature THEN
     RAISE EXCEPTION 'policy_authentication_failed';
   END IF;
   v_policy := p_policy_text::jsonb;
+  IF jsonb_typeof(v_policy) IS DISTINCT FROM 'object'
+    OR v_policy ->> 'revision' IS NULL
+    OR v_policy ->> 'recoveryFloorMs' IS NULL
+    OR jsonb_typeof(v_policy -> 'requiredKeyVersions') IS DISTINCT FROM 'array'
+    OR jsonb_array_length(v_policy -> 'requiredKeyVersions') = 0
+    OR jsonb_typeof(v_policy -> 'retired') IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'invalid_recovery_policy';
+  END IF;
   v_revision := (v_policy ->> 'revision')::bigint;
+  v_floor := (v_policy ->> 'recoveryFloorMs')::bigint;
+  SELECT array_agg(value::integer) INTO v_key_versions
+  FROM jsonb_array_elements_text(v_policy -> 'requiredKeyVersions') AS value;
+  IF v_revision IS NULL OR v_revision <= 0 OR v_floor IS NULL OR v_floor < 0
+    OR v_key_versions IS NULL OR cardinality(v_key_versions) = 0
+    OR EXISTS (
+      SELECT 1 FROM unnest(v_key_versions) AS version(value)
+      WHERE value IS NULL OR value <= 0
+    )
+    OR (SELECT count(*) FROM unnest(v_key_versions)) <> (SELECT count(DISTINCT value) FROM unnest(v_key_versions) AS version(value)) THEN
+    RAISE EXCEPTION 'invalid_recovery_policy';
+  END IF;
   IF v_revision < p_minimum_revision THEN
     RAISE EXCEPTION 'stale_policy';
   END IF;
+  FOR v_retired IN SELECT jsonb_array_elements(v_policy -> 'retired')
+  LOOP
+    IF jsonb_typeof(v_retired) IS DISTINCT FROM 'array' OR jsonb_array_length(v_retired) <> 2
+      OR nullif(btrim(v_retired ->> 0), '') IS NULL
+      OR nullif(btrim(v_retired ->> 1), '') IS NULL THEN
+      RAISE EXCEPTION 'invalid_recovery_policy';
+    END IF;
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM quota.retention_state WHERE singleton) THEN
+    RAISE EXCEPTION 'retention state missing';
+  END IF;
+
   UPDATE quota.retention_state
-  SET recovery_floor_ms = greatest(recovery_floor_ms, (v_policy ->> 'recoveryFloorMs')::bigint);
+  SET recovery_floor_ms = greatest(recovery_floor_ms, v_floor),
+      recovery_policy_revision = v_revision,
+      recovery_policy_minimum = p_minimum_revision
+  WHERE singleton;
   FOR v_retired IN SELECT jsonb_array_elements(v_policy -> 'retired')
   LOOP
     INSERT INTO quota.retired_scopes(project, environment, barrier_revision, reason)
@@ -43,9 +91,7 @@ BEGIN
     SET barrier_revision = greatest(quota.retired_scopes.barrier_revision, excluded.barrier_revision);
   END LOOP;
   UPDATE quota.scope_recovery
-  SET is_open = false, required_key_versions = ARRAY(
-    SELECT jsonb_array_elements_text(v_policy -> 'requiredKeyVersions')::integer
-  );
+  SET is_open = false, required_key_versions = v_key_versions;
   RETURN v_revision;
 END;
 $$;
@@ -59,8 +105,19 @@ CREATE OR REPLACE FUNCTION quota.open_restored_scope(
 LANGUAGE plpgsql
 AS $$
 DECLARE
+  v_scope quota.scope_recovery%ROWTYPE;
   v_required integer[];
+  v_policy_revision bigint;
+  v_policy_minimum bigint;
 BEGIN
+  IF nullif(btrim(p_project), '') IS NULL OR nullif(btrim(p_environment), '') IS NULL THEN
+    RETURN 'quarantined';
+  END IF;
+  SELECT * INTO v_scope FROM quota.scope_recovery
+  WHERE project = p_project AND environment = p_environment FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN 'quarantined';
+  END IF;
   IF EXISTS (
     SELECT 1 FROM quota.retired_scopes
     WHERE project = p_project AND environment = p_environment
@@ -69,16 +126,72 @@ BEGIN
     WHERE project = p_project AND environment = p_environment;
     RETURN 'retired';
   END IF;
+
+  SELECT recovery_policy_revision, recovery_policy_minimum
+  INTO v_policy_revision, v_policy_minimum FROM quota.retention_state WHERE singleton;
   SELECT array_agg(DISTINCT digest_key_version) INTO v_required
-  FROM quota.event_index WHERE project = p_project AND environment = p_environment;
-  IF NOT p_manifest_matches OR EXISTS (
-    SELECT 1 FROM unnest(coalesce(v_required, ARRAY[]::integer[])) version
-    WHERE NOT version = ANY(coalesce(p_available_versions, ARRAY[]::integer[]))
-  ) THEN
+  FROM (
+    SELECT digest_key_version FROM quota.event_index
+    WHERE project = p_project AND environment = p_environment
+    UNION
+    SELECT digest_key_version FROM quota.submissions
+    WHERE project = p_project AND environment = p_environment
+  ) dependencies;
+
+  IF p_manifest_matches IS NOT TRUE
+    OR v_policy_revision IS NULL OR v_policy_minimum IS NULL OR v_policy_revision < v_policy_minimum
+    OR p_available_versions IS NULL OR cardinality(p_available_versions) = 0
+    OR EXISTS (
+      SELECT 1 FROM unnest(p_available_versions) AS version(value)
+      WHERE value IS NULL OR value <= 0
+    )
+    OR (SELECT count(*) FROM unnest(p_available_versions)) <>
+       (SELECT count(DISTINCT value) FROM unnest(p_available_versions) AS version(value))
+    OR v_scope.required_key_versions IS NULL OR cardinality(v_scope.required_key_versions) = 0
+    OR EXISTS (
+      SELECT 1 FROM unnest(v_scope.required_key_versions) AS version(value)
+      WHERE value IS NULL OR value <= 0
+    )
+    OR v_required IS NULL OR cardinality(v_required) = 0
+    OR EXISTS (
+      SELECT 1 FROM unnest(v_required) AS version(value)
+      WHERE value IS NULL OR value <= 0
+        OR NOT (value = ANY(p_available_versions))
+        OR NOT (value = ANY(v_scope.required_key_versions))
+    )
+    OR EXISTS (
+      SELECT 1 FROM unnest(p_available_versions) AS version(value)
+      WHERE NOT (value = ANY(v_scope.required_key_versions))
+    )
+    OR EXISTS (
+      SELECT 1 FROM quota.submissions s
+      WHERE s.project = p_project AND s.environment = p_environment
+        AND (s.latest_cycle IS NULL OR NOT EXISTS (
+          SELECT 1 FROM quota.cycles c WHERE c.cycle_id = s.latest_cycle
+        ))
+    )
+    OR EXISTS (
+      SELECT 1 FROM quota.cycles c
+      WHERE c.project = p_project AND c.environment = p_environment
+        AND (SELECT count(*) FROM quota.event_links l WHERE l.cycle_id = c.cycle_id) <> c.reserved_events
+    )
+    OR EXISTS (
+      SELECT 1 FROM quota.event_index i
+      WHERE i.project = p_project AND i.environment = p_environment
+        AND ((i.state = 'released' AND i.first_ms IS NOT NULL)
+          OR (i.state <> 'released' AND i.first_ms IS NULL))
+    )
+    OR EXISTS (
+      SELECT 1 FROM quota.event_links l
+      JOIN quota.event_index i ON i.project = l.project AND i.environment = l.environment AND i.event_id = l.event_id
+      WHERE l.project = p_project AND l.environment = p_environment
+        AND l.state = 'active' AND l.epoch <> i.epoch
+    ) THEN
     UPDATE quota.scope_recovery SET is_open = false
     WHERE project = p_project AND environment = p_environment;
     RETURN 'quarantined';
   END IF;
+
   UPDATE quota.scope_recovery SET is_open = true
   WHERE project = p_project AND environment = p_environment;
   RETURN 'open';

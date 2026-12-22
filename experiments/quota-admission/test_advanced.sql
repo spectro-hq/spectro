@@ -56,7 +56,7 @@ BEGIN
     (b ->> 'cycle')::bigint, (b ->> 'fence')::bigint, b ->> 'token', 'refused',
     '2026-02-01 00:00:01+00'
   );
-  PERFORM quota.assert_equal('stale fence-two refusal cannot release fence three', '"stale_recorded"'::jsonb, stale -> 'status');
+  PERFORM quota.assert_equal('replayed fence-two refusal is an immutable no-op', '"callback_ignored"'::jsonb, stale -> 'status');
   refused := quota.finish_attempt(
     (c ->> 'cycle')::bigint, (c ->> 'fence')::bigint, c ->> 'token', 'refused',
     '2026-02-01 00:00:02+00'

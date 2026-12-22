@@ -1,6 +1,6 @@
 # Disposable quota-admission prototype
 
-This directory is an **isolated, non-deployed experiment** for issue #22 at baseline `b1d2a072187434147a5351fb068ba4c4b6cce5b1`. ADR-067 remains **Proposed**. Nothing here is connected to ingestion, the processor, product API, SDK, workspace configuration, migrations, CI, or a persistent service.
+This directory is an **isolated, non-deployed experiment** for issue #22. It was introduced at baseline `b1d2a072187434147a5351fb068ba4c4b6cce5b1` and hardened at `8124e79852e5aaf6816553cb62de9adb0cb8efe6` after blocking fail-open reproductions. ADR-067 remains **Proposed**. Nothing here is connected to ingestion, the processor, product API, SDK, workspace configuration, migrations, CI, or a persistent service.
 
 The prototype evaluates the recommended text `(project, environment)` scope and explicit event-to-cycle links. Monthly 100,000-event/250 MiB inputs, candidate-A burst values, and the 30-day interval are synthetic evaluation fixtures only. Candidate rejection results are not production quota enforcement.
 
@@ -9,6 +9,7 @@ The prototype evaluates the recommended text `(project, environment)` scope and 
 Prerequisites:
 
 - repository dependencies installed;
+- Bash available through `/usr/bin/env` (the host runner uses `set -euo pipefail`);
 - Node.js 22.12 or newer;
 - Docker with a local `postgres:18-alpine` image (the runner never pulls);
 - no database credentials or external services.
@@ -44,8 +45,8 @@ The synthetic clock is an explicit SQL argument so UTC boundaries and retries ar
 ## Implemented model
 
 - `schema.sql`: text-scoped write keys, project policies, monthly usage, four token buckets per key/project, submissions, reservation cycles, attempts, normalized event identities, explicit event-to-cycle links, synthetic event storage, recovery state, and scope barriers.
-- `admission.sql`: one-transaction reservation and event reconciliation; deterministic UUID-order identity writes; monthly and burst checks; single active lease; monotonic fences and opaque tokens; fenced completion; sticky uncertainty; definitive release; current-month recharge; and keyed digest-version preservation.
-- `recovery.sql`: version-specific known-answer checks, authenticated recovery policy with an independent revision floor, scoped reopen/quarantine/retirement, processor index verification, logical expiry projection, legacy-zero fallback, tombstones, and deterministic recovery manifests.
+- `admission.sql`: one-transaction reservation and event reconciliation; deterministic UUID-order identity writes; monthly and burst checks; single active lease; monotonic fences and opaque tokens; strictly validated fenced completion; monotonic confirmed/released terminals; immutable final callbacks; sticky uncertainty; definitive release; current-month recharge; and keyed digest-version preservation.
+- `recovery.sql`: strict version-specific known-answer checks, authenticated and structurally validated recovery policy with an independent revision floor, scoped reopen/quarantine/retirement using both submission and identity key dependencies, processor index verification, logical expiry projection, legacy-zero fallback, tombstones, and deterministic recovery manifests.
 - `fixtures.sql`, `seed.sql`, and `test_*.sql`: external synthetic inputs, isolated role setup, positive tests, and negative controls. Fixture/policy tables are excluded from `pg_dump` and reloaded from external input after restore.
 
 A definitive release marks links `released`; it does not delete their evidence. Scope erasure is simulated only by retirement and read/write/process/delivery closure. There are no `DELETE`, `TRUNCATE`, physical TTL, or real erasure statements.
@@ -61,17 +62,19 @@ The suite proves, for these synthetic fixtures:
 5. Event/byte rejection is envelope-atomic. Missing or mismatched event-index records fail processing without a fallback row.
 6. UTC month boundaries use the final January millisecond and first February millisecond correctly.
 7. Candidate-A full buckets admit a maximum legal envelope; zero-token buckets return a finite five-second bound and admit after refill.
-8. Lease takeover increments fences; stale ACK/refusal results update attempt evidence only. A lost ACK followed by refusal remains uncertain and charged.
+8. Lease takeover increments fences; a first stale result adds attempt-local evidence only. Expired current ACKs become uncertain rather than confirming or releasing. A lost ACK followed by refusal remains uncertain and charged.
 9. Uncertain retries preserve their original month and candidate across UTC rollover. A definitive first refusal releases the original month; a later retry creates a new cycle, fresh candidate, and current-month charge.
-10. Positive reconciliation confirms once without double charging.
+10. Positive reconciliation confirms once without double charging. Confirmed/released cycles are monotonic terminals: replayed or contradictory callbacks, NULL/invalid tokens, and reconciliation cannot alter usage, attempts, identities, or links.
 11. Reordered/overlapping old-plus-new envelopes retain old first admission and version-one digests while signing new identities with version two. Expired/tombstoned events do not reappear, while new events in the same batch remain processable.
 12. Legacy `admitted_at_ms = 0` remains zero and uses only the explicit cutover fallback in the projection.
 13. Real `pg_dump -Fc`/`pg_restore --single-transaction` preserves a deterministic source manifest. Read-only fault projections detect missing links, missing identities, lost uncertainty, and renewed anchors without modifying rows.
-14. A correctly signed old policy is rejected by an independent minimum revision. A modified policy fails authentication. A current independent barrier retires a scope in an older backup.
-15. Missing or wrong old keys fail known answers and quarantine dependent scopes. Correct independent keys and manifest checks reopen eligible scopes; retired scopes stay closed. Pending uncertainty survives restore without automatic release.
+14. A correctly signed old policy is rejected by an independent minimum revision. A modified policy fails authentication. NULL/empty policies, signatures, revisions, floors, keys, and malformed key-version lists fail without recovery-state changes.
+15. Missing or wrong old keys fail known answers and quarantine dependent scopes. NULL manifest decisions, NULL/empty/invalid version arrays, nonexistent scopes, and incomplete dependencies stay closed. Both submission and identity versions are checked.
+16. Correct independent keys and manifest checks reopen eligible scopes; retired scopes stay closed. Pending uncertainty survives restore without automatic release.
 
 ## Limits and open decisions
 
+- Independent review was interrupted by quota limits and **has not approved** the initial prototype or these fixes. This run is implementation self-verification, not reviewer acceptance.
 - This is a correctness prototype, not C0 completion, a capacity benchmark, an independent reproduction, or a production readiness claim. No p50/p95/p99, representative workload, WAL/replication, or host-capacity evidence is produced.
 - Only candidate A is encoded. No production burst, monthly entitlement, retention interval, deletion, online shadow, enforcement, or self-serve registration is selected.
 - No real JetStream delivery window, ClickHouse merge/TTL, SDK retry/CORS behavior, usage API, Console, OIDC, outbound notifications, cross-store snapshot, RPO/RTO, or deployment is tested.

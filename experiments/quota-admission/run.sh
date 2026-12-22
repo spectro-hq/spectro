@@ -1,6 +1,5 @@
-#!/bin/sh
-set -eu
-set -o pipefail
+#!/usr/bin/env bash
+set -euo pipefail
 
 prototype=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$prototype/../.." && pwd)
@@ -19,7 +18,7 @@ node "$prototype/generate-fixtures.mjs" >"$work/fixtures.json"
 tar -cf - \
   -C "$prototype" \
   schema.sql admission.sql recovery.sql fixtures.sql seed.sql \
-  test_basic.sql test_advanced.sql test_restore.sql test_source_retirement.sql \
+  test_basic.sql test_advanced.sql test_callbacks.sql test_restore.sql test_source_retirement.sql \
   test_stale_policy.sql test_tampered_policy.sql verify.sh \
   -C "$work" fixtures.json |
   docker run --rm -i --network none --read-only \

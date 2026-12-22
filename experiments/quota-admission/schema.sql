@@ -141,7 +141,11 @@ CREATE TABLE quota.retention_state (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   candidate_interval_ms bigint NOT NULL DEFAULT 2592000000 CHECK (candidate_interval_ms = 2592000000),
   legacy_cutover_ms bigint NOT NULL,
-  recovery_floor_ms bigint NOT NULL DEFAULT 0
+  recovery_floor_ms bigint NOT NULL DEFAULT 0,
+  recovery_policy_revision bigint,
+  recovery_policy_minimum bigint,
+  CHECK (recovery_policy_revision IS NULL OR recovery_policy_revision > 0),
+  CHECK (recovery_policy_minimum IS NULL OR recovery_policy_minimum > 0)
 );
 
 CREATE OR REPLACE FUNCTION quota.add_policy(

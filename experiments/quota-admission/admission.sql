@@ -339,50 +339,76 @@ DECLARE
   v_cycle quota.cycles%ROWTYPE;
   v_attempt quota.attempts%ROWTYPE;
   v_current boolean;
+  v_rows integer;
 BEGIN
-  IF p_outcome NOT IN ('ack', 'refused', 'uncertain') THEN
-    RAISE EXCEPTION 'invalid outcome';
+  IF p_cycle_id IS NULL OR p_cycle_id <= 0 OR p_fence IS NULL OR p_fence <= 0
+    OR p_attempt_token IS NULL OR p_attempt_token !~ '^[0-9a-f]{32}$'
+    OR p_outcome IS NULL OR p_outcome NOT IN ('ack', 'refused', 'uncertain')
+    OR p_now IS NULL THEN
+    RAISE EXCEPTION 'invalid_callback';
   END IF;
   SELECT * INTO v_cycle FROM quota.cycles WHERE cycle_id = p_cycle_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'unknown cycle'; END IF;
   SELECT * INTO v_attempt FROM quota.attempts
   WHERE cycle_id = p_cycle_id AND fence = p_fence FOR UPDATE;
-  IF NOT FOUND OR v_attempt.attempt_token <> p_attempt_token THEN
+  IF NOT FOUND OR p_attempt_token IS DISTINCT FROM v_attempt.attempt_token THEN
     RAISE EXCEPTION 'unknown attempt';
   END IF;
-  v_current := v_cycle.fence = p_fence AND v_cycle.attempt_token = p_attempt_token;
+
+  -- Confirmed and released are monotonic terminals. Even contradictory replays
+  -- cannot rewrite attempt evidence, accounting, identities, links, or leases.
+  IF v_cycle.state = 'confirmed' THEN
+    RETURN jsonb_build_object(
+      'status', 'confirmed', 'cycle', p_cycle_id,
+      'callback_ignored', p_outcome <> 'ack'
+    );
+  END IF;
+  IF v_cycle.state = 'released' THEN
+    RETURN jsonb_build_object(
+      'status', 'released', 'cycle', p_cycle_id,
+      'callback_ignored', p_outcome <> 'refused'
+    );
+  END IF;
+  IF v_cycle.state NOT IN ('publishing', 'uncertain') THEN
+    RAISE EXCEPTION 'invalid cycle state';
+  END IF;
+
+  v_current := v_cycle.fence = p_fence
+    AND v_cycle.attempt_token IS NOT NULL
+    AND v_cycle.attempt_token = p_attempt_token;
 
   IF NOT v_current THEN
+    -- Lease takeover marks the prior attempt uncertain. Its first late result
+    -- may add attempt-local evidence; later or contradictory replays are no-ops.
+    IF v_attempt.outcome <> 'uncertain' THEN
+      RETURN jsonb_build_object('status', 'callback_ignored', 'cycle', p_cycle_id);
+    END IF;
     UPDATE quota.attempts
     SET outcome = 'stale_' || p_outcome,
         positive_evidence = positive_evidence OR p_outcome = 'ack', updated_at = p_now
-    WHERE cycle_id = p_cycle_id AND fence = p_fence;
+    WHERE cycle_id = p_cycle_id AND fence = p_fence
+      AND attempt_token = p_attempt_token AND outcome = 'uncertain';
     RETURN jsonb_build_object('status', 'stale_recorded', 'cycle', p_cycle_id);
   END IF;
 
-  UPDATE quota.attempts
-  SET outcome = p_outcome, positive_evidence = positive_evidence OR p_outcome = 'ack', updated_at = p_now
-  WHERE cycle_id = p_cycle_id AND fence = p_fence;
-
-  IF p_outcome = 'ack' THEN
-    UPDATE quota.cycles
-    SET state = 'confirmed', positive_evidence = true, attempt_token = NULL, lease_expires_at = NULL
-    WHERE cycle_id = p_cycle_id;
-    UPDATE quota.event_index i SET state = 'confirmed'
-    FROM quota.event_links l
-    WHERE l.cycle_id = p_cycle_id AND l.state = 'active'
-      AND i.project = l.project AND i.environment = l.environment AND i.event_id = l.event_id;
-    RETURN jsonb_build_object('status', 'confirmed', 'cycle', p_cycle_id);
+  IF v_attempt.outcome <> 'publishing' THEN
+    RETURN jsonb_build_object('status', 'callback_ignored', 'cycle', p_cycle_id);
   END IF;
 
-  IF p_outcome = 'uncertain' OR v_cycle.sticky_uncertainty OR EXISTS (
-    SELECT 1 FROM quota.attempts
-    WHERE cycle_id = p_cycle_id AND fence <> p_fence
-      AND (positive_evidence OR outcome IN ('uncertain', 'stale_uncertain', 'stale_ack'))
-  ) THEN
+  -- An expired owner may only make its own outcome uncertain. In particular,
+  -- a late ACK is retained as evidence but cannot confirm shared state directly.
+  IF v_cycle.lease_expires_at IS NULL OR v_cycle.lease_expires_at <= p_now THEN
+    UPDATE quota.attempts
+    SET outcome = 'stale_' || p_outcome,
+        positive_evidence = positive_evidence OR p_outcome = 'ack', updated_at = p_now
+    WHERE cycle_id = p_cycle_id AND fence = p_fence
+      AND attempt_token = p_attempt_token AND outcome = 'publishing';
     UPDATE quota.cycles
     SET state = 'uncertain', sticky_uncertainty = true, attempt_token = NULL, lease_expires_at = NULL
-    WHERE cycle_id = p_cycle_id;
+    WHERE cycle_id = p_cycle_id AND fence = p_fence AND attempt_token = p_attempt_token
+      AND state IN ('publishing', 'uncertain');
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    IF v_rows <> 1 THEN RAISE EXCEPTION 'fenced_cas_failed'; END IF;
     UPDATE quota.event_index i SET state = 'uncertain'
     FROM quota.event_links l
     WHERE l.cycle_id = p_cycle_id AND l.state = 'active'
@@ -391,13 +417,59 @@ BEGIN
     RETURN jsonb_build_object('status', 'uncertain', 'cycle', p_cycle_id);
   END IF;
 
+  UPDATE quota.attempts
+  SET outcome = p_outcome, positive_evidence = positive_evidence OR p_outcome = 'ack', updated_at = p_now
+  WHERE cycle_id = p_cycle_id AND fence = p_fence
+    AND attempt_token = p_attempt_token AND outcome = 'publishing';
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN RAISE EXCEPTION 'fenced_cas_failed'; END IF;
+
+  IF p_outcome = 'ack' THEN
+    UPDATE quota.cycles
+    SET state = 'confirmed', positive_evidence = true, attempt_token = NULL, lease_expires_at = NULL
+    WHERE cycle_id = p_cycle_id AND fence = p_fence AND attempt_token = p_attempt_token
+      AND state IN ('publishing', 'uncertain');
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    IF v_rows <> 1 THEN RAISE EXCEPTION 'fenced_cas_failed'; END IF;
+    UPDATE quota.event_index i SET state = 'confirmed'
+    FROM quota.event_links l
+    WHERE l.cycle_id = p_cycle_id AND l.state = 'active'
+      AND i.project = l.project AND i.environment = l.environment AND i.event_id = l.event_id;
+    RETURN jsonb_build_object('status', 'confirmed', 'cycle', p_cycle_id);
+  END IF;
+
+  IF p_outcome = 'uncertain' OR v_cycle.sticky_uncertainty OR v_cycle.positive_evidence OR EXISTS (
+    SELECT 1 FROM quota.attempts
+    WHERE cycle_id = p_cycle_id AND fence <> p_fence
+      AND (positive_evidence OR outcome IN ('uncertain', 'stale_uncertain', 'stale_ack'))
+  ) THEN
+    UPDATE quota.cycles
+    SET state = 'uncertain', sticky_uncertainty = true, attempt_token = NULL, lease_expires_at = NULL
+    WHERE cycle_id = p_cycle_id AND fence = p_fence AND attempt_token = p_attempt_token
+      AND state IN ('publishing', 'uncertain');
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    IF v_rows <> 1 THEN RAISE EXCEPTION 'fenced_cas_failed'; END IF;
+    UPDATE quota.event_index i SET state = 'uncertain'
+    FROM quota.event_links l
+    WHERE l.cycle_id = p_cycle_id AND l.state = 'active'
+      AND i.project = l.project AND i.environment = l.environment AND i.event_id = l.event_id
+      AND i.state <> 'confirmed';
+    RETURN jsonb_build_object('status', 'uncertain', 'cycle', p_cycle_id);
+  END IF;
+
+  -- Only a current, unexpired first attempt with no ambiguity can release.
   UPDATE quota.cycles
   SET state = 'released', attempt_token = NULL, lease_expires_at = NULL
-  WHERE cycle_id = p_cycle_id;
+  WHERE cycle_id = p_cycle_id AND fence = p_fence AND attempt_token = p_attempt_token
+    AND state = 'publishing' AND NOT sticky_uncertainty AND NOT positive_evidence;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN RAISE EXCEPTION 'fenced_cas_failed'; END IF;
   UPDATE quota.project_usage
   SET reserved_events = reserved_events - v_cycle.reserved_events,
       reserved_bytes = reserved_bytes - v_cycle.reserved_bytes
   WHERE project = v_cycle.project AND period_start = v_cycle.period_start;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN RAISE EXCEPTION 'original usage period missing'; END IF;
   UPDATE quota.event_links SET state = 'released' WHERE cycle_id = p_cycle_id;
   UPDATE quota.event_index i
   SET state = 'released', first_ms = NULL
@@ -418,7 +490,24 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog
 AS $$
+DECLARE
+  v_cycle quota.cycles%ROWTYPE;
+  v_rows integer;
 BEGIN
+  IF p_cycle_id IS NULL OR p_cycle_id <= 0 OR p_now IS NULL THEN
+    RAISE EXCEPTION 'invalid_reconciliation';
+  END IF;
+  SELECT * INTO v_cycle FROM quota.cycles WHERE cycle_id = p_cycle_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'unknown cycle'; END IF;
+  IF v_cycle.state = 'confirmed' THEN
+    RETURN jsonb_build_object('status', 'confirmed', 'cycle', p_cycle_id, 'idempotent', true);
+  END IF;
+  IF v_cycle.state = 'released' THEN
+    RETURN jsonb_build_object('status', 'released', 'cycle', p_cycle_id, 'callback_ignored', true);
+  END IF;
+  IF v_cycle.state NOT IN ('publishing', 'uncertain') THEN
+    RAISE EXCEPTION 'invalid cycle state';
+  END IF;
   IF NOT EXISTS (
     SELECT 1 FROM quota.attempts WHERE cycle_id = p_cycle_id AND positive_evidence
   ) THEN
@@ -426,7 +515,9 @@ BEGIN
   END IF;
   UPDATE quota.cycles
   SET state = 'confirmed', positive_evidence = true, attempt_token = NULL, lease_expires_at = NULL
-  WHERE cycle_id = p_cycle_id;
+  WHERE cycle_id = p_cycle_id AND state IN ('publishing', 'uncertain');
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN RAISE EXCEPTION 'reconciliation_cas_failed'; END IF;
   UPDATE quota.event_index i SET state = 'confirmed'
   FROM quota.event_links l
   WHERE l.cycle_id = p_cycle_id AND l.state = 'active'

@@ -57,6 +57,7 @@ grep -q 'permission denied' "$work/denied.err"
 printf '%s\n' 'ok - executable role cannot read private identity tables directly'
 
 psql -X -d fixture -f test_advanced.sql
+psql -X -d fixture -f test_callbacks.sql
 
 current_policy=$(psql -XqAt -d fixture -c "SELECT doc -> 'currentPolicy' ->> 'text' FROM quota.fixture_input")
 current_signature=$(psql -XqAt -d fixture -c "SELECT doc -> 'currentPolicy' ->> 'signature' FROM quota.fixture_input")
