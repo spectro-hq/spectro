@@ -145,8 +145,9 @@ export class SpectroClient implements SpectroClientPublic {
         if (typeof returned !== 'object' || Array.isArray(returned)) {
           throw new SpectroValidationError('beforeSend must return an event object or null');
         }
-        assertEventInvariants(returned, event);
-        event = validateCandidate(sanitizeReturnedEvent(validateEventSchema(returned)));
+        const returnedSnapshot = cloneEvent(returned);
+        assertEventInvariants(returnedSnapshot, event);
+        event = validateCandidate(sanitizeReturnedEvent(returnedSnapshot));
       }
 
       if (!shouldSample(event, this.#options, priority)) return undefined;
@@ -336,7 +337,7 @@ function validateCandidate(candidate: unknown): SpectroEvent {
   return event;
 }
 
-function cloneEvent(event: SpectroEvent): SpectroEvent {
+function cloneEvent(event: unknown): SpectroEvent {
   return validateCandidate(JSON.parse(JSON.stringify(event)) as unknown);
 }
 
@@ -375,12 +376,13 @@ function assertComponentStackInvariant(returned: object, original: SpectroEvent<
     return;
   }
   if (componentStack === undefined) return;
-  if (
-    !Array.isArray(componentStack) ||
-    componentStack.length !== originalStack.length ||
-    componentStack.some((name, index) => name !== originalStack[index])
-  ) {
+  if (!Array.isArray(componentStack) || componentStack.length !== originalStack.length) {
     throw new SpectroValidationError('beforeSend cannot change error componentStack');
+  }
+  for (let index = 0; index < originalStack.length; index += 1) {
+    if (componentStack[index] !== originalStack[index]) {
+      throw new SpectroValidationError('beforeSend cannot change error componentStack');
+    }
   }
 }
 

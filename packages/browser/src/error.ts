@@ -194,7 +194,7 @@ function normalizeFingerprint(fingerprint: string[] | undefined): string[] | und
   return normalized.length === 0 ? undefined : normalized;
 }
 
-const COMPONENT_NAME_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$.-]{0,47}$/u;
+const COMPONENT_NAME_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$.-]{0,47}(?![\s\S])/u;
 const MAX_COMPONENT_NAMES = 16;
 
 export function normalizeComponentSummary(

@@ -9,7 +9,7 @@ import {
 
 import { SpectroClientContext } from './context.js';
 
-const COMPONENT_NAME_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$.-]{0,47}$/u;
+const COMPONENT_NAME_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$.-]{0,47}(?![\s\S])/u;
 const MAX_COMPONENT_STACK_INPUT = 16_384;
 const MAX_COMPONENT_NAMES = 16;
 

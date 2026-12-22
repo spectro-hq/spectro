@@ -43,6 +43,10 @@ describe('React component summaries in error V1', () => {
       ['<CheckoutForm>'],
       ['结账'],
       ['Checkout\u0000Form'],
+      ['CheckoutForm\n'],
+      ['CheckoutForm\r'],
+      ['CheckoutForm\u2028'],
+      ['CheckoutForm\u2029'],
     ];
     for (const componentStack of invalid) {
       expect(validateEvent(withComponentStack(componentStack)).success).toBe(false);

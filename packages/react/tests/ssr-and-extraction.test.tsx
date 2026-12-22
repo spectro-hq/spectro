@@ -40,6 +40,13 @@ describe('React adapter SSR and pure helpers', () => {
     ]);
     expect(extractAllowedComponentStack(canaries, [])).toEqual([]);
     expect(extractAllowedComponentStack(canaries, undefined)).toEqual([]);
+    for (const terminator of ['\n', '\r', '\u2028', '\u2029']) {
+      expect(
+        extractAllowedComponentStack(`    at CheckoutForm${terminator}`, [
+          `CheckoutForm${terminator}`,
+        ]),
+      ).toEqual([]);
+    }
     expect(JSON.stringify(extractAllowedComponentStack(canaries, ['CheckoutForm']))).not.toMatch(
       /secret|app\.example|DynamicPrivateName|div/u,
     );

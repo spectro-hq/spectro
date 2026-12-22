@@ -215,6 +215,18 @@ describe('BrowserErrorCapture', () => {
     });
     expect(harness.captured[3]?.name).toBe('manual_error');
     expect(harness.captured[3]?.payload.componentStack).toBeUndefined();
+
+    for (const terminator of ['\n', '\r', '\u2028', '\u2029']) {
+      harness.plugin.captureException(error, {
+        componentSummary: {
+          names: [`CheckoutForm${terminator}`],
+          allowlist: [`CheckoutForm${terminator}`],
+        },
+      });
+    }
+    expect(
+      harness.captured.slice(4).every((event) => event.payload.componentStack === undefined),
+    ).toBe(true);
   });
 
   it('releases pending runtimes through hooks when sampling rejects the boundary', async () => {

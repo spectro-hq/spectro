@@ -314,6 +314,58 @@ describe('beforeSend', () => {
     expect(errors).toHaveLength(3);
   });
 
+  it('validates one deep snapshot without overridable array methods or getter differentials', async () => {
+    const input = {
+      type: 'error',
+      name: 'manual_error',
+      payload: {
+        mechanism: 'manual',
+        message: 'failed',
+        handled: true,
+        componentStack: ['CheckoutForm', 'CheckoutPage'],
+      },
+    } as const;
+    const errors: Error[] = [];
+    const overridden = createClient({
+      onError: (error) => errors.push(error),
+      beforeSend(event) {
+        if (event.type === 'error' && event.payload.componentStack !== undefined) {
+          const stack = event.payload.componentStack as string[] & { some: () => boolean };
+          stack[0] = 'Injected';
+          stack.some = () => false;
+        }
+        return event;
+      },
+    });
+    expect(overridden.client.capture(input)).toBeUndefined();
+    expect(errors).toHaveLength(1);
+
+    let reads = 0;
+    const differential = createClient({
+      beforeSend(event) {
+        if (event.type === 'error') {
+          Object.defineProperty(event.payload, 'componentStack', {
+            configurable: true,
+            get() {
+              reads += 1;
+              return reads === 1 ? ['CheckoutForm', 'CheckoutPage'] : ['Injected', 'CheckoutPage'];
+            },
+          });
+        }
+        return event;
+      },
+    });
+    expect(differential.client.capture(input)).toBeDefined();
+    await differential.client.flush();
+    const event = differential.transport.events()[0];
+    expect(event?.type).toBe('error');
+    expect(event?.type === 'error' && event.payload.componentStack).toEqual([
+      'CheckoutForm',
+      'CheckoutPage',
+    ]);
+    expect(reads).toBe(1);
+  });
+
   it('rejects oversized returns and envelope identity mutations', () => {
     const errors: Error[] = [];
     const oversized = createClient({
