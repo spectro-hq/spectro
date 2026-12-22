@@ -32,7 +32,7 @@ Every event includes SDK identity, project identity, and environment. Optional n
 
 ## Payloads
 
-- Error: mechanism, message, handled state, bounded stack frames, source, and optional fingerprint hints.
+- Error: mechanism, message, handled state, bounded stack frames, source, optional fingerprint hints, and an optional bounded `componentStack` partial component summary.
 - Performance: metric, numeric value, unit, rating, navigation type, and bounded attribution.
 - Network: sanitized URL/method, response status, timing, initiator, and success state.
 - Interaction: stable monitor ID and limited target metadata; target text is absent by default.
@@ -78,6 +78,14 @@ interface Transport {
 The in-memory browser queue is limited to 500 events and 4 MiB. Browser clients persist urgent events in IndexedDB by default so they can retry them after a reload or reconnect. The outbox is scoped by project and environment, retains at most 100 events and 1 MiB for 24 hours, and gives up after eight failed attempts. Set `persistence: false` to disable it. Only validated, privacy-filtered event records are stored, never API keys. If IndexedDB is unavailable, the SDK uses memory only; storage failures are reported through `onError` and delivery continues from memory when possible. Delivery across ambiguous failures is at-least-once, so a retry may be observed more than once.
 
 `init()` follows the same containment rule: malformed runtime options or missing platform capabilities are reported through `onError` when available and return `undefined` rather than throwing into the host application.
+
+## React adapter and component summaries
+
+`@spectro/react` is an independent ESM-only adapter with React `^18.2.0 || ^19.0.0` and the aligned browser alpha as peers. `<SpectroProvider client?>` and its hooks delegate to the explicit client or the same resolved browser singleton. Applications still initialize and destroy the browser SDK explicitly; React effects never initialize/destroy instrumentation, reset identity on unknown auth state, or supply URLs/page/session IDs. `useSpectroRouteSync(signal)` calls browser-owned `notifyRouteChange()` after commit, and `monitorProps()` only returns an explicit valid monitor attribute.
+
+`<SpectroErrorBoundary>` captures marked `manual_error` events and supports a local occurrence/reset guard. Browser runtime capture remains enabled. The browser coordinator pairs only explicitly marked boundary captures with runtime observations inside one client, isolation generation, session/page, epoch, and 25 ms maximum matching age. It uses exact weak identity, complete normalized-stack equality, or the narrowly indexed React 18 guarded-replay signature; accepted manual events alone create suppression authority, with one shared two-observation budget. Unknown, ambiguous, expired, cross-context, rejected, or sampled-out cases fail open. Pending snapshots contain normalized privacy-bounded data only and are released before context reset, keepalive/unload, and destroy. Ordinary flush awaits scheduled release without extending the matching age. Set `errors: { deduplicateErrorBoundaries: false }` to disable coordination only.
+
+Error V1 adds optional `payload.componentStack`: 1–16 ordered identifiers, each 1–48 ASCII characters matching `^[A-Za-z_$][A-Za-z0-9_$.-]{0,47}(?![\s\S])`. The React adapter extracts only exact entries from an explicit static allowlist, empty by default, and the browser intersects names with that allowlist again. Raw React component-stack strings, locations, props/state, DOM content, and dynamic names are not transported. `beforeSend` may delete the summary but cannot add, replace, reorder, or mutate it. The field is diagnostic JSON only and does not affect server fingerprint V1/V2, symbolication, issue identity, filters, alerts, or release dimensions. Deploy updated strict ingestion/processor/Product API validators before enabling producers; old strict ingestion rejects the additive field atomically. No ClickHouse migration is required.
 
 Browser fetch transport does not set `keepalive` for ordinary envelopes because browser keepalive quotas are smaller than the protocol's 1 MiB envelope limit. The bounded keepalive policy is specified in [ADR-048](../adr/ADR-048_BROWSER_BATCH_DELIVERY.md).
 

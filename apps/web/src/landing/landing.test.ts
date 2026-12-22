@@ -141,12 +141,10 @@ describe('public landing page', () => {
 
   it('matches the alpha SDK setup, privacy boundary and original brand assets', () => {
     const page = renderLanding();
-    const browserPackage: unknown = JSON.parse(
-      readFileSync('../../packages/browser/package.json', 'utf8'),
-    );
-    expect(browserPackage).toMatchObject({ version: '0.1.0-alpha.0' });
+    // Registry-published install version; deliberately independent of the workspace candidate.
+    const publishedBrowserVersion = '0.1.0-alpha.0';
     expect(page.querySelector('.install-command')?.textContent).toBe(
-      'npm install @spectro/browser@0.1.0-alpha.0',
+      `npm install @spectro/browser@${publishedBrowserVersion}`,
     );
     const setup = page.querySelector('#sdk-example')?.textContent;
     expect(setup).toContain("import { init, track } from '@spectro/browser'");
@@ -156,7 +154,7 @@ describe('public landing page', () => {
     expect(setup).toContain("endpoint: 'https://YOUR_INGESTION_ORIGIN'");
     expect(setup).not.toContain('/v1/envelope');
     const brief = page.querySelector('#agent-brief-text')?.textContent;
-    expect(brief).toContain('@spectro/browser@0.1.0-alpha.0');
+    expect(brief).toContain(`@spectro/browser@${publishedBrowserVersion}`);
     expect(brief).toContain('init()');
     expect(brief).toContain('track()');
     expect(brief).toContain('/v1/envelope');

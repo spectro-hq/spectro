@@ -21,6 +21,7 @@ interface StoredSession {
 export interface LifecycleHost {
   capture(input: CaptureInput): string | undefined;
   updateContext(context: ClientContextInput): void;
+  beforeContextReset?(): void;
   report(error: unknown): void;
 }
 
@@ -132,9 +133,7 @@ export class SessionPageLifecycle {
       }
       this.#capturePageView(now);
 
-      this.#cleanups.push(
-        this.#runtime.subscribeToNavigation(() => this.#runSafely(() => this.#handleNavigation())),
-      );
+      this.#cleanups.push(this.#runtime.subscribeToNavigation(() => this.notifyRouteChange()));
       this.#cleanups.push(this.#runtime.subscribeToActivity(() => this.touch()));
     } catch (error) {
       this.stop();
@@ -147,6 +146,7 @@ export class SessionPageLifecycle {
       if (!this.#started || this.#session === undefined) return;
       const now = this.#clock();
       if (this.#isExpired(this.#session, now)) {
+        this.#host.beforeContextReset?.();
         this.#session = this.#newSession(now);
         this.#page = createPageContext(this.#runtime.readPage(), this.#idFactory('page'));
         this.#applyContext();
@@ -164,6 +164,7 @@ export class SessionPageLifecycle {
   reset(): void {
     this.#runSafely(() => {
       if (!this.#started) return;
+      this.#host.beforeContextReset?.();
       const now = this.#clock();
       this.#session = this.#newSession(now);
       let snapshot: RawPageSnapshot;
@@ -212,14 +213,25 @@ export class SessionPageLifecycle {
     };
   }
 
-  #handleNavigation(): void {
-    if (!this.#started || this.#session === undefined || this.#page === undefined) return;
+  notifyRouteChange(): string | undefined {
+    let eventId: string | undefined;
+    this.#runSafely(() => {
+      eventId = this.#handleNavigation();
+    });
+    return eventId;
+  }
+
+  #handleNavigation(): string | undefined {
+    if (!this.#started || this.#session === undefined || this.#page === undefined) {
+      return undefined;
+    }
     const nextPage = createPageContext(this.#runtime.readPage(), this.#idFactory('page'));
     if (nextPage.url === this.#page.url) {
       this.touch();
-      return;
+      return undefined;
     }
 
+    this.#host.beforeContextReset?.();
     const now = this.#clock();
     const from = this.#page.url;
     const expired = this.#isExpired(this.#session, now);
@@ -234,7 +246,7 @@ export class SessionPageLifecycle {
     if (expired) {
       this.#captureSessionStart(now);
     }
-    this.#host.capture({
+    return this.#host.capture({
       type: 'page',
       name: 'page_route_change',
       timestamp: now,

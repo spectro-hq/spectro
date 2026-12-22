@@ -52,6 +52,37 @@ function sanitizePayload(input: CaptureInput): unknown {
   return input.payload;
 }
 
+function captureSnapshot(event: SpectroEvent): CaptureInput {
+  const context = event.context;
+  const snapshotContext: ClientContextInput = {
+    ...(context.session === undefined ? {} : { session: context.session }),
+    ...(context.user === undefined ? {} : { user: context.user }),
+    ...(context.page === undefined ? {} : { page: context.page }),
+    ...(context.device === undefined ? {} : { device: context.device }),
+    ...(context.browser === undefined ? {} : { browser: context.browser }),
+    ...(context.os === undefined ? {} : { os: context.os }),
+    ...(context.trace === undefined ? {} : { trace: context.trace }),
+    ...(context.tags === undefined ? {} : { tags: context.tags }),
+  };
+  const shared = { name: event.name, timestamp: event.timestamp, context: snapshotContext };
+  switch (event.type) {
+    case 'session':
+      return { ...shared, type: 'session', payload: event.payload };
+    case 'page':
+      return { ...shared, type: 'page', payload: event.payload };
+    case 'error':
+      return { ...shared, type: 'error', payload: event.payload };
+    case 'performance':
+      return { ...shared, type: 'performance', payload: event.payload };
+    case 'network':
+      return { ...shared, type: 'network', payload: event.payload };
+    case 'interaction':
+      return { ...shared, type: 'interaction', payload: event.payload };
+    case 'custom':
+      return { ...shared, type: 'custom', payload: event.payload };
+  }
+}
+
 export class SpectroClient implements SpectroClientPublic {
   readonly #options: SpectroClientOptions;
   #contextOverrides: ClientContextInput = {};
@@ -90,6 +121,30 @@ export class SpectroClient implements SpectroClientPublic {
     this.#contextOverrides = { ...this.#contextOverrides, ...context };
   }
 
+  precheck(input: CaptureInput<'error'>): CaptureInput<'error'> | undefined;
+  precheck(input: CaptureInput): CaptureInput | undefined;
+  precheck(input: CaptureInput): CaptureInput | undefined {
+    try {
+      const candidate = validateCandidate({
+        id: uuidv7(),
+        type: input.type,
+        name: input.name,
+        version: EVENT_VERSION,
+        timestamp: input.timestamp ?? Date.now(),
+        context: createEventContext({
+          ...this.#options,
+          ...this.#contextOverrides,
+          ...input.context,
+        }),
+        payload: sanitizePayload(input),
+      });
+      return captureSnapshot(cloneEvent(sanitizeReturnedEvent(candidate)));
+    } catch (error) {
+      this.#report(error);
+      return undefined;
+    }
+  }
+
   capture(input: CaptureInput, options: CaptureOptions = {}): string | undefined {
     try {
       if (!EVENT_NAME_PATTERN.test(input.name)) {
@@ -122,8 +177,9 @@ export class SpectroClient implements SpectroClientPublic {
         if (typeof returned !== 'object' || Array.isArray(returned)) {
           throw new SpectroValidationError('beforeSend must return an event object or null');
         }
-        assertEventInvariants(returned, event);
-        event = validateCandidate(sanitizeReturnedEvent(validateEventSchema(returned)));
+        const returnedSnapshot = cloneEvent(returned);
+        assertEventInvariants(returnedSnapshot, event);
+        event = validateCandidate(sanitizeReturnedEvent(returnedSnapshot));
       }
 
       if (!shouldSample(event, this.#options, priority)) return undefined;
@@ -313,7 +369,7 @@ function validateCandidate(candidate: unknown): SpectroEvent {
   return event;
 }
 
-function cloneEvent(event: SpectroEvent): SpectroEvent {
+function cloneEvent(event: unknown): SpectroEvent {
   return validateCandidate(JSON.parse(JSON.stringify(event)) as unknown);
 }
 
@@ -337,6 +393,28 @@ function assertEventInvariants(returned: object, original: SpectroEvent): void {
   const project = readReturnedObject(context, 'project');
   if (Reflect.get(project, 'id') !== original.context.project.id) {
     throw new SpectroValidationError('beforeSend cannot change event context.project.id');
+  }
+  if (original.type === 'error') assertComponentStackInvariant(returned, original);
+}
+
+function assertComponentStackInvariant(returned: object, original: SpectroEvent<'error'>): void {
+  const payload = readReturnedObject(returned, 'payload');
+  const componentStack: unknown = Reflect.get(payload, 'componentStack');
+  const originalStack = original.payload.componentStack;
+  if (originalStack === undefined) {
+    if (componentStack !== undefined) {
+      throw new SpectroValidationError('beforeSend cannot add error componentStack');
+    }
+    return;
+  }
+  if (componentStack === undefined) return;
+  if (!Array.isArray(componentStack) || componentStack.length !== originalStack.length) {
+    throw new SpectroValidationError('beforeSend cannot change error componentStack');
+  }
+  for (let index = 0; index < originalStack.length; index += 1) {
+    if (componentStack[index] !== originalStack[index]) {
+      throw new SpectroValidationError('beforeSend cannot change error componentStack');
+    }
   }
 }
 

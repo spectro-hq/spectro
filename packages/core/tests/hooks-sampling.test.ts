@@ -253,6 +253,119 @@ describe('beforeSend', () => {
     });
   });
 
+  it('allows component summary deletion but forbids hook addition or mutation', async () => {
+    const input = {
+      type: 'error',
+      name: 'manual_error',
+      payload: {
+        mechanism: 'manual',
+        message: 'failed',
+        handled: true,
+        componentStack: ['CheckoutForm', 'CheckoutPage'],
+      },
+    } as const;
+    const removed = createClient({
+      beforeSend(event) {
+        if (event.type === 'error') delete event.payload.componentStack;
+        return event;
+      },
+    });
+    expect(removed.client.capture(input)).toBeDefined();
+    await removed.client.flush();
+    expect(removed.transport.events()[0]?.type).toBe('error');
+    expect(
+      removed.transport.events()[0]?.type === 'error' &&
+        removed.transport.events()[0].payload.componentStack,
+    ).toBeUndefined();
+
+    const errors: Error[] = [];
+    const mutations: Array<(event: SpectroEvent<'error'>) => void> = [
+      (event) => {
+        event.payload.componentStack = ['OtherComponent'];
+      },
+      (event) => {
+        event.payload.componentStack?.reverse();
+      },
+    ];
+    for (const mutate of mutations) {
+      const changed = createClient({
+        onError: (error) => errors.push(error),
+        beforeSend(event) {
+          if (event.type === 'error') mutate(event);
+          return event;
+        },
+      });
+      expect(changed.client.capture(input)).toBeUndefined();
+    }
+    const added = createClient({
+      onError: (error) => errors.push(error),
+      beforeSend(event) {
+        if (event.type === 'error') event.payload.componentStack = ['Injected'];
+        return event;
+      },
+    });
+    expect(
+      added.client.capture({
+        type: 'error',
+        name: 'manual_error',
+        payload: { mechanism: 'manual', message: 'failed', handled: true },
+      }),
+    ).toBeUndefined();
+    expect(errors).toHaveLength(3);
+  });
+
+  it('validates one deep snapshot without overridable array methods or getter differentials', async () => {
+    const input = {
+      type: 'error',
+      name: 'manual_error',
+      payload: {
+        mechanism: 'manual',
+        message: 'failed',
+        handled: true,
+        componentStack: ['CheckoutForm', 'CheckoutPage'],
+      },
+    } as const;
+    const errors: Error[] = [];
+    const overridden = createClient({
+      onError: (error) => errors.push(error),
+      beforeSend(event) {
+        if (event.type === 'error' && event.payload.componentStack !== undefined) {
+          const stack = event.payload.componentStack as string[] & { some: () => boolean };
+          stack[0] = 'Injected';
+          stack.some = () => false;
+        }
+        return event;
+      },
+    });
+    expect(overridden.client.capture(input)).toBeUndefined();
+    expect(errors).toHaveLength(1);
+
+    let reads = 0;
+    const differential = createClient({
+      beforeSend(event) {
+        if (event.type === 'error') {
+          Object.defineProperty(event.payload, 'componentStack', {
+            configurable: true,
+            get() {
+              reads += 1;
+              return reads === 1 ? ['CheckoutForm', 'CheckoutPage'] : ['Injected', 'CheckoutPage'];
+            },
+          });
+        }
+        return event;
+      },
+    });
+    expect(differential.client.capture(input)).toBeDefined();
+    await differential.client.flush();
+    const event = differential.transport.events()[0];
+    expect(event?.type).toBe('error');
+    expect(event?.type === 'error' && event.payload.componentStack).toEqual([
+      'CheckoutForm',
+      'CheckoutPage',
+    ]);
+    expect(reads).toBe(1);
+  });
+
   it('rejects oversized returns and envelope identity mutations', () => {
     const errors: Error[] = [];
     const oversized = createClient({

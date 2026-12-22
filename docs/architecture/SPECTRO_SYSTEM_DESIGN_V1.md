@@ -38,13 +38,14 @@ packages/
   types/     public SDK/product configuration types
   core/      client pipeline, context, queue, transport contracts
   browser/   browser singleton API and fetch transport
+  react/     thin React provider/hooks and error boundary over the browser peer
 services/
   processor/ normalization, fingerprinting, enrichment, event-plane writer port
 infra/
   docker/    local NATS JetStream and ClickHouse topology
 ```
 
-Dependencies point inward: apps and browser depend on core/types/protocol; core depends on types/protocol; protocol has no product or browser dependency.
+Dependencies point inward: apps and browser depend on core/types/protocol; the React adapter depends only on the browser public API and its React peer; core depends on types/protocol; protocol has no product or browser dependency. React never owns normalization, session/page identity, privacy, sampling, or delivery.
 
 ## Event flow
 

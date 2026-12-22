@@ -211,6 +211,32 @@ describe('SessionPageLifecycle', () => {
     expect(events[3]?.context.page?.id).toBe('page_2');
   });
 
+  it('returns an accepted event only for an explicit changed-route notification', async () => {
+    const runtime = new FakeBrowserRuntime();
+    const harness = createHarness(runtime);
+    expect(harness.lifecycle.notifyRouteChange()).toBeUndefined();
+    harness.lifecycle.start();
+    expect(harness.lifecycle.notifyRouteChange()).toBeUndefined();
+
+    runtime.page = {
+      href: 'https://app.example/explicit?token=private',
+      title: 'Explicit',
+      referrer: '',
+    };
+    expect(harness.lifecycle.notifyRouteChange()).toBeTypeOf('string');
+    expect(harness.lifecycle.notifyRouteChange()).toBeUndefined();
+    const events = await flushedEvents(harness.core, harness.transport);
+    expect(events.map((event) => event.name)).toEqual([
+      'session_start',
+      'page_view',
+      'page_route_change',
+    ]);
+    expect(events[2]?.context.page?.url).toBe('https://app.example/explicit');
+
+    harness.lifecycle.stop();
+    expect(harness.lifecycle.notifyRouteChange()).toBeUndefined();
+  });
+
   it('starts a new session and page after the inactivity timeout', async () => {
     const runtime = new FakeBrowserRuntime();
     const harness = createHarness(runtime);

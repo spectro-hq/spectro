@@ -42,6 +42,7 @@ function errorEvent(message: string): SpectroEvent<'error'> {
       name: 'TypeError',
       message,
       handled: false,
+      componentStack: ['CheckoutForm', 'CheckoutPage'],
       stack: [
         {
           filename: 'https://app.example/assets/checkout-9128.js?v=77',
@@ -112,6 +113,9 @@ describe('EventProcessor', () => {
         admittedAt: 1_789_368_125_000,
         processedAt: 1_789_368_130_000,
       },
+    });
+    expect(written[0]?.[1]?.event.payload).toMatchObject({
+      componentStack: ['CheckoutForm', 'CheckoutPage'],
     });
     expect(written[0]?.[1]?.processing.errorFingerprint).toMatch(/^[0-9a-f]{32}$/u);
     expect(written[0]?.[1]?.processing.fingerprintVersion).toBe(1);

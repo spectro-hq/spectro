@@ -1,6 +1,6 @@
 {
   "name": "@spectro/browser",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-alpha.1",
   "homepage": "https://github.com/spectro-hq/spectro/tree/main/packages/browser",
   "license": "MIT",
   "repository": {
@@ -19,7 +19,9 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./standalone/esm": "./dist/standalone/browser.esm.js",
+    "./standalone/iife": "./dist/standalone/browser.iife.js"
   },
   "publishConfig": {
     "access": "public",
@@ -27,9 +29,10 @@
     "tag": "alpha"
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && node scripts/generate-standalone-validators.mjs && vite build --config vite.standalone.config.ts",
     "check": "tsc -b --pretty false && tsc -p tsconfig.check.json --pretty false",
-    "test": "vitest run --exclude 'dist/**'"
+    "test": "vitest run --exclude 'dist/**'",
+    "test:react-adapter": "node scripts/verify-react-adapter.mjs"
   },
   "dependencies": {
     "@spectro/core": "workspace:*",
@@ -39,8 +42,12 @@
     "web-vitals": "catalog:"
   },
   "devDependencies": {
+    "ajv": "catalog:",
+    "esbuild": "0.28.2",
     "fake-indexeddb": "6.2.5",
+    "playwright": "1.65.1",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:"
   }
 }

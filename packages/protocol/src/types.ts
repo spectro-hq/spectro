@@ -100,6 +100,7 @@ export interface ErrorPayload {
   name?: string;
   message: string;
   stack?: StackFrame[];
+  componentStack?: string[];
   fingerprint?: string[];
   handled: boolean;
   source?: { url?: string; line?: number; column?: number };
