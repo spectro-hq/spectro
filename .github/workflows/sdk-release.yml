@@ -53,9 +53,9 @@ jobs:
         with:
           name: sdk-alpha-tarballs
           path: .local/sdk-release
-      - name: Publish dependencies before browser SDK
+      - name: Publish dependencies before browser and React SDKs
         run: |
-          for package in protocol types core browser; do
+          for package in protocol types core browser react; do
             version=$(node -p "require('./packages/$package/package.json').version")
             npm publish ".local/sdk-release/spectro-$package-$version.tgz" --access public --tag alpha --provenance
           done

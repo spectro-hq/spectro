@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { CaptureInput } from '@spectro/types';
+import { SpectroClient } from '@spectro/core';
 
 import { BrowserErrorCapture } from '../src/error.js';
 import type { BrowserErrorObservation, BrowserErrorRuntime } from '../src/error-runtime.js';
@@ -36,6 +37,7 @@ function createHarness(runtime = new FakeErrorRuntime()) {
       },
     },
     runtime,
+    { deduplicateErrorBoundaries: false },
   );
   return { captured, plugin, reported, runtime, activityCount: () => activityCount };
 }
@@ -163,6 +165,96 @@ describe('BrowserErrorCapture', () => {
     expect(harness.captured[0]?.payload.fingerprint).toHaveLength(10);
     expect(harness.captured[0]?.payload.fingerprint?.[0]).toHaveLength(256);
     expect(harness.activityCount()).toBe(1);
+  });
+
+  it('emits only exact allowlisted bounded component summaries and fails closed', () => {
+    const harness = createHarness();
+    const error = new Error('Manual failure');
+    expect(
+      harness.plugin.captureException(error, {
+        componentSummary: {
+          names: [
+            'CheckoutForm',
+            'DynamicPrivateName',
+            'Checkout Form',
+            'https://app.example/Checkout',
+            'CheckoutPage',
+          ],
+          allowlist: ['CheckoutForm', 'CheckoutPage'],
+        },
+      }),
+    ).toBe('event_1');
+    expect(harness.captured[0]?.payload.componentStack).toEqual(['CheckoutForm', 'CheckoutPage']);
+    expect(JSON.stringify(harness.captured)).not.toContain('DynamicPrivateName');
+
+    harness.plugin.captureException(error, {
+      componentSummary: { names: ['CheckoutForm'], allowlist: [] },
+    });
+    expect(harness.captured[1]?.payload.componentStack).toBeUndefined();
+
+    const hostile = Object.create(null);
+    Object.defineProperty(hostile, 'names', {
+      get() {
+        throw new Error('hostile getter');
+      },
+    });
+    expect(() =>
+      harness.plugin.captureException(error, {
+        componentSummary: hostile as { names: string[]; allowlist: string[] },
+      }),
+    ).not.toThrow();
+    expect(harness.captured[2]?.payload.componentStack).toBeUndefined();
+
+    const hostileNames = new Proxy([], {
+      get() {
+        throw new Error('hostile array proxy');
+      },
+    });
+    harness.plugin.captureException(error, {
+      componentSummary: { names: hostileNames, allowlist: ['CheckoutForm'] },
+    });
+    expect(harness.captured[3]?.name).toBe('manual_error');
+    expect(harness.captured[3]?.payload.componentStack).toBeUndefined();
+  });
+
+  it('releases pending runtimes through hooks when sampling rejects the boundary', async () => {
+    const runtime = new FakeErrorRuntime();
+    const hookNames: string[] = [];
+    const core = new SpectroClient(
+      {
+        projectId: 'prj_sampling',
+        apiKey: 'sp_test',
+        environment: 'test',
+        endpoint: 'https://ingest.example',
+        errorSampleRate: 0,
+        beforeSend(event) {
+          hookNames.push(event.name);
+          return event;
+        },
+      },
+      {
+        async send(envelope) {
+          return { accepted: envelope.items.length };
+        },
+      },
+    );
+    const plugin = new BrowserErrorCapture(
+      {
+        activity() {},
+        capture: (input) => core.capture(input),
+        precheck: (input) => core.precheck(input),
+        report() {},
+      },
+      runtime,
+    );
+    plugin.start();
+    const error = new Error('sampling failure');
+    runtime.emit({ mechanism: 'runtime', value: error });
+    runtime.emit({ mechanism: 'runtime', value: error });
+    expect(plugin.captureException(error, { errorBoundary: true })).toBeUndefined();
+    await plugin.prepareFlush(false);
+    expect(hookNames).toEqual(['manual_error', 'runtime_error', 'runtime_error']);
+    plugin.stop();
   });
 
   it('contains host capture and reporting failures', () => {

@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const output = resolve(root, '.local/sdk-release');
 mkdirSync(output, { recursive: true });
-const packages = ['protocol', 'types', 'core', 'browser'];
+const packages = ['protocol', 'types', 'core', 'browser', 'react'];
 const archives = [];
 let version;
 for (const name of packages) {
@@ -44,6 +44,26 @@ for (const name of packages) {
         assert.ok(files.includes(`package/${target.replace(/^\.\//, '')}`));
     }
   }
+  if (name === 'browser') {
+    for (const artifact of ['browser.esm.js', 'browser.iife.js']) {
+      const path = `package/dist/standalone/${artifact}`;
+      assert.ok(files.includes(path));
+      const artifactSource = execFileSync('tar', ['-xOf', archive, path], { encoding: 'utf8' });
+      assert.doesNotMatch(artifactSource, /(?:^|\n)\s*import\s|\beval\s*\(/u);
+      assert.ok(artifactSource.includes(version));
+      assert.doesNotMatch(artifactSource, /\binit\s*\(\s*\{\s*projectId/u);
+    }
+    const iife = execFileSync('tar', ['-xOf', archive, 'package/dist/standalone/browser.iife.js'], {
+      encoding: 'utf8',
+    });
+    assert.match(iife, /var SpectroBrowser/u);
+  }
+  if (name === 'react') {
+    assert.equal(manifest.peerDependencies.react, '^18.2.0 || ^19.0.0');
+    assert.equal(manifest.peerDependencies['@spectro/browser'], version);
+    assert.equal(manifest.dependencies, undefined);
+    assert.equal(manifest.sideEffects, false);
+  }
   archives.push(archive);
   console.log(`Verified contents: @spectro/${name}@${version}`);
 }
@@ -59,6 +79,10 @@ execFileSync(
     '--no-audit',
     '--no-fund',
     '--registry=https://registry.npmjs.org',
+    'react@19.3.1',
+    'react-dom@19.3.1',
+    '@types/react@19.3.0',
+    '@types/react-dom@19.3.0',
     ...archives,
   ],
   {
@@ -72,11 +96,28 @@ writeFileSync(
   `
 import assert from 'node:assert/strict';
 import { init } from '@spectro/browser';
+import * as standalone from '@spectro/browser/standalone/esm';
 import { createEventContext, SpectroClient } from '@spectro/core';
+import React, { createElement } from 'react';
+import { renderToString } from 'react-dom/server';
+import { SpectroProvider, useSpectro, monitorProps } from '@spectro/react';
 import { MAX_KEEPALIVE_ENVELOPE_BYTES } from '@spectro/types';
 import { validateEnvelope } from '@spectro/protocol';
 const options = { projectId: 'prj_smoke', environment: 'test', apiKey: 'sp_release_smoke', endpoint: 'https://ingest.example.test' };
 assert.equal(createEventContext(options).sdk.version, ${JSON.stringify(version)});
+assert.equal(standalone.VERSION, ${JSON.stringify(version)});
+assert.deepEqual(Object.keys(standalone).sort(), [
+  'VERSION', 'captureException', 'destroy', 'flush', 'identify', 'init',
+  'notifyRouteChange', 'resetUser', 'track'
+].sort());
+assert.deepEqual(monitorProps('packed_monitor'), { 'data-spectro-monitor-id': 'packed_monitor' });
+assert.deepEqual(monitorProps('not.valid'), {});
+function SsrProbe() {
+  const spectro = useSpectro();
+  assert.equal(typeof spectro.track, 'function');
+  return null;
+}
+assert.equal(renderToString(createElement(SpectroProvider, { children: createElement(SsrProbe) })), '');
 assert.ok(MAX_KEEPALIVE_ENVELOPE_BYTES > 0);
 const envelopes = [];
 let rejectDelivery = false;
@@ -113,6 +154,7 @@ const client = init({ ...options, errors: false, lifecycle: false, performance: 
   }
 });
 assert.ok(client);
+assert.equal(client.notifyRouteChange(), undefined);
 assert.ok(client.identify(' smoke_user ', { plan: 'pro', password: 'must_not_ship' }));
 assert.equal(client.identify('smoke_user', { plan: 'pro' }), undefined);
 assert.ok(client.track('sdk_release_smoke', { safe: true, password: 'must_not_ship' }));
@@ -173,8 +215,10 @@ console.log('Independent identity, hooks, sampling, tracing, runtime and privacy
 );
 execFileSync(process.execPath, [join(consumer, 'smoke.mjs')], { cwd: consumer, stdio: 'inherit' });
 writeFileSync(
-  join(consumer, 'main.ts'),
+  join(consumer, 'main.tsx'),
   `import { init, identify, resetUser, track, type BrowserClientOptions } from '@spectro/browser';
+import { createElement } from 'react';
+import { SpectroErrorBoundary, SpectroProvider, monitorProps, useSpectroIdentity, useSpectroRouteSync, useTrack } from '@spectro/react';
 const options: BrowserClientOptions = { projectId: 'prj_smoke', environment: 'test', apiKey: 'sp_smoke', endpoint: 'https://ingest.example.test',
   sampleRate: 1,
   errorSampleRate: 1,
@@ -184,6 +228,13 @@ const options: BrowserClientOptions = { projectId: 'prj_smoke', environment: 'te
   identity: { storage: 'memory', userTraitAllowlist: ['plan'] }
 };
 init(options); identify('user_smoke', { plan: 'pro' }); track('sdk_release_smoke', { safe: true }); resetUser();
+function Consumer() {
+  useSpectroIdentity({ userId: null });
+  useSpectroRouteSync('route-key');
+  const trackFromHook = useTrack();
+  return createElement('button', { ...monitorProps('packed_button'), onClick: () => trackFromHook('packed_click') }, 'Packed');
+}
+createElement(SpectroProvider, { children: createElement(SpectroErrorBoundary, { fallback: null, children: createElement(Consumer) }) });
 `,
 );
 writeFileSync(
@@ -196,20 +247,71 @@ writeFileSync(
       moduleResolution: 'NodeNext',
       target: 'ES2022',
       lib: ['ES2022', 'DOM', 'DOM.Iterable'],
-      types: [],
+      jsx: 'react-jsx',
+      types: ['react', 'react-dom'],
     },
-    include: ['main.ts'],
+    include: ['main.tsx'],
   }),
 );
-execFileSync('pnpm', ['exec', 'tsc', '-p', join(consumer, 'tsconfig.json')], {
-  cwd: root,
-  stdio: 'inherit',
-});
 writeFileSync(
   join(consumer, 'index.html'),
-  '<div id="app"></div><script type="module" src="/main.ts"></script>',
+  '<div id="app"></div><script type="module" src="/main.tsx"></script>',
 );
 const webRequire = createRequire(new URL('../apps/web/package.json', import.meta.url));
 const { build } = await import(pathToFileURL(webRequire.resolve('vite')).href);
-await build({ root: consumer, configFile: false, logLevel: 'warn', build: { write: false } });
-console.log(`SDK tarballs passed runtime, type and browser build acceptance: ${output}`);
+async function verifyConsumerBuild(expectedReactVersion) {
+  execFileSync('pnpm', ['exec', 'tsc', '-p', join(consumer, 'tsconfig.json')], {
+    cwd: root,
+    stdio: 'inherit',
+  });
+  await build({ root: consumer, configFile: false, logLevel: 'warn', build: { write: false } });
+  const dependencyTree = JSON.parse(
+    execFileSync('npm', ['ls', 'react', '@spectro/browser', '--all', '--json'], {
+      cwd: consumer,
+      encoding: 'utf8',
+    }),
+  );
+  const resolvedPackages = [];
+  function collectDependencies(node) {
+    for (const [name, dependency] of Object.entries(node.dependencies ?? {})) {
+      if (name === 'react' || name === '@spectro/browser')
+        resolvedPackages.push(`${name}@${dependency.version}`);
+      collectDependencies(dependency);
+    }
+  }
+  collectDependencies(dependencyTree);
+  assert.deepEqual(
+    [...new Set(resolvedPackages.filter((name) => name.startsWith('react@')))],
+    [`react@${expectedReactVersion}`],
+  );
+  assert.equal(
+    new Set(resolvedPackages.filter((name) => name.startsWith('@spectro/browser@'))).size,
+    1,
+  );
+}
+await verifyConsumerBuild('19.3.1');
+for (const [reactVersion, typesVersion, domTypesVersion] of [
+  ['18.2.0', '18.2.79', '18.2.25'],
+  ['18.3.1', '18.3.27', '18.3.7'],
+]) {
+  execFileSync(
+    'npm',
+    [
+      'install',
+      '--ignore-scripts',
+      '--no-audit',
+      '--no-fund',
+      '--registry=https://registry.npmjs.org',
+      `react@${reactVersion}`,
+      `react-dom@${reactVersion}`,
+      `@types/react@${typesVersion}`,
+      `@types/react-dom@${domTypesVersion}`,
+    ],
+    { cwd: consumer, stdio: 'pipe', timeout: 120_000 },
+  );
+  // oxlint-disable-next-line no-await-in-loop -- each exact React peer version is verified in sequence.
+  await verifyConsumerBuild(reactVersion);
+}
+console.log(
+  `SDK tarballs passed runtime, React SSR, React 18.2/18.3/19 declarations, peer graphs and browser builds: ${output}`,
+);

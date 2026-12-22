@@ -5,7 +5,7 @@ Spectro's browser SDK captures errors, performance, network signals, session/pag
 This is an alpha release. Pin the exact version while evaluating it:
 
 ```sh
-npm install @spectro/browser@0.1.0-alpha.0
+npm install @spectro/browser@0.1.0-alpha.1
 ```
 
 Initialize once in your browser application entry point (after the browser is available for SSR frameworks):
@@ -99,7 +99,35 @@ Adding `traceparent` can trigger a CORS preflight. The destination must accept t
 
 Routine events flush every five seconds, while high-priority failures use a short coalescing window. Page exit delivery is best-effort. A bounded IndexedDB outbox retries urgent events after reload/reconnect; set `persistence: false` to disable it. Delivery is at least once across ambiguous failures. `flush()` requests delivery, and `destroy()` removes instrumentation without implicitly flushing.
 
-Capture methods degrade safely and report through an optional `onError` callback. Do not log sensitive application data in that callback. Alpha support targets modern browsers with Fetch and ESM; legacy browsers and a script-tag/CDN build are not provided in this release.
+Capture methods degrade safely and report through an optional `onError` callback. Do not log sensitive application data in that callback. Alpha support targets modern browsers with Fetch and ESM.
+
+## Route notification and React error boundaries
+
+`notifyRouteChange()` invokes the browser-owned navigation handler using the current sanitized browser location. It returns the accepted `page_route_change` ID, or `undefined` for an unchanged URL, disabled/unstarted lifecycle, dropped capture, or destroyed client. React routers can notify through `@spectro/react` without passing URLs or page/session IDs; History observation plus notification is idempotent.
+
+Explicitly marked React boundary captures are coordinated with runtime observations by default. Global runtime capture stays enabled. The coordinator uses only bounded normalized data, exact identity/full-stack matches, and the documented React 18 development guarded-replay exception. It never deduplicates ordinary manual calls, promise/resource events, unrelated errors, or cross-client/session/page/epoch observations. Only an accepted `captureException(error, { errorBoundary: true })` can suppress up to two matching runtime observations across both orderings. Hook/sampling drops, ambiguous evidence, expiry, resets, keepalive/unload, and teardown fail open. Set `errors: { deduplicateErrorBoundaries: false }` to roll back coordination; do not disable `captureRuntimeErrors` as a deduplication workaround.
+
+Boundary component summaries are opt-in through `componentSummary: { names, allowlist }`. Only exact allowlisted identifiers satisfying the protocol bounds reach `payload.componentStack`; the allowlist itself is not serialized. Missing/empty allowlists and hostile/invalid inputs emit no component field. `beforeSend` may delete the summary but cannot add or change it. Component names never affect server fingerprint V1/V2. Update strict server validators before enabling this additive field.
+
+## Standalone ESM and classic IIFE
+
+The package archive includes self-contained `dist/standalone/browser.esm.js` and `dist/standalone/browser.iife.js`, also exported as `@spectro/browser/standalone/esm` and `@spectro/browser/standalone/iife`. They bundle runtime dependencies, contain no bare imports, and expose the explicit `init`, `track`, `captureException`, `identify`, `resetUser`, `flush`, `destroy`, and `notifyRouteChange` API plus `VERSION`. The classic script creates one `SpectroBrowser` global. Neither format auto-initializes, embeds credentials, uses `eval`, or requires a bundler.
+
+```html
+<script type="module">
+  import { init, track } from './browser.esm.js';
+  const client = init({
+    projectId: 'prj_example',
+    environment: 'production',
+    apiKey: 'YOUR_BROWSER_WRITE_KEY',
+    endpoint: 'https://ingest.example.com',
+  });
+  track('static_page_ready');
+  // Explicitly flush and destroy during application teardown when needed.
+</script>
+```
+
+For a classic script, load `browser.iife.js` and call `SpectroBrowser.init(...)` explicitly. `@spectro/react` remains ESM-only; no React IIFE or import-map support is claimed.
 
 ## License
 

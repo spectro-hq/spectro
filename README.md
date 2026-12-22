@@ -31,4 +31,4 @@ See `PRODUCT.md`, `AGENTS.md`, and `docs/` before changing protocol or architect
 
 ## Licensing
 
-Only `packages/browser`, `packages/core`, `packages/types`, and `packages/protocol` are MIT-licensed; see each package's LICENSE. This does not grant a license for the platform or other repository directories. Third-party dependencies retain their own licenses. SDK alpha release instructions are in [docs/releases/SDK_ALPHA.md](docs/releases/SDK_ALPHA.md).
+Only `packages/browser`, `packages/core`, `packages/types`, `packages/protocol`, and `packages/react` are MIT-licensed; see each package's LICENSE. This does not grant a license for the platform or other repository directories. Third-party dependencies retain their own licenses. SDK alpha release instructions are in [docs/releases/SDK_ALPHA.md](docs/releases/SDK_ALPHA.md).

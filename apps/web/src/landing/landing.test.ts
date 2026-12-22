@@ -144,9 +144,9 @@ describe('public landing page', () => {
     const browserPackage: unknown = JSON.parse(
       readFileSync('../../packages/browser/package.json', 'utf8'),
     );
-    expect(browserPackage).toMatchObject({ version: '0.1.0-alpha.0' });
+    expect(browserPackage).toMatchObject({ version: '0.1.0-alpha.1' });
     expect(page.querySelector('.install-command')?.textContent).toBe(
-      'npm install @spectro/browser@0.1.0-alpha.0',
+      'npm install @spectro/browser@0.1.0-alpha.1',
     );
     const setup = page.querySelector('#sdk-example')?.textContent;
     expect(setup).toContain("import { init, track } from '@spectro/browser'");
@@ -156,7 +156,7 @@ describe('public landing page', () => {
     expect(setup).toContain("endpoint: 'https://YOUR_INGESTION_ORIGIN'");
     expect(setup).not.toContain('/v1/envelope');
     const brief = page.querySelector('#agent-brief-text')?.textContent;
-    expect(brief).toContain('@spectro/browser@0.1.0-alpha.0');
+    expect(brief).toContain('@spectro/browser@0.1.0-alpha.1');
     expect(brief).toContain('init()');
     expect(brief).toContain('track()');
     expect(brief).toContain('/v1/envelope');
@@ -223,7 +223,7 @@ describe('landing clipboard enhancement', () => {
       '[data-copy-target="install-command"]',
       '#install-command',
       'Install command copied.',
-      'npm install @spectro/browser@0.1.0-alpha.0',
+      'npm install @spectro/browser@0.1.0-alpha.1',
     ],
     [
       '[data-copy-target="sdk-example"]',

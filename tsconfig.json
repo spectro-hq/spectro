@@ -6,6 +6,7 @@
     { "path": "packages/types" },
     { "path": "packages/core" },
     { "path": "packages/browser" },
+    { "path": "packages/react" },
     { "path": "packages/mcp" },
     { "path": "apps/api" },
     { "path": "apps/ingest" },

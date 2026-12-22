@@ -47,6 +47,7 @@ const DEFAULT_FLUSH_INTERVAL_MS = 5_000;
 export interface BrowserClientPublic extends SpectroClientPublic {
   captureException(value: unknown, options?: CaptureExceptionOptions): string | undefined;
   identify(userId: string, traits?: JSONObject): string | undefined;
+  notifyRouteChange(): string | undefined;
   resetUser(): void;
   destroy(): void;
 }
@@ -132,6 +133,7 @@ class BrowserClient implements BrowserClientPublic {
         {
           capture: (input) => this.#core.capture(input),
           updateContext: (context) => this.#core.updateContext(context),
+          beforeContextReset: () => this.#errorCapture.resetContext(),
           report: (error) => reportSafely(options.onError, error),
         },
         lifecycleRuntime,
@@ -144,6 +146,24 @@ class BrowserClient implements BrowserClientPublic {
       {
         activity: () => this.#lifecycle?.touch(),
         capture: (input) => this.#core.capture(input),
+        precheck: (input) => this.#core.precheck(input),
+        snapshot: () => {
+          const context = this.#core.getContext();
+          return {
+            timestamp: Date.now(),
+            isolationGeneration: this.#isolation.generation,
+            context: {
+              ...(context.session === undefined ? {} : { session: context.session }),
+              ...(context.user === undefined ? {} : { user: context.user }),
+              ...(context.page === undefined ? {} : { page: context.page }),
+              ...(context.device === undefined ? {} : { device: context.device }),
+              ...(context.browser === undefined ? {} : { browser: context.browser }),
+              ...(context.os === undefined ? {} : { os: context.os }),
+              ...(context.trace === undefined ? {} : { trace: context.trace }),
+              ...(context.tags === undefined ? {} : { tags: context.tags }),
+            },
+          };
+        },
         report: (error) => reportSafely(options.onError, error),
       },
       options.errors === false ? undefined : createBrowserErrorRuntime(),
@@ -252,6 +272,7 @@ class BrowserClient implements BrowserClientPublic {
   resetUser(): void {
     if (this.#destroyed) return;
     try {
+      this.#errorCapture.resetContext();
       this.#isolation.reset();
       this.#core.updateContext({ user: this.#identity.reset() });
       this.#lifecycle?.reset();
@@ -262,7 +283,16 @@ class BrowserClient implements BrowserClientPublic {
 
   flush(options?: FlushOptions): Promise<FlushResult> {
     if (this.#destroyed) return Promise.resolve({ sent: 0, remaining: 0 });
-    return this.#core.flush(options);
+    if (options?.keepalive === true) {
+      this.#errorCapture.resetContext();
+      return this.#core.flush(options);
+    }
+    return this.#errorCapture.prepareFlush(false).then(() => this.#core.flush(options));
+  }
+
+  notifyRouteChange(): string | undefined {
+    if (this.#destroyed) return undefined;
+    return this.#lifecycle?.notifyRouteChange();
   }
 
   captureException(value: unknown, options?: CaptureExceptionOptions): string | undefined {
@@ -408,6 +438,10 @@ export function identify(userId: string, traits: JSONObject = {}): string | unde
   return client?.identify(userId, traits);
 }
 
+export function notifyRouteChange(): string | undefined {
+  return client?.notifyRouteChange();
+}
+
 export function resetUser(): void {
   client?.resetUser();
 }
@@ -431,7 +465,11 @@ export type { BrowserIdentityOptions } from './identity.js';
 export type { CaptureOptions, DeliveryPriority, DurableEventQueue } from '@spectro/types';
 export type { IndexedDbOutboxOptions } from './outbox.js';
 export type { FlushOptions } from '@spectro/types';
-export type { BrowserErrorOptions, CaptureExceptionOptions } from './error.js';
+export type {
+  BrowserErrorOptions,
+  CaptureExceptionOptions,
+  ComponentSummaryInput,
+} from './error.js';
 export type { BrowserInteractionOptions } from './interaction.js';
 export type { BrowserPerformanceOptions } from './performance.js';
 export type { BrowserNetworkOptions } from './network.js';
