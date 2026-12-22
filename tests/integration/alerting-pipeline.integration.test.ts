@@ -1173,38 +1173,75 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
       label: 'SMTP deadline lease',
       secret: { type: 'email', to: 'alerts@example.test' },
     });
-    const [rule] = await sql<{ readonly id: string }[]>`
-      SELECT id FROM alert_rules
-      WHERE project_id = ${projectId} AND environment = ${thresholdEnvironment}
-      ORDER BY id LIMIT 1
+    const smtpDecoyRuleId = `alr_000_smtp_decoy_${suffix}`;
+    const smtpRuleId = `alr_smtp_deadline_${suffix}`;
+    const ruleConfig = {
+      metric: 'error_count',
+      comparison: 'gt',
+      threshold: 1,
+      windowSeconds: 60,
+      minimumSamples: 1,
+      cadenceSeconds: 60,
+      cooldownSeconds: 60,
+    } as const;
+    await sql`
+      INSERT INTO alert_rules (
+        id, organization_id, project_id, environment, type, label, config_json, created_by
+      ) VALUES (
+        ${smtpDecoyRuleId}, ${organizationId}, ${projectId}, ${thresholdEnvironment}, 'threshold',
+        'SMTP decoy without deliveries', ${sql.json(ruleConfig)}, ${ownerId}
+      )
     `;
-    if (rule === undefined) throw new Error('Missing SMTP deadline rule fixture');
+    const [smtpRule] = await sql<{ readonly id: string; readonly revision: number }[]>`
+      INSERT INTO alert_rules (
+        id, organization_id, project_id, environment, type, label, config_json, created_by
+      ) VALUES (
+        ${smtpRuleId}, ${organizationId}, ${projectId}, ${thresholdEnvironment}, 'threshold',
+        'SMTP deadline lease', ${sql.json(ruleConfig)}, ${ownerId}
+      )
+      RETURNING id, revision
+    `;
+    if (smtpRule === undefined) throw new Error('Missing SMTP deadline rule fixture');
     await sql`
       INSERT INTO alert_rule_channels (rule_id, channel_id, project_id, environment)
-      VALUES (${rule.id}, ${smtpChannel.id}, ${projectId}, ${thresholdEnvironment})
+      VALUES
+        (${smtpDecoyRuleId}, ${smtpChannel.id}, ${projectId}, ${thresholdEnvironment}),
+        (${smtpRule.id}, ${smtpChannel.id}, ${projectId}, ${thresholdEnvironment})
     `;
     const deliveryId = `dlv_smtp_${suffix}`;
-    const [created] = await sql<{ readonly id: string }[]>`
+    const windowEnd = new Date();
+    const windowStart = new Date(windowEnd.getTime() - 60_000);
+    const payload = alertNotificationSchema.parse({
+      deliveryId,
+      ruleId: smtpRule.id,
+      ruleRevision: smtpRule.revision,
+      ruleType: 'threshold',
+      projectId,
+      environment: thresholdEnvironment,
+      windowStart: windowStart.toISOString(),
+      windowEnd: windowEnd.toISOString(),
+      metric: ruleConfig.metric,
+      value: 1,
+      sampleCount: 1,
+      evidencePath: '/app/?source=live',
+    });
+    const [created] = await sql<{ readonly id: string; readonly rule_revision: number }[]>`
       INSERT INTO alert_deliveries (
         id, organization_id, project_id, environment, rule_id, rule_revision, channel_id,
-        idempotency_key, rule_type, source_event_id, fingerprint, window_start, window_end,
-        payload_json, state, attempt_count, next_attempt_at
+        idempotency_key, rule_type, window_start, window_end, payload_json, state, attempt_count,
+        next_attempt_at
+      ) VALUES (
+        ${deliveryId}, ${organizationId}, ${projectId}, ${thresholdEnvironment}, ${smtpRule.id},
+        ${smtpRule.revision}, ${smtpChannel.id}, ${deliveryId}, 'threshold', ${windowStart},
+        ${windowEnd}, ${sql.json(payload)}, 'queued', 0, now() - interval '1 second'
       )
-      SELECT
-        ${deliveryId}, organization_id, project_id, environment, rule_id, rule_revision,
-        ${smtpChannel.id}, ${deliveryId}, rule_type, source_event_id, fingerprint, window_start,
-        window_end, jsonb_set(payload_json, '{deliveryId}', to_jsonb(${deliveryId}::text)),
-        'queued', 0, now() - interval '1 second'
-      FROM alert_deliveries
-      WHERE rule_id = ${rule.id}
-      ORDER BY delivery_sequence ASC
-      LIMIT 1
-      RETURNING id
+      RETURNING id, rule_revision
     `;
-    expect(created?.id).toBe(deliveryId);
+    expect(created).toEqual({ id: deliveryId, rule_revision: smtpRule.revision });
+    // The worker scans every scope; quarantine only earlier deliveries owned by this test project.
     await sql`
       UPDATE alert_deliveries SET state = 'suppressed', lease_owner = NULL, lease_expires_at = NULL
-      WHERE id <> ${deliveryId} AND state IN ('queued', 'retrying')
+      WHERE project_id = ${projectId} AND id <> ${deliveryId} AND state IN ('queued', 'retrying')
     `;
 
     const smtp = await startLocalTrickleSmtpServer();
