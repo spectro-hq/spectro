@@ -70,6 +70,7 @@ Status: accepted unless marked proposed or open. A proposed technical revision b
 | ADR-064 | Owner direction approved; proposed pending independent APPROVE, accepted/effective on merge: React adapter and `packages/react`-only MIT extension.    |
 | ADR-065 | Proposed pending independent APPROVE, accepted/effective on merge: bounded trusted-allowlist React component summaries without fingerprint changes.    |
 | ADR-066 | Proposed pending independent APPROVE, accepted/effective on merge: bounded fail-open runtime/boundary coordination preserving global errors.           |
+| ADR-067 | Proposed architecture; 2026-12-22 owner approval limited to 100,000 events/250 MiB offline synthetic evaluation and a 30-day retention model.          |
 
 Detailed records:
 
@@ -106,6 +107,7 @@ Detailed records:
 - [ADR-064 (owner direction approved; proposed pending independent APPROVE, accepted/effective on merge): React adapter and package-only MIT extension](./ADR-064_REACT_ADAPTER.md)
 - [ADR-065 (proposed pending independent APPROVE, accepted/effective on merge): Bounded React component summaries in error events](./ADR-065_REACT_COMPONENT_STACK.md)
 - [ADR-066 (proposed pending independent APPROVE, accepted/effective on merge): Browser error-boundary deduplication](./ADR-066_BROWSER_ERROR_BOUNDARY_DEDUPLICATION.md)
+- [ADR-067 (proposed architecture; only offline synthetic evaluation parameters approved): Project admission quotas and evidence-gated ClickHouse retention](./ADR-067_PROJECT_QUOTAS_AND_CLICKHOUSE_TTL.md)
 
 ## Change rule
 
