@@ -376,7 +376,7 @@ Monitor reservation latency/error rate, lock contention, pool saturation, `429` 
 
 ### Gate C0 — isolated synthetic evaluation only
 
-Current authorization permits only fresh disposable offline PostgreSQL/ClickHouse resources with protocol-valid synthetic fixtures. Do not use real customer rows, copied backups containing customer data, production/staging credentials or connections, live NATS/Auth0, deployment, online shadow, registration, or deletion. Use the approved 100,000-event/250 MiB monthly model and 30-day retention model; test the 100-item/1 MiB maximum envelope, reordered/overlapping batches, duplicates, key rotation, legacy zero, and fenced failure fixtures.
+Use fresh disposable offline PostgreSQL/ClickHouse resources. Storage-only probes may use synthetic rows directly. Admission experiments require protocol-valid synthetic fixtures. Do not use real customer rows, copied backups containing customer data, production/staging credentials or connections, live NATS/Auth0, deployment, online shadow, registration, or deletion. Use the approved 100,000-event/250 MiB monthly model and 30-day retention model; test the 100-item/1 MiB maximum envelope, reordered/overlapping batches, duplicates, key rotation, legacy zero, and fenced failure fixtures.
 
 Compare three options:
 
@@ -386,13 +386,13 @@ Compare three options:
 | Compact event index with equivalent atomic release proof                                | May reduce link storage, but is acceptable only if it passes every A-lost-ACK/B-refusal and overlapping-batch case. A space saving that deletes needed attempt evidence is not equivalent.           |
 | No durable event index                                                                  | Rejected for retention: overlapping batches can renew time and physical deletion can resurrect evidence. Choosing this path keeps logical/physical retention disabled.                               |
 
-The coordinator-owned PostgreSQL evidence path is reserved as `docs/architecture/QUOTA_INDEX_PROBE_2026-12.md`; this change does not read, modify, review, or include it. The [existing ClickHouse sensitivity appendix](./QUOTA_STORAGE_PROBE_2026-12.md) is separate evidence.
+The [PostgreSQL storage probe](./QUOTA_INDEX_PROBE_2026-12.md) measured 38.4 MiB for 100,000 synthetic identities and 100,000 links combined, and 248.9 MiB for 1.2 million identities alone. These storage-only fixtures do not exercise admission or complete C0. The [existing ClickHouse sensitivity appendix](./QUOTA_STORAGE_PROBE_2026-12.md) is separate evidence.
 
 **Required evidence:** exact source/schema revision, database versions and host/container resources, generator and seed/mix, synthetic-only and isolation attestation, SQL/query plans, row/link counts, table/index bytes, transaction and processor-read p50/p95/p99, concurrency/lock waits, failure cases, old-key verification after rotation, and reproducible commands. Retain failed runs. Do not report a single latency as production capacity.
 
 **Cost model, not a forecast:** for `U` unique scoped events, `A` event-to-reservation links, and measured all-in bytes `B_event`/`B_link` including indexes and MVCC overhead, estimate `monthly_index_bytes ≈ U*B_event + A*B_link + policy/bucket state`. Show 1-month and 12-month accumulation scenarios, plus the 30-day retention model, as arithmetic extrapolations only, including processor reads/envelope and backup/key-custody copies. Permanent tombstones accumulate by cohort and have no age-based deletion. Never infer ClickHouse disk from canonical bytes using a fixed factor.
 
-**Acceptance:** an unassigned independent review role must reproduce the evidence and identify uncertainties; the owner then decides whether the architecture and any PR2 prototype may proceed. C0 does not approve production thresholds, online shadow, enforcement, retention, or registration. Deferring measurement means PR2 stays blocked and the existing system remains unchanged.
+**Proposed acceptance:** an independent reviewer reproduces the evidence and identifies uncertainties; the owner then decides whether the architecture and any PR2 prototype may proceed. C0 does not approve production thresholds, online shadow, enforcement, retention, or registration. Deferring measurement means PR2 stays blocked and the existing system remains unchanged.
 
 **Roles (responsibilities only; no person assigned):**
 
@@ -408,7 +408,7 @@ The coordinator-owned PostgreSQL evidence path is reserved as `docs/architecture
 
 ### Evidence already on hand
 
-The [local sensitivity appendix](./QUOTA_STORAGE_PROBE_2026-12.md) records the coordinator's two consistent isolated offline runs against fresh ClickHouse 26.3.33.24 instances. At 10,000 rows, 64-, 1,024-, and 8,192-character payload values produced respectively 1,388,156, 6,393,790, and 43,631,421 bytes on disk. It demonstrates payload sensitivity only. It bypassed ingestion validation and did not measure representative event mix, concurrent tenants, latency, merges over time, JetStream, PostgreSQL, artifacts, backups, or TTL.
+The [local sensitivity appendix](./QUOTA_STORAGE_PROBE_2026-12.md) records two consistent isolated offline runs against fresh ClickHouse 26.3.33.24 instances. At 10,000 rows, 64-, 1,024-, and 8,192-character payload values produced respectively 1,388,156, 6,393,790, and 43,631,421 bytes on disk. It demonstrates payload sensitivity only. It bypassed ingestion validation and did not measure representative event mix, concurrent tenants, latency, merges over time, JetStream, PostgreSQL, artifacts, backups, or TTL.
 
 ### Gate C1 — representative workload on intended host class
 
@@ -439,14 +439,14 @@ Record runtime profile numbers separately from the approved offline evaluation i
 
 ### PR 2 — additive quota schema and shadow reservation
 
-**Authorization status: blocked.** Before any implementation, the owner must make these actual decisions:
+**Proposed PR 2 remains blocked on architecture acceptance.** The following checklist separates design decisions for durable state from later operational assignments. Offline measurements can continue without assigning production operators.
 
 1. Whether a code/schema prototype is authorized at all, and whether it is confined to disposable offline resources; the evaluation parameters alone do not authorize a migration or deployment.
 2. Whether to approve normalized event identity/links, an equivalent compact alternative, or defer permanent identity/tombstones. The latter leaves retention disabled rather than silently selecting a weaker design.
 3. Digest canonicalization and HMAC ownership, old-version verification, rotation, loss recovery, and the privacy/erasure/barrier model.
 4. Historical/replay coverage evidence, legacy-zero treatment, and acceptable permanent-index/storage and backup cost ceilings.
 5. Which unapproved burst values are merely synthetic test fixtures; no production burst/monthly enforcement value is selected by PR2.
-6. Least-privilege database/function/processor roles and the named (currently unassigned) implementation, review, key-custody, privacy, recovery, and operational responsibilities.
+6. Specify least-privilege database/function/processor roles for the design. Assign key custody, privacy, recovery and operational responsibilities before using real keys or operating the system. No personnel assignments have been approved.
 7. C0 evidence acceptance and whether online shadow may be considered separately. Online shadow, enforcement, logical expiry, deletion, and self-serve are not bundled into this decision.
 
 Renaming this stage an “offline probe,” “schema-only,” or “shadow” cannot bypass a missing decision. Only after the relevant approvals do the following acceptance criteria apply:

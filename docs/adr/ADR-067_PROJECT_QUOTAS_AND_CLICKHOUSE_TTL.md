@@ -186,4 +186,4 @@ Rejected under D4's approved sequence. Abuse controls and a free-tier CTA do not
 - [Post-alpha roadmap, WS-2C](../architecture/POST_ALPHA_ROADMAP_2026-12.md)
 - [Issue #22 implementation design](../architecture/PROJECT_QUOTAS_AND_RETENTION_PLAN_2026-12.md)
 - [Local event storage sensitivity probe](../architecture/QUOTA_STORAGE_PROBE_2026-12.md)
-- Reserved PostgreSQL index evidence: `docs/architecture/QUOTA_INDEX_PROBE_2026-12.md` (coordinator-owned; not reviewed or included in this change).
+- [PostgreSQL identity and link storage probe](../architecture/QUOTA_INDEX_PROBE_2026-12.md)
