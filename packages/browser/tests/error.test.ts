@@ -227,6 +227,107 @@ describe('BrowserErrorCapture', () => {
     expect(
       harness.captured.slice(4).every((event) => event.payload.componentStack === undefined),
     ).toBe(true);
+
+    harness.plugin.captureException(error, {
+      componentSummary: {
+        names: ['NotTrusted'],
+        allowlist: Object.assign(['Trusted'], { filter: () => ['NotTrusted'] }),
+      },
+    });
+    harness.plugin.captureException(error, {
+      componentSummary: {
+        names: Object.assign(['Trusted'], {
+          slice: () => ({ filter: () => ['NotTrusted'] }),
+        }),
+        allowlist: ['Trusted'],
+      },
+    });
+    expect(harness.captured.at(-2)?.payload.componentStack).toBeUndefined();
+    expect(harness.captured.at(-1)?.payload.componentStack).toEqual(['Trusted']);
+    expect(JSON.stringify(harness.captured.slice(-2))).not.toContain('NotTrusted');
+  });
+
+  it('buffers only sanitized independent runtime and boundary snapshots', async () => {
+    const runtime = new FakeErrorRuntime();
+    const bufferedCandidates: CaptureInput<'error'>[] = [];
+    const captured: CaptureInput<'error'>[] = [];
+    const reported: Error[] = [];
+    const core = new SpectroClient(
+      {
+        projectId: 'prj_privacy',
+        apiKey: 'sp_test',
+        environment: 'test',
+        endpoint: 'https://ingest.example',
+        session: { id: 'ses_private' },
+        page: {
+          id: 'page_private',
+          url: 'https://user:PENDING_CANARY@app.example/checkout?token=PENDING_QUERY#PENDING_FRAGMENT',
+          path: '/checkout?token=PENDING_QUERY#PENDING_FRAGMENT',
+          referrer:
+            'https://user:REFERRER_CANARY@app.example/login?code=REFERRER_QUERY#REFERRER_FRAGMENT',
+        },
+        onError(error) {
+          reported.push(error);
+        },
+      },
+      {
+        async send(envelope) {
+          return { accepted: envelope.items.length };
+        },
+      },
+    );
+    const plugin = new BrowserErrorCapture(
+      {
+        activity() {},
+        capture(input) {
+          captured.push(input);
+          return core.capture(input);
+        },
+        precheck(input) {
+          const prepared = core.precheck(input);
+          if (prepared !== undefined) bufferedCandidates.push(prepared);
+          return prepared;
+        },
+        snapshot() {
+          const context = core.getContext();
+          return {
+            context,
+            timestamp: 1_789_368_123_456,
+            isolationGeneration: 0,
+          };
+        },
+        report(error) {
+          reported.push(error instanceof Error ? error : new Error(String(error)));
+        },
+      },
+      runtime,
+    );
+    plugin.start();
+    const error = new Error('privacy failure');
+    runtime.emit({ mechanism: 'runtime', value: error });
+    expect(captured).toEqual([]);
+    expect(plugin.captureException(error, { errorBoundary: true })).toBeDefined();
+
+    expect(bufferedCandidates).toHaveLength(2);
+    expect(bufferedCandidates[0]).not.toBe(bufferedCandidates[1]);
+    expect(bufferedCandidates[0]?.context?.page).not.toBe(bufferedCandidates[1]?.context?.page);
+    for (const candidate of bufferedCandidates) {
+      expect(candidate.context?.page).toEqual({
+        id: 'page_private',
+        url: 'https://app.example/checkout',
+        path: '/checkout',
+        referrer: 'https://app.example/login',
+      });
+      expect(JSON.stringify(candidate)).not.toMatch(/CANARY|PENDING_|REFERRER_/u);
+    }
+    expect(core.getContext().page?.url).toContain('PENDING_CANARY');
+    await plugin.prepareFlush(false);
+    await core.flush();
+    expect(captured).toHaveLength(1);
+    expect(JSON.stringify(captured)).not.toMatch(/CANARY|PENDING_|REFERRER_/u);
+    expect(JSON.stringify(reported)).not.toMatch(/CANARY|PENDING_|REFERRER_/u);
+    expect(reported).toEqual([]);
+    plugin.stop();
   });
 
   it('releases pending runtimes through hooks when sampling rejects the boundary', async () => {

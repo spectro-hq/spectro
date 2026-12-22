@@ -40,6 +40,14 @@ describe('React adapter SSR and pure helpers', () => {
     ]);
     expect(extractAllowedComponentStack(canaries, [])).toEqual([]);
     expect(extractAllowedComponentStack(canaries, undefined)).toEqual([]);
+    expect(
+      extractAllowedComponentStack(
+        '    at NotTrusted',
+        Object.assign(['Trusted'], {
+          filter: () => ['NotTrusted'],
+        }),
+      ),
+    ).toEqual([]);
     for (const terminator of ['\n', '\r', '\u2028', '\u2029']) {
       expect(
         extractAllowedComponentStack(`    at CheckoutForm${terminator}`, [

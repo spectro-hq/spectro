@@ -12,7 +12,52 @@ import { SpectroClientContext } from './context.js';
 const COMPONENT_NAME_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$.-]{0,47}(?![\s\S])/u;
 const MAX_COMPONENT_STACK_INPUT = 16_384;
 const MAX_COMPONENT_NAMES = 16;
+const MAX_COMPONENT_ALLOWLIST = 1_024;
 
+function isExactlyAllowlisted(
+  name: string,
+  allowlist: readonly string[],
+  allowlistLength: number,
+): boolean {
+  for (let index = 0; index < allowlistLength; index += 1) {
+    if (allowlist[index] === name) return true;
+  }
+  return false;
+}
+
+export function extractAllowedComponentStack(
+  componentStack: unknown,
+  componentAllowlist: readonly string[] | undefined,
+): string[] {
+  try {
+    if (typeof componentStack !== 'string' || !Array.isArray(componentAllowlist)) return [];
+    const allowlistLength = componentAllowlist.length;
+    if (
+      !Number.isSafeInteger(allowlistLength) ||
+      allowlistLength <= 0 ||
+      allowlistLength > MAX_COMPONENT_ALLOWLIST
+    ) {
+      return [];
+    }
+    const names: string[] = [];
+    const input = componentStack.slice(0, MAX_COMPONENT_STACK_INPUT);
+    for (const line of input.split('\n')) {
+      const match = /^\s*at\s+(\S+)/u.exec(line);
+      const name = match?.[1];
+      if (
+        name !== undefined &&
+        COMPONENT_NAME_PATTERN.test(name) &&
+        isExactlyAllowlisted(name, componentAllowlist, allowlistLength)
+      ) {
+        names.push(name);
+        if (names.length === MAX_COMPONENT_NAMES) break;
+      }
+    }
+    return names;
+  } catch {
+    return [];
+  }
+}
 export interface SpectroErrorBoundaryProps {
   children: ReactNode;
   fallback: ReactNode | ((state: { reset(): void }) => ReactNode);
@@ -24,34 +69,6 @@ export interface SpectroErrorBoundaryProps {
 
 interface SpectroErrorBoundaryState {
   failed: boolean;
-}
-
-export function extractAllowedComponentStack(
-  componentStack: unknown,
-  componentAllowlist: readonly string[] | undefined,
-): string[] {
-  try {
-    if (typeof componentStack !== 'string' || !Array.isArray(componentAllowlist)) return [];
-    const trusted = new Set(
-      componentAllowlist.filter(
-        (name) => typeof name === 'string' && COMPONENT_NAME_PATTERN.test(name),
-      ),
-    );
-    if (trusted.size === 0) return [];
-    const names: string[] = [];
-    const input = componentStack.slice(0, MAX_COMPONENT_STACK_INPUT);
-    for (const line of input.split('\n')) {
-      const match = /^\s*at\s+(\S+)/u.exec(line);
-      const name = match?.[1];
-      if (name !== undefined && COMPONENT_NAME_PATTERN.test(name) && trusted.has(name)) {
-        names.push(name);
-        if (names.length === MAX_COMPONENT_NAMES) break;
-      }
-    }
-    return names;
-  } catch {
-    return [];
-  }
 }
 
 class SpectroErrorBoundaryImpl extends Component<

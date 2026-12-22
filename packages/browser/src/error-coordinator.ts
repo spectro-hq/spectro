@@ -149,6 +149,10 @@ export class BrowserErrorCoordinator {
       if (boundary !== undefined) boundary.remainingSuppressions -= 1;
       return;
     }
+    if (matches.length > 1) {
+      this.#capture(input);
+      return;
+    }
 
     const entry: PendingRuntime = {
       input: cloneInput(input),
@@ -160,7 +164,6 @@ export class BrowserErrorCoordinator {
     };
     this.#pending.push(entry);
     this.#pendingBytes += entry.bytes;
-    this.#schedule(() => this.#releaseExpired(this.#now()), ERROR_COORDINATION_MAX_AGE_MS);
 
     while (
       this.#pending.length > ERROR_COORDINATION_MAX_PENDING ||

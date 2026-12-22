@@ -49,7 +49,7 @@ for (const name of packages) {
       const path = `package/dist/standalone/${artifact}`;
       assert.ok(files.includes(path));
       const artifactSource = execFileSync('tar', ['-xOf', archive, path], { encoding: 'utf8' });
-      assert.doesNotMatch(artifactSource, /(?:^|\n)\s*import\s|\beval\s*\(/u);
+      assert.doesNotMatch(artifactSource, /(?:^|\n)\s*import\s|\beval\s*\(|\bnew\s+Function\b/u);
       assert.ok(artifactSource.includes(version));
       assert.doesNotMatch(artifactSource, /\binit\s*\(\s*\{\s*projectId/u);
     }
@@ -92,9 +92,15 @@ execFileSync(
   },
 );
 writeFileSync(
+  join(consumer, 'node_modules', '@spectro', 'react', 'adapter-peer-smoke.mjs'),
+  `console.log(JSON.stringify({ browser: import.meta.resolve('@spectro/browser'), react: import.meta.resolve('react') }));`,
+);
+writeFileSync(
   join(consumer, 'smoke.mjs'),
   `
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { init } from '@spectro/browser';
 import * as standalone from '@spectro/browser/standalone/esm';
 import { createEventContext, SpectroClient } from '@spectro/core';
@@ -118,6 +124,11 @@ function SsrProbe() {
   return null;
 }
 assert.equal(renderToString(createElement(SpectroProvider, { children: createElement(SsrProbe) })), '');
+const adapterPeerPaths = JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('./node_modules/@spectro/react/adapter-peer-smoke.mjs', import.meta.url))], { encoding: 'utf8' }));
+assert.deepEqual(adapterPeerPaths, {
+  browser: import.meta.resolve('@spectro/browser'),
+  react: import.meta.resolve('react'),
+});
 assert.ok(MAX_KEEPALIVE_ENVELOPE_BYTES > 0);
 const envelopes = [];
 let rejectDelivery = false;
@@ -313,5 +324,5 @@ for (const [reactVersion, typesVersion, domTypesVersion] of [
   await verifyConsumerBuild(reactVersion);
 }
 console.log(
-  `SDK tarballs passed runtime, React SSR, React 18.2/18.3/19 declarations, peer graphs and browser builds: ${output}`,
+  `SDK tarballs passed runtime, React SSR, React 18.2/18.3/19 declarations, resolved-path peer identity and browser builds: ${output}`,
 );

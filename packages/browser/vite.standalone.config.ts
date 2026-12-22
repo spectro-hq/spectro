@@ -1,6 +1,20 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
+const generatedProtocol = fileURLToPath(
+  new URL('../../.local/standalone-validators/protocol.mjs', import.meta.url),
+);
+
 export default defineConfig({
+  plugins: [
+    {
+      name: 'spectro-standalone-protocol',
+      enforce: 'pre',
+      resolveId(source) {
+        return source === '@spectro/protocol' ? generatedProtocol : undefined;
+      },
+    },
+  ],
   build: {
     outDir: 'dist/standalone',
     emptyOutDir: false,

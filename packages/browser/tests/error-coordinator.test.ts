@@ -209,7 +209,9 @@ describe('BrowserErrorCoordinator exact identity and stack paths', () => {
     harness.coordinator.acceptBoundary(input(manual(stack)), 1, true);
     harness.coordinator.acceptBoundary(input(manual(stack)), 2, true);
     harness.coordinator.observeRuntime(input(runtimePayload(stack)), 3);
-    expect(harness.captured).toEqual([]);
+    expect(harness.captured).toHaveLength(1);
+    harness.coordinator.acceptBoundary(input(manual(stack)), 4, true);
+    expect(harness.captured).toHaveLength(1);
     harness.runtime.closeEpoch();
     expect(harness.captured).toHaveLength(1);
   });
@@ -266,6 +268,21 @@ describe('BrowserErrorCoordinator exact identity and stack paths', () => {
     expect(harness.coordinator.pendingCount).toBe(8);
     harness.coordinator.releaseAll();
     expect(harness.captured).toHaveLength(9);
+  });
+
+  it('bounds timers independently of runtime burst size', () => {
+    const harness = createHarness();
+    for (let index = 0; index < 10_000; index += 1) {
+      harness.coordinator.observeRuntime(
+        input(runtimePayload([frame('throwError', 1)])),
+        index + 1,
+      );
+    }
+    expect(harness.runtime.timers.size).toBe(2);
+    expect(harness.captured).toHaveLength(9_992);
+    expect(harness.coordinator.pendingCount).toBe(8);
+    harness.runtime.closeEpoch();
+    expect(harness.captured).toHaveLength(10_000);
   });
 
   it('waits for scheduled release on ordinary flush and releases synchronously on reset', async () => {

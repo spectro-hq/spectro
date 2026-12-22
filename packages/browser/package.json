@@ -29,7 +29,7 @@
     "tag": "alpha"
   },
   "scripts": {
-    "build": "tsc -b && vite build --config vite.standalone.config.ts",
+    "build": "tsc -b && node scripts/generate-standalone-validators.mjs && vite build --config vite.standalone.config.ts",
     "check": "tsc -b --pretty false && tsc -p tsconfig.check.json --pretty false",
     "test": "vitest run --exclude 'dist/**'",
     "test:react-adapter": "node scripts/verify-react-adapter.mjs"
@@ -42,6 +42,7 @@
     "web-vitals": "catalog:"
   },
   "devDependencies": {
+    "ajv": "catalog:",
     "esbuild": "0.28.2",
     "fake-indexeddb": "6.2.5",
     "playwright": "1.65.1",

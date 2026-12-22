@@ -29,6 +29,7 @@ mkdirSync(evidenceDirectory, { recursive: true });
 const evidence = { react: [], scenarios: [], routers: [], standalone: [] };
 const temporaryDirectories = [];
 let staticDirectory;
+let strictCsp = false;
 let envelopes = [];
 let requests = [];
 
@@ -67,6 +68,12 @@ const server = createServer((request, response) => {
           ? 'text/javascript; charset=utf-8'
           : 'application/octet-stream',
       'cache-control': 'no-store',
+      ...(strictCsp && filename.endsWith('.html')
+        ? {
+            'content-security-policy':
+              "script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'",
+          }
+        : {}),
     });
     response.end(content);
   } catch {
@@ -134,8 +141,9 @@ async function buildFixture(consumer, fixture, mode) {
   return join(consumer, 'dist');
 }
 
-function resetCapture(directory) {
+function resetCapture(directory, enforceCsp = false) {
   staticDirectory = directory;
+  strictCsp = enforceCsp;
   envelopes = [];
   requests = [];
 }
@@ -455,11 +463,28 @@ async function runStandaloneMatrix(browser) {
       join(directory, `browser.${format}.js`),
     );
     copyFileSync(join(fixtures, `standalone-${format}.html`), join(directory, 'index.html'));
+    copyFileSync(
+      join(fixtures, `standalone-${format}.js`),
+      join(directory, `standalone-${format}.js`),
+    );
     copyFileSync(join(fixtures, 'standalone-driver.js'), join(directory, 'standalone-driver.js'));
-    resetCapture(directory);
+    resetCapture(directory, true);
     const page = await browser.newPage();
+    const cspErrors = [];
+    page.on('pageerror', (error) => cspErrors.push(error.message));
+    page.on('console', (message) => {
+      if (
+        /Content Security Policy|Refused to execute|EvalError|unsafe-eval/iu.test(message.text())
+      ) {
+        cspErrors.push(message.text());
+      }
+    });
     try {
-      await page.goto(origin);
+      const navigation = await page.goto(origin);
+      assert.match(
+        navigation?.headers()['content-security-policy'] ?? '',
+        /^script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'$/u,
+      );
       await page.waitForFunction(
         () => globalThis.__standaloneReady && globalThis.runStandaloneAcceptance !== undefined,
       );
@@ -509,7 +534,8 @@ async function runStandaloneMatrix(browser) {
         requests.some((request) => request.includes('node_modules')),
         false,
       );
-      evidence.standalone.push({ format, requests, eventNames: names });
+      assert.deepEqual(cspErrors, []);
+      evidence.standalone.push({ format, requests, eventNames: names, csp: "script-src 'self'" });
     } finally {
       await page.close();
     }

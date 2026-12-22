@@ -52,6 +52,37 @@ function sanitizePayload(input: CaptureInput): unknown {
   return input.payload;
 }
 
+function captureSnapshot(event: SpectroEvent): CaptureInput {
+  const context = event.context;
+  const snapshotContext: ClientContextInput = {
+    ...(context.session === undefined ? {} : { session: context.session }),
+    ...(context.user === undefined ? {} : { user: context.user }),
+    ...(context.page === undefined ? {} : { page: context.page }),
+    ...(context.device === undefined ? {} : { device: context.device }),
+    ...(context.browser === undefined ? {} : { browser: context.browser }),
+    ...(context.os === undefined ? {} : { os: context.os }),
+    ...(context.trace === undefined ? {} : { trace: context.trace }),
+    ...(context.tags === undefined ? {} : { tags: context.tags }),
+  };
+  const shared = { name: event.name, timestamp: event.timestamp, context: snapshotContext };
+  switch (event.type) {
+    case 'session':
+      return { ...shared, type: 'session', payload: event.payload };
+    case 'page':
+      return { ...shared, type: 'page', payload: event.payload };
+    case 'error':
+      return { ...shared, type: 'error', payload: event.payload };
+    case 'performance':
+      return { ...shared, type: 'performance', payload: event.payload };
+    case 'network':
+      return { ...shared, type: 'network', payload: event.payload };
+    case 'interaction':
+      return { ...shared, type: 'interaction', payload: event.payload };
+    case 'custom':
+      return { ...shared, type: 'custom', payload: event.payload };
+  }
+}
+
 export class SpectroClient implements SpectroClientPublic {
   readonly #options: SpectroClientOptions;
   #contextOverrides: ClientContextInput = {};
@@ -90,7 +121,9 @@ export class SpectroClient implements SpectroClientPublic {
     this.#contextOverrides = { ...this.#contextOverrides, ...context };
   }
 
-  precheck(input: CaptureInput): boolean {
+  precheck(input: CaptureInput<'error'>): CaptureInput<'error'> | undefined;
+  precheck(input: CaptureInput): CaptureInput | undefined;
+  precheck(input: CaptureInput): CaptureInput | undefined {
     try {
       const candidate = validateCandidate({
         id: uuidv7(),
@@ -105,11 +138,10 @@ export class SpectroClient implements SpectroClientPublic {
         }),
         payload: sanitizePayload(input),
       });
-      validateCandidate(sanitizeReturnedEvent(candidate));
-      return true;
+      return captureSnapshot(cloneEvent(sanitizeReturnedEvent(candidate)));
     } catch (error) {
       this.#report(error);
-      return false;
+      return undefined;
     }
   }
 

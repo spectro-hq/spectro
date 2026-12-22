@@ -2,7 +2,7 @@
 
 Spectro's browser SDK captures errors, performance, network signals, session/page lifecycles, explicitly marked interactions, and custom events.
 
-This is an alpha release. Pin the exact version while evaluating it:
+This is an alpha release. The following `0.1.0-alpha.1` command is a **post-publication candidate example**; do not use it until that exact version is confirmed on npm. Until then, install the currently published `0.1.0-alpha.0`:
 
 ```sh
 npm install @spectro/browser@0.1.0-alpha.1
@@ -107,11 +107,11 @@ Capture methods degrade safely and report through an optional `onError` callback
 
 Explicitly marked React boundary captures are coordinated with runtime observations by default. Global runtime capture stays enabled. The coordinator uses only bounded normalized data, exact identity/full-stack matches, and the documented React 18 development guarded-replay exception. It never deduplicates ordinary manual calls, promise/resource events, unrelated errors, or cross-client/session/page/epoch observations. Only an accepted `captureException(error, { errorBoundary: true })` can suppress up to two matching runtime observations across both orderings. Hook/sampling drops, ambiguous evidence, expiry, resets, keepalive/unload, and teardown fail open. Set `errors: { deduplicateErrorBoundaries: false }` to roll back coordination; do not disable `captureRuntimeErrors` as a deduplication workaround.
 
-Boundary component summaries are opt-in through `componentSummary: { names, allowlist }`. Only exact allowlisted identifiers satisfying the protocol bounds reach `payload.componentStack`; the allowlist itself is not serialized. Missing/empty allowlists and hostile/invalid inputs emit no component field. `beforeSend` may delete the summary but cannot add or change it. Component names never affect server fingerprint V1/V2. Update strict server validators before enabling this additive field.
+Boundary component summaries are opt-in through `componentSummary: { names, allowlist }`. Only exact allowlisted identifiers satisfying the protocol bounds reach `payload.componentStack`; the allowlist itself is not serialized. Producers use bounded indexed reads for at most 16 names and 1,024 allowlist entries, never overridable array callbacks or iterators. Missing/empty allowlists and hostile/invalid inputs emit no component field. `beforeSend` may delete the summary but cannot add or change it. Component names never affect server fingerprint V1/V2. Update strict server validators before enabling this additive field.
 
 ## Standalone ESM and classic IIFE
 
-The package archive includes self-contained `dist/standalone/browser.esm.js` and `dist/standalone/browser.iife.js`, also exported as `@spectro/browser/standalone/esm` and `@spectro/browser/standalone/iife`. They bundle runtime dependencies, contain no bare imports, and expose the explicit `init`, `track`, `captureException`, `identify`, `resetUser`, `flush`, `destroy`, and `notifyRouteChange` API plus `VERSION`. The classic script creates one `SpectroBrowser` global. Neither format auto-initializes, embeds credentials, uses `eval`, or requires a bundler.
+The package archive includes self-contained `dist/standalone/browser.esm.js` and `dist/standalone/browser.iife.js`, also exported as `@spectro/browser/standalone/esm` and `@spectro/browser/standalone/iife`. They bundle runtime dependencies and build-time Ajv validators generated from the original protocol schemas, contain no bare imports or runtime schema compilation, and expose the explicit `init`, `track`, `captureException`, `identify`, `resetUser`, `flush`, `destroy`, and `notifyRouteChange` API plus `VERSION`. The classic script creates one `SpectroBrowser` global. Neither format auto-initializes, embeds credentials, uses `eval`/`new Function`, or requires a bundler.
 
 ```html
 <script type="module">

@@ -45,7 +45,7 @@ export interface ErrorCaptureSnapshot {
 export interface ErrorCaptureHost {
   activity(): void;
   capture(input: CaptureInput<'error'>): string | undefined;
-  precheck?(input: CaptureInput<'error'>): boolean;
+  precheck?(input: CaptureInput<'error'>): CaptureInput<'error'> | undefined;
   snapshot?(): ErrorCaptureSnapshot;
   report(error: unknown): void;
 }
@@ -196,6 +196,23 @@ function normalizeFingerprint(fingerprint: string[] | undefined): string[] | und
 
 const COMPONENT_NAME_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$.-]{0,47}(?![\s\S])/u;
 const MAX_COMPONENT_NAMES = 16;
+const MAX_COMPONENT_ALLOWLIST = 1_024;
+
+function safeArrayLength(value: readonly unknown[]): number | undefined {
+  const length = value.length;
+  return Number.isSafeInteger(length) && length >= 0 ? length : undefined;
+}
+
+function isExactlyAllowlisted(
+  name: string,
+  allowlist: readonly unknown[],
+  allowlistLength: number,
+): boolean {
+  for (let index = 0; index < allowlistLength; index += 1) {
+    if (allowlist[index] === name) return true;
+  }
+  return false;
+}
 
 export function normalizeComponentSummary(
   summary: ComponentSummaryInput | undefined,
@@ -204,20 +221,28 @@ export function normalizeComponentSummary(
     if (typeof summary !== 'object' || summary === null) return undefined;
     const names: unknown = readProperty(summary, 'names');
     const allowlist: unknown = readProperty(summary, 'allowlist');
-    if (!Array.isArray(names) || !Array.isArray(allowlist) || allowlist.length === 0) {
+    if (!Array.isArray(names) || !Array.isArray(allowlist)) return undefined;
+    const namesLength = safeArrayLength(names);
+    const allowlistLength = safeArrayLength(allowlist);
+    if (
+      namesLength === undefined ||
+      allowlistLength === undefined ||
+      allowlistLength === 0 ||
+      allowlistLength > MAX_COMPONENT_ALLOWLIST
+    ) {
       return undefined;
     }
-    const trusted = new Set(
-      allowlist.filter(
-        (name): name is string => typeof name === 'string' && COMPONENT_NAME_PATTERN.test(name),
-      ),
-    );
-    const normalized = names
-      .slice(0, MAX_COMPONENT_NAMES)
-      .filter(
-        (name): name is string =>
-          typeof name === 'string' && COMPONENT_NAME_PATTERN.test(name) && trusted.has(name),
-      );
+    const normalized: string[] = [];
+    for (let index = 0; index < Math.min(namesLength, MAX_COMPONENT_NAMES); index += 1) {
+      const name: unknown = names[index];
+      if (
+        typeof name === 'string' &&
+        COMPONENT_NAME_PATTERN.test(name) &&
+        isExactlyAllowlisted(name, allowlist, allowlistLength)
+      ) {
+        normalized.push(name);
+      }
+    }
     return normalized.length === 0 ? undefined : normalized;
   } catch {
     return undefined;
@@ -303,11 +328,12 @@ export class BrowserErrorCapture {
           return;
         }
         const coordinated = this.#observationInput(input);
-        if (this.#host.precheck?.(coordinated) === false) {
+        const prepared = this.#prepareCoordinated(coordinated);
+        if (prepared === undefined) {
           this.#host.capture(coordinated);
           return;
         }
-        this.#coordinator.observeRuntime(coordinated, this.#identityToken(observation.value));
+        this.#coordinator.observeRuntime(prepared, this.#identityToken(observation.value));
       });
     });
   }
@@ -335,15 +361,21 @@ export class BrowserErrorCapture {
         },
       };
       const coordinated = marked ? this.#observationInput(input) : input;
+      const prepared = marked ? this.#prepareCoordinated(coordinated) : coordinated;
+      const captureCandidate = prepared ?? coordinated;
       const identityToken = marked ? this.#identityToken(value) : undefined;
       try {
-        eventId = this.#host.capture(coordinated);
+        eventId = this.#host.capture(captureCandidate);
       } catch (error) {
-        if (marked) this.#coordinator.acceptBoundary(coordinated, identityToken, false);
+        if (marked) this.#coordinator.acceptBoundary(captureCandidate, identityToken, false);
         throw error;
       }
       if (marked) {
-        this.#coordinator.acceptBoundary(coordinated, identityToken, eventId !== undefined);
+        this.#coordinator.acceptBoundary(
+          captureCandidate,
+          identityToken,
+          prepared !== undefined && eventId !== undefined,
+        );
       }
     });
     return eventId;
@@ -369,6 +401,18 @@ export class BrowserErrorCapture {
     this.#cleanup = undefined;
     if (cleanup === undefined) return;
     this.#runSafely(cleanup);
+  }
+
+  #prepareCoordinated(input: CoordinatedErrorInput): CoordinatedErrorInput | undefined {
+    if (this.#host.precheck === undefined) return input;
+    const prepared = this.#host.precheck(input);
+    if (prepared === undefined) return undefined;
+    return {
+      ...prepared,
+      ...(input.isolationGeneration === undefined
+        ? {}
+        : { isolationGeneration: input.isolationGeneration }),
+    };
   }
 
   #observationInput(input: CaptureInput<'error'>): CoordinatedErrorInput {

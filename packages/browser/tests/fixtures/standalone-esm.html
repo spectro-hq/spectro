@@ -8,11 +8,7 @@
     <button id="standalone-control" data-spectro-monitor-id="standalone_keyboard" type="button">
       PRIVATE_STANDALONE_TEXT_NEVER_SHIP
     </button>
-    <script type="module">
-      import * as api from './browser.esm.js';
-      globalThis.standaloneApi = api;
-      globalThis.__standaloneReady = true;
-    </script>
+    <script type="module" src="./standalone-esm.js"></script>
     <script type="module" src="./standalone-driver.js"></script>
   </body>
 </html>

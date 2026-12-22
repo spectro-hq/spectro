@@ -2,7 +2,7 @@
 
 Spectro's ESM-only React adapter. It delegates to one application-resolved `@spectro/browser` peer; React and the browser SDK are never bundled into this package.
 
-This is an alpha release. Pin synchronized SDK versions while evaluating it:
+This is an alpha release. The following synchronized `0.1.0-alpha.1` command is a **post-publication candidate example**; `@spectro/react` is not available before its first publication. Do not use this command until all five candidate packages are confirmed on npm:
 
 ```sh
 npm install @spectro/browser@0.1.0-alpha.1 @spectro/react@0.1.0-alpha.1
@@ -75,7 +75,7 @@ No component names are sent by default. To opt in, pass only static, code-contro
 </SpectroErrorBoundary>
 ```
 
-The adapter reads only React's supplied stack prefix, recognizes `at <Component>` lines, and emits at most 16 exact-allowlisted identifiers of at most 48 ASCII characters as `payload.componentStack`. The browser independently intersects them with the same allowlist. Raw component-stack strings, locations, props, state, children, DOM text, input values, HTML, and dynamic `displayName` values are not transported. `beforeSend` may delete the summary but cannot add or mutate it. It never participates in server fingerprint V1/V2.
+The adapter reads only React's supplied stack prefix, recognizes `at <Component>` lines, and emits at most 16 exact-allowlisted identifiers of at most 48 ASCII characters as `payload.componentStack`. The browser independently intersects them with the same allowlist. Both producers use bounded indexed reads, with at most 1,024 allowlist entries and no overridable array callbacks or iterators. Raw component-stack strings, locations, props, state, children, DOM text, input values, HTML, and dynamic `displayName` values are not transported. `beforeSend` may delete the summary but cannot add or mutate it. It never participates in server fingerprint V1/V2.
 
 Deploy ADR-065-compatible ingestion, processor, and Product API validators before enabling component summaries; old strict ingestion rejects unknown fields atomically.
 

@@ -93,7 +93,7 @@ Proof: existing real network detail. No claim that a successful neighboring requ
 
 > Integrate the Spectro browser SDK into this app.
 >
-> Install @spectro/browser@0.1.0-alpha.1, call init() once at startup with our projectId, environment, browser write key, ingestion origin (no /v1/envelope — the SDK appends it) and release, then instrument the key product actions with track(). Follow the SDK guide for the API: https://github.com/spectro-hq/spectro/blob/main/packages/browser/README.md
+> Install @spectro/browser@0.1.0-alpha.0, call init() once at startup with our projectId, environment, browser write key, ingestion origin (no /v1/envelope — the SDK appends it) and release, then instrument the key product actions with track(). Follow the SDK guide for the API: https://github.com/spectro-hq/spectro/blob/main/packages/browser/README.md
 
 **Agent note:** Paste it into Claude Code, Cursor, Codex or any agent that can edit your repo. It performs the same steps below with your real project settings.
 
@@ -102,7 +102,7 @@ Proof: existing real network detail. No claim that a successful neighboring requ
 **Install:**
 
 ```sh
-npm install @spectro/browser@0.1.0-alpha.1
+npm install @spectro/browser@0.1.0-alpha.0
 ```
 
 **Browser setup:**
