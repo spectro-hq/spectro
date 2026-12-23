@@ -2,7 +2,7 @@
 
 2026-12-22 · [Implementation plan and C0 gates](./PROJECT_QUOTAS_AND_RETENTION_PLAN_2026-12.md) · [ADR-067 remains Proposed](../adr/ADR-067_PROJECT_QUOTAS_AND_CLICKHOUSE_TTL.md)
 
-**Recommendation for owner review:** retain separate identity and reservation membership records. Use explicit project and environment keys as the reference layout for an isolated prototype if authorized. Decide whether durable identifiers may survive payload expiry before authorizing any persistent schema. If that decision is deferred, keep the current system unchanged.
+**Recommendation for owner review:** retain separate identity and reservation membership records. The owner selected explicit project and environment keys for the disposable prototype after PR #36. Decide whether durable identifiers may survive payload expiry before authorizing any persistent schema. If that decision is deferred, keep the current system unchanged.
 
 The only approved numerical inputs are 100,000 event items and 250 MiB per project per UTC calendar month for shadow evaluation, and 30 days for retention modeling. All measurements here used offline synthetic inputs. No person, storage budget, retention exception, production service or rollout is approved by this report.
 
@@ -27,6 +27,8 @@ Never infer first admission from a new receipt when legacy evidence is missing. 
 
 ## Custody and operational responsibility
 
+The [offline custody probe](./QUOTA_CUSTODY_PROBE_2026-12.md) demonstrates why a signed policy needs a separately trusted revision floor. It does not validate a managed key service.
+
 Prefer a versioned managed key service with restricted verification access and separately recoverable key custody. An operator-managed encrypted key archive is an alternative only with equivalent access separation, tested restoration and an audit trail. The first adds a service dependency and potential latency; the second puts rotation and recovery work on the operator. Neither was tested here. Do not store verification secrets beside database dumps. A version number alone cannot reproduce a key.
 
 Use a new version for new records and verify old records with their recorded version. Check known answers per version before recovery. On loss or suspected compromise, isolate affected scopes, preserve evidence and require a reviewed recovery or retirement decision. Do not re-sign unavailable content, silently switch to the latest key, or destroy a version still needed by any live record or restorable copy. Permanent digests may require indefinite verification capability. Reassess that obligation before accepting the design.
@@ -44,6 +46,6 @@ All roles below are **unassigned**. The proposed separation prevents the operato
 
 ## What can proceed
 
-The fixtures demonstrate layout cost, bounded statement timings, lock timeouts, PostgreSQL archive recovery and protocol size boundaries. They do not complete C0. Independent reproduction, real reservation races, representative processor lookup, authenticated checkpoints, cross-store restore and erasure procedures remain unproven. The synthetic recovery fixture uses a separate database on the same server, with predictable dummy keys.
+The fixtures demonstrate layout cost, bounded statement timings, lock timeouts, PostgreSQL archive recovery and protocol size boundaries. They do not complete C0. The subsequent [isolated prototype](../../experiments/quota-admission/README.md) exercised concurrent PostgreSQL reservations, synthetic scope retirement and database recovery. Its [recorded results](../../experiments/quota-admission/RESULTS.md) do not establish production processor behavior, authenticated historical coverage, cross-store restore or actual erasure. The synthetic recovery fixture uses a separate database on the same server, with predictable dummy keys.
 
-The next owner decision is whether to authorize a disposable, synthetic-only prototype of the reference layout after reviewing the remaining [PR 2 prerequisites](./PROJECT_QUOTAS_AND_RETENTION_PLAN_2026-12.md#pr-2--additive-quota-schema-and-shadow-reservation). Specify the identity lifetime, acceptable cost and recovery proof, custody model and test boundaries. Without architecture approval, continue offline evidence work only. A documentation merge grants no live shadow traffic, enforcement, logical expiry, physical deletion, signup, deployment or release.
+The owner authorized an isolated synthetic prototype of the reference layout after PR #36. The next decision concerns durable use under the remaining [PR 2 prerequisites](./PROJECT_QUOTAS_AND_RETENTION_PLAN_2026-12.md#pr-2--additive-quota-schema-and-shadow-reservation). Specify the identity lifetime, acceptable cost and recovery proof, custody model and operating boundaries. No live shadow traffic, enforcement, logical expiry, physical deletion, signup, deployment or release is authorized.

@@ -392,7 +392,7 @@ The [PostgreSQL storage probe](./QUOTA_INDEX_PROBE_2026-12.md) measured 38.4 MiB
 
 **Cost model, not a forecast:** for `U` unique scoped events, `A` event-to-reservation links, and measured all-in bytes `B_event`/`B_link` including indexes and MVCC overhead, estimate `monthly_index_bytes ≈ U*B_event + A*B_link + policy/bucket state`. Show 1-month and 12-month accumulation scenarios, plus the 30-day retention model, as arithmetic extrapolations only, including processor reads/envelope and backup/key-custody copies. Permanent tombstones accumulate by cohort and have no age-based deletion. Never infer ClickHouse disk from canonical bytes using a fixed factor.
 
-**Proposed acceptance:** an independent reviewer reproduces the evidence and identifies uncertainties; the owner then decides whether the architecture and any PR2 prototype may proceed. C0 does not approve production thresholds, online shadow, enforcement, retention, or registration. Deferring measurement means PR2 stays blocked and the existing system remains unchanged.
+**Proposed acceptance:** an independent reviewer reproduces the evidence and identifies uncertainties; the owner then decides whether the persistent architecture may proceed. The disposable prototype has separate authorization. C0 does not approve production thresholds, online shadow, enforcement, retention, or registration. Deferring measurement means PR2 stays blocked and the existing system remains unchanged.
 
 **Roles (responsibilities only; no person assigned):**
 
@@ -443,7 +443,7 @@ Record runtime profile numbers separately from the approved offline evaluation i
 
 **Proposed PR 2 remains blocked on architecture acceptance.** The following checklist separates design decisions for durable state from later operational assignments. Offline measurements can continue without assigning production operators.
 
-1. Whether a code/schema prototype is authorized at all, and whether it is confined to disposable offline resources; the evaluation parameters alone do not authorize a migration or deployment.
+1. **Resolved for the experiment only.** After PR #36 the owner authorized an isolated disposable prototype with synthetic data, text project/environment keys and explicit event-to-cycle links. No application migration, deployed shadow mode or production access is authorized.
 2. Whether to approve normalized event identity/links, an equivalent compact alternative, or defer permanent identity/tombstones. The latter leaves retention disabled rather than silently selecting a weaker design.
 3. Digest canonicalization and HMAC ownership, old-version verification, rotation, loss recovery, and the privacy/erasure/barrier model.
 4. Historical/replay coverage evidence, legacy-zero treatment, and acceptable permanent-index/storage and backup cost ceilings.
@@ -518,7 +518,7 @@ Failure of any prerequisite keeps the public path at `waitlist`/`off`; PR 9 is n
 2. Separate authorization for online shadow, enforcement, logical expiry, and physical deletion; the 30-day model is not a retention/deletion interval.
 3. Permanent event-index/tombstone design or an equivalent alternative, historical/replay coverage proof, storage/backup cost ceilings, and consequences of deferring them.
 4. HMAC rotation and old-version verification, key-loss recovery, digest custody, UUID/digest privacy, and the erasure barrier versus anti-resurrection policy.
-5. PR2 prototype scope, allowed data/environment, C0 evidence acceptance, least-privilege roles, and named implementation/review/key-custody/privacy/recovery/operations owners (currently unassigned).
+5. Persistent PR 2 scope, allowed data/environment beyond the isolated prototype, C0 evidence acceptance, least-privilege roles, and named implementation/review/key-custody/privacy/recovery/operations owners (currently unassigned).
 6. Disk thresholds, ledger cleanup, operational response ownership, and acceptable production capacity evidence.
 7. Final public usage wording and any future production limit publication after enforcement is demonstrably identical.
 8. Whether/when self-serve is authorized, its creation/abuse limits, required verified OIDC profile, and waitlist fallback.
