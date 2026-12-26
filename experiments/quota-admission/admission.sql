@@ -100,10 +100,11 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'scope_retired';
   END IF;
-  IF NOT coalesce((
-    SELECT is_open FROM quota.scope_recovery
+  IF NOT (
+    SELECT count(*) = 1 AND bool_and(is_open)
+    FROM quota.scope_recovery
     WHERE project = p_project AND environment = p_environment
-  ), false) THEN
+  ) THEN
     RAISE EXCEPTION 'recovery_closed';
   END IF;
 

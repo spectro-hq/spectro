@@ -93,6 +93,46 @@ New executable assertions covered:
 - an old submission digest version alongside a version-two identity, requiring both versions before reopening;
 - all initial expiry, legacy-zero, restore, retirement, and tenant-isolation controls.
 
+## Scope-mapping and cross-tenant recovery controls
+
+- Date: 2026-12-26
+- Baseline: `7d4e4b814ae85c6c3cb57bed5a64ef0b8ab6400e`
+- Command: `./experiments/quota-admission/run.sh`
+- Database: PostgreSQL 18.6 from local `postgres:18-alpine` (`sha256:6def1cb8d5ffa3443c527419cc13f395ab328c27bf90fcb1e80831aae4103bc3`)
+- Docker server: 29.8.2; Node.js v24.24.0; pnpm 12.3.4
+- Host: 10 CPUs, 34,359,738,368 bytes memory; container limited to 2 CPUs and 1 GiB with `--network none`, read-only root, and no credentials or host mounts.
+- Full negative-control table, inputs, pre-hardening observations, diagnostics, and limitations: [QUOTA_SCOPE_RECOVERY_PROBE_2026-12.md](../../docs/architecture/QUOTA_SCOPE_RECOVERY_PROBE_2026-12.md).
+
+The hardened suite exited **0** with `PASS - all isolated synthetic quota admission and recovery checks passed` and 307 visible `ok -` assertion lines. The original fixture database summary remained unchanged:
+
+```text
+ identities | links | cycles | attempts | uncertain_cycles | identity_bytes | link_bytes
+------------+-------+--------+----------+------------------+----------------+------------
+        220 |   223 |     23 |       26 |                1 |         147456 |      90112
+```
+
+The separate disposable `mapping` database verified 8 identities, 8 links, 4 confirmed cycles, 8 processed store rows, and 4 event items of project usage per project across two projects and two environments. It then injected 22 corruption/control cases (missing identity/link/cycle/scope/submission, duplicate identity/link/scope, cross-tenant link cycle/identity, scope remaps for identity/link/cycle/submission, cross-tenant epoch/latest-cycle/cycle-submission, digest substitution, store time/row corruption, usage tamper/remap) inside rolled-back transactions. Every affected scope quarantined and denied admission, processing, and visibility with unchanged mapping rows; unaffected scopes remained eligible; clean scopes opened only with a matching expected checkpoint digest.
+
+Final observed archive/recovery output (archive size and hashes vary with concurrent race winners; see the probe record for why this is not a fixed cross-run hash):
+
+```text
+pg_dump archive bytes: 107161
+ok - deterministic database manifest survives real pg_dump/pg_restore: abe206533031d9602b7cdb88915b78073224f87fa8f44d66ddf7a78ba09baf8a
+ok - recovery projection detects missing_link: 60ce8f3263520f7a69ce0ed65f9f6bfa865697ab80e8609a83a19ba069ed32f6
+ok - recovery projection detects missing_identity: 03d35b19425be569505f47a8dafcf4f74dc2511fe3ca0125567fd852f8814e4a
+ok - recovery projection detects lost_uncertainty: 06c5bc1709822d0197a82b5e985efdc6b7afc65deb9c1e8f4f56ffc3706d8834
+ok - recovery projection detects renewed_anchor: b1cdfc43941f3db7b7d0133a7ae20166abd1294e7192016da389d6c628ec14c6
+ok - fault projections never mutate restored rows
+ok - independent minimum revision rejects correctly signed old policy
+ok - modified recovery policy fails authentication
+```
+
+Pre-hardening exploration retained as failure evidence (one-off SQL probe over the same clean four-scope fixture): missing identity, missing submission, duplicate identity, duplicate scope, identity/link/cycle/submission remaps, cross-tenant epoch/latest-cycle/cycle-submission, digest remap, store time/row corruption, and usage tamper all left the corrupted scope `open`. Cross-tenant link-cycle left the source scope open while only the target quarantined; cross-tenant link-identity left the link-owning scope open; and a cross-tenant `submission.latest_cycle` let `admit_fixture('mapping_alpha_prod', 'key_map_alpha_prod', ...)` return `duplicate_success` against beta's confirmed cycle.
+
+The first hardened run failed in `duplicate_scope`: after quarantine, `admit` raised `more than one row returned by a subquery used as an expression` because it read a single `is_open` row. Admission, processing, and visibility now require exactly one open scope row; the suite was rerun and exited 0.
+
+This run covers only the synthetic PostgreSQL text-scope model. It is not independent reproduction, C0 completion, capacity/latency evidence, or production acceptance. Cross-store PostgreSQL/ClickHouse/JetStream checkpoint recovery was not reproduced and remains unverified.
+
 ## Failed development runs retained
 
 These failures occurred before the passing run; none was counted as evidence of correct behavior.
@@ -110,4 +150,4 @@ These failures occurred before the passing run; none was counted as evidence of 
 
 ## Verification boundaries
 
-No real credentials, customer records, existing database, NATS, ClickHouse, KMS, deployment, deletion, registration, or external network connection was used. The database and archive were destroyed with the disposable container. No runtime integration or production activation was verified.
+No real credentials, customer records, existing database, NATS, ClickHouse, KMS, deployment, deletion, registration, or external network connection was used. The database, mapping corruption transactions, and archive were destroyed with the disposable container. No runtime integration, cross-store checkpoint cut, or production activation was verified.

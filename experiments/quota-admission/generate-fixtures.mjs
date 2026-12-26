@@ -222,6 +222,39 @@ fixtures.push(
 fixtures.push(fixture('legacy', 'prj_history'));
 fixtures.push(fixture('retire', 'prj_retire'));
 fixtures.push(fixture('v2', 'prj_v2'));
+
+// Four scopes across two projects and two environments. The first item shares
+// one UUID across all scopes to prove per-scope identity independence; the
+// second item is unique per scope so cross-tenant references are unambiguous.
+const mappingSharedId = eventId(9001);
+const mappingScopes = [
+  ['mapping_alpha_prod', 'prj_mapping_alpha', 'production'],
+  ['mapping_alpha_test', 'prj_mapping_alpha', 'test'],
+  ['mapping_beta_prod', 'prj_mapping_beta', 'production'],
+  ['mapping_beta_test', 'prj_mapping_beta', 'test'],
+];
+for (const [name, project, environment] of mappingScopes) {
+  fixtures.push(
+    describeFixture(name, project, environment, [
+      makeEvent(`${name}_shared`, 0, project, environment, mappingSharedId),
+      makeEvent(`${name}_unique`, 1, project, environment),
+    ]),
+  );
+}
+assert.equal(
+  new Set(
+    fixtures.filter((item) => item.name.startsWith('mapping_')).map((item) => item.events[0].id),
+  ).size,
+  1,
+  'mapping fixtures must share one UUID across scopes',
+);
+assert.equal(
+  new Set(
+    fixtures.filter((item) => item.name.startsWith('mapping_')).map((item) => item.events[1].id),
+  ).size,
+  4,
+  'mapping fixtures must have distinct second event UUIDs',
+);
 fixtures.push(maximumFixture('max_full', 'prj_max_full'));
 fixtures.push(maximumFixture('max_refill', 'prj_max_refill'));
 
