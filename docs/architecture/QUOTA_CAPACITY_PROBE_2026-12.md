@@ -209,7 +209,12 @@ retained partial six-column TSV, stderr, lifecycle log, failure file, injection 
 `failure.json`; no rows are fabricated. The full lifecycle rerun recorded
 `state=started`/`ready`/`stopping intentional_stop=true`/`stopped intentional_stop=true exit_code=143
 err_bytes=0` for both phases, 1,120 admission sampler lines / 428 snapshots and 152 lookup lines /
-85 snapshots, with zero-byte stderr. Guard suite passes `21/21`.
+85 snapshots, with zero-byte stderr. A follow-up QA finding at `ea247cc` noted that tailing
+`container.log` on failure could hide the sampler failure headline; `run.sh` now prints only
+`raw/FAILURE` and `raw/sampler-*.failure` diagnostics to stderr (no arbitrary log tail), preserves
+all raw files and the nonzero exit status, and a real early-exit fault-injection test verifies the
+terminal visibility of the failure reason and absence of unrelated log content. Guard suite passes
+`22/22`.
 
 ## Evidence boundaries and open gates
 

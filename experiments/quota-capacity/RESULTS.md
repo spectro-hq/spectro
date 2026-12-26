@@ -338,7 +338,10 @@ failure exit status. Success runs still require the container `PASS` marker befo
 - Guard test `quota capacity mid-run failure exports raw samples, snapshots and failure marker to
 host` exercises this real container run and validates all of those files plus container absence
   and cleanup. It passes alongside the output-directory isolation/concurrency tests and the
-  QA-fix, follow-up, sampler/diagnostic and sampler-lifecycle regressions (`21/21`).
+  QA-fix, follow-up, sampler/diagnostic and sampler-lifecycle regressions (`22/22`). On container
+  failure, `run.sh` prints the structured `raw/FAILURE` marker and any `raw/sampler-*.failure` files
+  to stderr rather than tailing `container.log`; the existing `container.log` and raw diagnostics
+  remain retained unchanged (see the failure terminal diagnostics follow-up below).
 
 ## Output directory isolation regression
 
@@ -354,7 +357,7 @@ from sharing the same output path and prevents archive extraction from merging i
 `raw/` tree or stale `PASS`/`FAILURE`/`summary.md`/`model.json`/`evidence.json`/`failure.json`
 files from mixing two runs.
 
-Observed regression results (guard suite, 21/21 passing; directory-isolation/concurrency cases):
+Observed regression results (guard suite, 22/22 passing; directory-isolation/concurrency cases):
 
 - Arbitrary non-empty directory containing `keep.txt`, `.hidden-keep` and `nested/nested.txt`:
   run exits 2 with `Refusing to reuse non-empty QUOTA_CAPACITY_OUT: ...`; the complete recursive
@@ -480,7 +483,7 @@ Implemented fixes (offline synthetic only; no fabricated samples and no masked f
   rejected as `must not precede after-admission-measured snapshot (lower bound)`; tampering it into
   the ANALYZE window is rejected as `must not follow wal-after-load-storage boundary (upper bound)`;
   boundary-after-before-lookup and `after-lookup` lower-bound cases have distinct messages too.
-- **Regression coverage:** guard suite passes `21/21`, including non-empty six-column sampler
+- **Regression coverage:** guard suite passes `22/22`, including non-empty six-column sampler
   lookup rows in the mid-run failure export, unit validation of empty/malformed sampler rows, the
   deterministic model-failure runner test, the deterministic sampler early-exit test below, and
   the existing directory-isolation/concurrency cases. Repeated smoke runs inside the guard suite
@@ -515,13 +518,40 @@ lock-wait peaks. The fix distinguishes intentional termination from premature ex
   container exits 1 with `raw/FAILURE` (`stage=admission_measured`), and the host retains the
   partial six-column sampler TSV, stderr, lifecycle log, failure file, injection log, pgbench raw
   logs and `failure.json`. No samples are fabricated; the helper only kills the real sampler after
-  observing real rows. Guard suite passes `21/21`.
+  observing real rows. Guard suite passes `22/22`.
 
 Limitation: sampler observations are best-effort wall-clock snapshots from a persistent `psql`
 connection, not guaranteed exact-cadence telemetry under extreme host starvation. The model never
 pads or synthesizes rows; an empty, missing or malformed sampler file fails visibly with retained
 diagnostics, and an early sampler exit during measurement now fails the run with retained raw
 evidence.
+
+## Failure terminal diagnostics follow-up
+
+Independent QA at `ea247cc` found a low-priority diagnostic gap: the container-failure path printed
+`tail -n 80 container.log`, which could omit the sampler failure headline because the failure trap
+writes a long tail of unrelated initdb/assertion/log files first; the structured cause was present
+in `raw/sampler-*.failure` but not visible at the terminal. `run.sh` now calls
+`print_failure_diagnostics()` and prints only controlled failure diagnostics to stderr:
+`--- raw/FAILURE` (when present) and each `--- raw/sampler-*.failure` file. It no longer dumps the
+`container.log` tail, so unrelated log content is not displayed; `container.log`, `raw/FAILURE`,
+raw sampler TSV/stderr/lifecycle/failure files, `failure.json`, the failure archive extraction and
+the original nonzero exit status are all preserved unchanged. No synthetic samples are generated.
+
+A real fault-injection guard test (`quota capacity failure terminal shows sampler failure headline
+without unrelated log tail`) runs the smoke profile with
+`QUOTA_CAPACITY_SAMPLER_FAIL_AT=admission-measured`, terminates the real PostgreSQL sampler backend
+after genuine partial rows, and verifies that stderr shows the generic `container measurement
+failed` line, the full `raw/FAILURE` marker (`stage=admission_measured`), and the full
+`raw/sampler-admission-measured.failure` content (including `reason=exited before intentional stop;
+sampling is incomplete`, `exit_code=2` and error-byte count). It also asserts that unrelated raw
+container-log content (initdb banner, apply-capacity/assertions/initdb-source trailers) is absent
+from the terminal, while raw `container.log` still contains that original content, all raw
+diagnostic files remain on disk, no `PASS` or success artifacts are created, and the exit status is
+
+1. Guard suite passes `22/22`. This follow-up only changes failure-path terminal display, so the
+   existing full-run measurement evidence (from the sampler-lifecycle rerun) remains valid and
+   unchanged.
 
 ## Failed development runs retained
 
@@ -545,8 +575,8 @@ full run recorded above.
 | Model parser/name defects                                | `ReferenceError: parseTsv is not defined`; `unexpected pgbench log line` (space-separated); `Cannot set properties of undefined (setting 'max_connections')` (hyphen/underscore key mismatch)                                                                                              | Use `readTsv`, whitespace-split pgbench logs, and `admission_measured`/`lookup_measured` keys; `--check` and re-run passed                                                                                                                                                         |
 | Sampler grouping/separator defect                        | First full run reported `max active clients 0` despite 4 pgbench clients: `clock_timestamp()` grouped every row separately and psql `-A` emitted `\|` separators                                                                                                                           | Sampler uses one `statement_timestamp()` per statement and `concat_ws(E'\t', ...)`; final sampler shows max 4 active clients and lock waiters                                                                                                                                      |
 | Lookup planner statistics absent in exploratory full run | Earlier full run measured lookup p50 80.096 ms / p95 88.951 ms / p99 96.290 ms (17.63 s) with no `ANALYZE`; storage snapshot scans also attributed hint-bit WAL to the lookup interval                                                                                                     | Added explicit timed `analyze_before_lookup` interval before lookup; moved exact-row-count storage captures under separate inspection/verification intervals; then-final lookup p50 0.409 ms / p95 0.902 ms / p99 1.636 ms (pre-QA-fix rerun; post-fix values are reported above)  |
-| Short-lookup sampler race / silent model failure         | QA at `6eb3b77` saw one concurrent-winner exit 1 with empty stdout/stderr; old-code smoke lookup measured phase 6.7–8.8 ms active, old sampler spawned `psql` per iteration and an empty TSV raises `empty sampler lookup-measured`; exact flake not reproduced in 5 sequential smoke runs | Persistent `psql \watch` sampler with readiness handshake and 2 ms lookup cadence; model diagnostics include paths; `run.sh` surfaces model stderr and writes `failure.json` (`stage: model`); deterministic fake-model failure test and non-empty sampler assertions pass (21/21) |
-| Sampler early exit after partial output missed           | Independent review at P2: `sampler_stop` ignored kill/wait, so persistent `psql` exiting with an error after partial output could be accepted; deterministic injection reproduces real backend termination after >=2 real rows with stderr FATAL, psql exit 2 and incomplete sampling      | Lifecycle state + zombie/liveness checks; `wait` status must be intentional SIGTERM 143 and stderr empty; early exit writes `sampler-<name>.failure`, exits 1 and retains partial TSV/stderr/lifecycle/failure/`raw/FAILURE`; guard test passes (21/21)                            |
+| Short-lookup sampler race / silent model failure         | QA at `6eb3b77` saw one concurrent-winner exit 1 with empty stdout/stderr; old-code smoke lookup measured phase 6.7–8.8 ms active, old sampler spawned `psql` per iteration and an empty TSV raises `empty sampler lookup-measured`; exact flake not reproduced in 5 sequential smoke runs | Persistent `psql \watch` sampler with readiness handshake and 2 ms lookup cadence; model diagnostics include paths; `run.sh` surfaces model stderr and writes `failure.json` (`stage: model`); deterministic fake-model failure test and non-empty sampler assertions pass (22/22) |
+| Sampler early exit after partial output missed           | Independent review at P2: `sampler_stop` ignored kill/wait, so persistent `psql` exiting with an error after partial output could be accepted; deterministic injection reproduces real backend termination after >=2 real rows with stderr FATAL, psql exit 2 and incomplete sampling      | Lifecycle state + zombie/liveness checks; `wait` status must be intentional SIGTERM 143 and stderr empty; early exit writes `sampler-<name>.failure`, exits 1 and retains partial TSV/stderr/lifecycle/failure/`raw/FAILURE`; guard test passes (22/22)                            |
 
 ## Limits
 
