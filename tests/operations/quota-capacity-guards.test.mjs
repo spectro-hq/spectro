@@ -15,6 +15,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import { validateStorageSnapshotOrder } from '../../experiments/quota-capacity/model-validation.mjs';
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const experiment = join(root, 'experiments/quota-capacity');
 const runScript = join(experiment, 'run.sh');
@@ -23,7 +25,7 @@ const generator = readFileSync(join(experiment, 'generate-workload.mjs'), 'utf8'
 const model = readFileSync(join(experiment, 'model.mjs'), 'utf8');
 const runner = readFileSync(runScript, 'utf8');
 const verifier = readFileSync(verifyScript, 'utf8');
-const evidenceDir = join(experiment, 'evidence/2026-12-26-full');
+const evidenceDir = join(experiment, 'evidence/2026-12-26-qa-followup');
 
 test('quota capacity runner rejects Docker endpoint overrides before any Docker call', () => {
   for (const variable of ['DOCKER_HOST', 'DOCKER_CONTEXT']) {
@@ -263,6 +265,13 @@ test('quota capacity model requires PASS and reports arithmetic, WAL and missing
     model,
     /not a capacity ceiling|not a production budget|not establish production capacity/,
   );
+  assert.match(model, /recomputeIntervalRates/);
+  assert.match(model, /storageComparisonShape/);
+  assert.match(model, /validateStorageSnapshotOrder/);
+  assert.match(model, /after-load and after-lookup storage snapshots differ/);
+  assert.match(model, /breakdown_bytes must sum to ledger_bytes/);
+  assert.match(model, /fixed_event_store_placeholder/);
+  assert.match(model, /zero_us_note/);
   assert.match(runner, /model\.mjs/);
 });
 
@@ -302,11 +311,7 @@ test('committed full capacity evidence is internally consistent', () => {
   assert.equal(modelJson.scenarios.twelve_month_100k.identities, 1_200_000);
   const breakdown = modelJson.scenarios.one_month_100k.breakdown_bytes;
   assert.equal(
-    breakdown.identities +
-      breakdown.links +
-      breakdown.reservations +
-      breakdown.attempts +
-      breakdown.policy_state,
+    Object.values(breakdown).reduce((total, value) => total + value, 0),
     modelJson.scenarios.one_month_100k.ledger_bytes,
   );
   assert.equal(evidence.backup_restore.restore.manifest_equal, true);
@@ -594,4 +599,169 @@ test('quota capacity rejects a concurrent loser while winner is writing without 
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
+});
+
+test('quota capacity WAL interval rates are recomputed from the adjusted durations', () => {
+  const evidence = JSON.parse(readFileSync(join(evidenceDir, 'evidence.json'), 'utf8'));
+  const round1 = (value) => Math.round(value * 10) / 10;
+  const round3 = (value) => Math.round(value * 1000) / 1000;
+  for (const interval of evidence.wal.intervals) {
+    const expectedLsnRate =
+      interval.duration_s > 0 ? round1(interval.wal_lsn_bytes / interval.duration_s) : null;
+    const expectedStatRate =
+      interval.duration_s > 0 ? round1(interval.wal_bytes / interval.duration_s) : null;
+    assert.equal(interval.wal_lsn_bytes_per_s, expectedLsnRate, interval.label);
+    assert.equal(interval.wal_bytes_per_s, expectedStatRate, interval.label);
+  }
+  const combined = [
+    ['admission_total', evidence.latency.admission],
+    ['lookup_total', evidence.latency.lookup],
+  ];
+  for (const [label, latency] of combined) {
+    const interval = evidence.wal.intervals.find((item) => item.label === label);
+    assert(interval, `missing combined interval ${label}`);
+    const expectedDuration = round3(latency.warmup_duration_s + latency.measured_duration_s);
+    assert.equal(interval.duration_s, expectedDuration, `${label} duration`);
+    assert.equal(
+      interval.wal_lsn_bytes_per_s,
+      round1(interval.wal_lsn_bytes / interval.duration_s),
+      `${label} WAL LSN rate`,
+    );
+    assert.equal(
+      interval.wal_bytes_per_s,
+      round1(interval.wal_bytes / interval.duration_s),
+      `${label} WAL stat rate`,
+    );
+  }
+});
+
+test('quota capacity after-load storage snapshot precedes lookup and matches after-lookup', () => {
+  const evidence = JSON.parse(readFileSync(join(evidenceDir, 'evidence.json'), 'utf8'));
+  const order = evidence.storage_snapshot_order;
+  assert(order, 'missing storage snapshot ordering evidence');
+  assert.equal(order.after_load_before_lookup, true);
+  assert.equal(order.load_boundary_before_lookup, true);
+  assert.equal(order.after_lookup_after_measurement, true);
+  assert.equal(order.shapes_equal, true);
+  const afterAdmission = Date.parse(order.after_admission_measured_captured_at);
+  const afterLoad = Date.parse(order.after_load_captured_at);
+  const loadBoundary = Date.parse(order.after_load_storage_boundary_captured_at);
+  const beforeLookup = Date.parse(order.before_lookup_warmup_captured_at);
+  const afterLookupMeasured = Date.parse(order.after_lookup_measured_captured_at);
+  const afterLookup = Date.parse(order.after_lookup_captured_at);
+  assert(afterAdmission <= afterLoad && afterLoad <= loadBoundary && loadBoundary <= beforeLookup);
+  assert(afterLookupMeasured <= afterLookup);
+
+  const load = evidence.storage['after-load'];
+  const lookup = evidence.storage['after-lookup'];
+  assert.deepEqual(lookup.row_counts, load.row_counts);
+  for (const group of Object.keys(load.groups)) {
+    assert.equal(lookup.groups[group].table_bytes, load.groups[group].table_bytes, group);
+    assert.equal(lookup.groups[group].index_bytes, load.groups[group].index_bytes, group);
+    assert.equal(lookup.groups[group].total_bytes, load.groups[group].total_bytes, group);
+  }
+  for (const table of Object.keys(load.tables)) {
+    for (const field of ['heap_bytes', 'table_bytes', 'index_bytes', 'total_bytes']) {
+      assert.equal(lookup.tables[table][field], load.tables[table][field], `${table}.${field}`);
+    }
+  }
+  assert(existsSync(join(evidenceDir, 'raw/wal-after-load-storage.json')));
+
+  const afterLoadAt = verifier.indexOf("source_storage_snapshot 'after-load'");
+  const analyzeAt = verifier.indexOf("begin_interval 'analyze_before_lookup'");
+  const lookupAt = verifier.indexOf("begin_interval 'lookup_warmup'");
+  const afterLookupAt = verifier.indexOf("source_storage_snapshot 'after-lookup'");
+  assert(
+    afterLoadAt > 0 && afterLoadAt < analyzeAt && analyzeAt < lookupAt && lookupAt < afterLookupAt,
+    'verifier must capture after-load before analyze/lookup and after-lookup after lookup',
+  );
+});
+
+test('quota capacity scenario breakdowns sum to ledger bytes including event_store placeholder', () => {
+  const evidence = JSON.parse(readFileSync(join(evidenceDir, 'evidence.json'), 'utf8'));
+  const modelJson = JSON.parse(readFileSync(join(evidenceDir, 'model.json'), 'utf8'));
+  const eventStoreBytes = evidence.storage['after-vacuum-full'].groups.event_store.total_bytes;
+  assert(eventStoreBytes > 0);
+  const summary = readFileSync(join(evidenceDir, 'summary.md'), 'utf8');
+  assert.equal(modelJson.per_row_bytes.event_store_fixed, eventStoreBytes);
+  assert.equal(modelJson.per_row_bytes.policy_state_fixed, 204_800);
+  assert.match(
+    summary,
+    /fixed policy state 204800 bytes; fixed empty event_store placeholder 16384 bytes/,
+  );
+  for (const [name, scenario] of Object.entries(modelJson.scenarios)) {
+    assert.equal(
+      scenario.breakdown_bytes.event_store,
+      eventStoreBytes,
+      `${name} event_store breakdown`,
+    );
+    const sum = Object.values(scenario.breakdown_bytes).reduce((total, value) => total + value, 0);
+    assert.equal(sum, scenario.ledger_bytes, `${name} breakdown sum`);
+  }
+  assert.equal(
+    modelJson.scenarios.one_month_actual.ledger_bytes,
+    evidence.storage['after-vacuum-full'].quota_schema_total_bytes,
+  );
+});
+
+test('quota capacity reports zero-microsecond latency sample limitations', () => {
+  const evidence = JSON.parse(readFileSync(join(evidenceDir, 'evidence.json'), 'utf8'));
+  const summary = readFileSync(join(evidenceDir, 'summary.md'), 'utf8');
+  assert.match(evidence.latency.method.zero_us_note, /microsecond|clock-resolution floor/i);
+  assert.match(summary, /Zero-microsecond samples/);
+  for (const stats of [
+    evidence.latency.admission.latency_overall,
+    evidence.latency.lookup.latency_overall,
+  ]) {
+    assert(Number.isInteger(stats.zero_us_count));
+    assert(stats.zero_us_count >= 0 && stats.zero_us_count <= stats.count);
+    assert.equal(
+      stats.zero_us_fraction,
+      Math.round((stats.zero_us_count / stats.count) * 10000) / 10000,
+    );
+    if (stats.min_us === 0) assert(stats.zero_us_count > 0);
+  }
+  assert.equal(evidence.latency.lookup.latency_overall.zero_us_count > 0, true);
+});
+
+test('quota capacity rejects an after-load timestamp tampered into the ANALYZE window', () => {
+  const raw = join(evidenceDir, 'raw');
+  const readSnapshot = (name) => JSON.parse(readFileSync(join(raw, name), 'utf8'));
+  const timestamps = {
+    afterAdmissionMeasuredCapturedAt: readSnapshot('wal-after-admission-measured.json').captured_at,
+    afterLoadCapturedAt: readSnapshot('storage-after-load.json').captured_at,
+    afterLoadStorageBoundaryCapturedAt: readSnapshot('wal-after-load-storage.json').captured_at,
+    beforeLookupWarmupCapturedAt: readSnapshot('wal-before-lookup-warmup.json').captured_at,
+    afterLookupMeasuredCapturedAt: readSnapshot('wal-after-lookup-measured.json').captured_at,
+    afterLookupCapturedAt: readSnapshot('storage-after-lookup.json').captured_at,
+  };
+  const valid = validateStorageSnapshotOrder(timestamps);
+  assert.equal(valid.after_load_before_lookup, true);
+  assert.equal(valid.load_boundary_before_lookup, true);
+  assert.equal(valid.after_lookup_after_measurement, true);
+
+  const boundary = Date.parse(timestamps.afterLoadStorageBoundaryCapturedAt);
+  const beforeLookup = Date.parse(timestamps.beforeLookupWarmupCapturedAt);
+  assert(boundary < beforeLookup);
+  const analyzeWindow = new Date(boundary + Math.max(1, Math.floor((beforeLookup - boundary) / 2)));
+  assert(analyzeWindow.getTime() > boundary && analyzeWindow.getTime() < beforeLookup);
+  assert.throws(
+    () =>
+      validateStorageSnapshotOrder({
+        ...timestamps,
+        afterLoadCapturedAt: analyzeWindow.toISOString(),
+      }),
+    /wal-after-load-storage boundary/,
+  );
+  const beforeAdmission = new Date(
+    Date.parse(timestamps.afterAdmissionMeasuredCapturedAt) - 1,
+  ).toISOString();
+  assert.throws(
+    () =>
+      validateStorageSnapshotOrder({
+        ...timestamps,
+        afterLoadCapturedAt: beforeAdmission,
+      }),
+    /wal-after-load-storage boundary/,
+  );
 });

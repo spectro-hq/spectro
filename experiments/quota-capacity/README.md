@@ -9,7 +9,10 @@ shadow, deployment, or registration. ADR-067 remains **Proposed**.
 
 Observed run results, raw evidence, retained failures, cleanup evidence, and reproducible commands
 are recorded in [RESULTS.md](RESULTS.md) and
-[the committed full-run evidence](evidence/2026-12-26-full/). A decision-oriented summary is in the
+[the committed post-QA-fix full-run evidence](evidence/2026-12-26-qa-followup/) (earlier
+pre-QA-fix and QA-fix runs are preserved at `evidence/2026-12-26-full/` and
+`evidence/2026-12-26-qa-fixes/`; see [`evidence/README.md`](evidence/README.md)). A
+decision-oriented summary is in the
 [capacity probe document](../../docs/architecture/QUOTA_CAPACITY_PROBE_2026-12.md).
 
 ## What is measured
@@ -33,7 +36,9 @@ are recorded in [RESULTS.md](RESULTS.md) and
   `processor_apply` write path; `event_store` stays empty so ClickHouse payload storage is not
   conflated with the quota ledger.
 - **Storage** for identities, links, reservations, attempts, policy state and the empty
-  `event_store` placeholder, with table bytes and index bytes reported separately, before churn,
+  `event_store` placeholder, with table bytes and index bytes reported separately (per-row fixed
+  costs and summary explicitly list policy state 204,800 B and empty `event_store` 16,384 B),
+  before churn,
   after 5,000 tombstone updates across tenants, after `VACUUM (ANALYZE)`, and after
   `VACUUM (FULL, ANALYZE)`. Pending and uncertain identities/cycles/attempts remain in the measured
   set and are also broken out by state and `pg_column_size` tuple bytes.
@@ -73,8 +78,10 @@ The command builds the existing `@spectro/protocol` package, generates determini
 workload files on the host, streams them into a fresh container through stdin, runs every state,
 churn, backup, restore and cleanup assertion, models the raw observations, and writes evidence
 under a unique `.local/quota-capacity/<UTC timestamp>-XXXXXX/` directory (ignored by git). It
-prints `summary.md` and the retained evidence path. The committed evidence in
-[`evidence/2026-12-26-full`](evidence/2026-12-26-full) is a copy of one full run.
+prints `summary.md` and the retained evidence path. The committed follow-up evidence in
+[`evidence/2026-12-26-qa-followup`](evidence/2026-12-26-qa-followup) is a copy of one full rerun;
+the earlier `evidence/2026-12-26-full` and `evidence/2026-12-26-qa-fixes` runs remain untouched,
+with provenance in [`evidence/README.md`](evidence/README.md).
 
 `QUOTA_CAPACITY_OUT` may name a new path or an existing **empty** directory. The runner refuses a
 non-empty or non-directory output path with exit status 2 before generating workload, building,
@@ -160,5 +167,10 @@ measure or establish:
   enforcement, retention activation, deployment, or registration.
 
 Latency numbers are local Unix-socket measurements under one synthetic wide-burst profile and one
-concurrency level; they are not production capacity or latency forecasts. See
+concurrency level; they are not production capacity or latency forecasts. `pgbench` records
+integer-microsecond transaction latency, so very fast samples can round to `0 us` at the
+clock-resolution floor. Zero-microsecond samples are retained as valid lower-bound observations,
+not dropped: `min_us`/`mean_us` can be slightly understated and sub-millisecond percentiles are
+resolution-limited; the values are wall-clock local-socket measurements, not CPU time. Evidence
+records `zero_us_count`/`zero_us_fraction` and `latency.method.zero_us_note`. See
 [RESULTS.md](RESULTS.md) for observed values, retained failures, and the full limitation list.

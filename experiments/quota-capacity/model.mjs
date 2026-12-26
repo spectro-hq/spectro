@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
+import { validateStorageSnapshotOrder } from './model-validation.mjs';
+
 function parseArgs(argv) {
   const args = {};
   for (let index = 0; index < argv.length; index += 1) {
@@ -73,6 +75,7 @@ function stats(values) {
   assert(values.length > 0, 'latency sample set must not be empty');
   const sorted = [...values].toSorted((a, b) => a - b);
   const sum = sorted.reduce((total, value) => total + value, 0);
+  const zeroCount = sorted.filter((value) => value === 0).length;
   return {
     count: sorted.length,
     min_us: sorted[0],
@@ -81,6 +84,8 @@ function stats(values) {
     p95_us: percentile(sorted, 0.95),
     p99_us: percentile(sorted, 0.99),
     max_us: sorted[sorted.length - 1],
+    zero_us_count: zeroCount,
+    zero_us_fraction: round(zeroCount / sorted.length, 4),
   };
 }
 
@@ -318,6 +323,8 @@ const latency = {
   method: {
     clock: 'pgbench client transaction latency over Unix socket (microseconds)',
     percentile: 'nearest-rank: sorted[ceil(p*n)-1]',
+    zero_us_note:
+      'pgbench logs integer-microsecond transaction latency; fast samples can round to 0 us at the clock-resolution floor. Zero samples are retained as valid lower-bound observations; min/mean can be slightly understated and sub-millisecond percentiles are resolution-limited. They are wall-clock local-socket measurements, not CPU time.',
     admission_internal_clock:
       'capacity.outcomes duration_us around quota.admit/finish_attempt only',
     concurrency: { clients, threads: 2 },
@@ -511,9 +518,36 @@ const storageLabels = [
 const storage = Object.fromEntries(
   storageLabels.map((label) => [label, parseStorageSnapshot(label)]),
 );
-assert.equal(
-  storage['after-load'].quota_schema_total_bytes,
-  storage['after-lookup'].quota_schema_total_bytes,
+function storageComparisonShape(snapshot) {
+  return {
+    row_counts: snapshot.row_counts,
+    tables: Object.fromEntries(
+      Object.entries(snapshot.tables).map(([name, table]) => [
+        name,
+        {
+          heap_bytes: table.heap_bytes,
+          table_bytes: table.table_bytes,
+          index_bytes: table.index_bytes,
+          total_bytes: table.total_bytes,
+        },
+      ]),
+    ),
+    groups: Object.fromEntries(
+      Object.entries(snapshot.groups).map(([group, value]) => [
+        group,
+        {
+          table_bytes: value.table_bytes,
+          index_bytes: value.index_bytes,
+          total_bytes: value.total_bytes,
+        },
+      ]),
+    ),
+  };
+}
+assert.deepEqual(
+  storageComparisonShape(storage['after-lookup']),
+  storageComparisonShape(storage['after-load']),
+  'after-load and after-lookup storage snapshots differ',
 );
 
 function parseWalSnapshot(name, prefix = 'wal') {
@@ -525,6 +559,7 @@ for (const name of [
   'before-admission-warmup',
   'after-admission-warmup',
   'after-admission-measured',
+  'after-load-storage',
   'before-lookup-warmup',
   'after-lookup-warmup',
   'after-lookup-measured',
@@ -542,6 +577,18 @@ for (const name of [
 const targetWalSnapshots = {
   before_restore: parseWalSnapshot('before-restore', 'target-wal'),
   after_restore: parseWalSnapshot('after-restore', 'target-wal'),
+};
+
+const storageSnapshotOrder = {
+  ...validateStorageSnapshotOrder({
+    afterAdmissionMeasuredCapturedAt: walSnapshots['after-admission-measured'].captured_at,
+    afterLoadCapturedAt: storage['after-load'].captured_at,
+    afterLoadStorageBoundaryCapturedAt: walSnapshots['after-load-storage'].captured_at,
+    beforeLookupWarmupCapturedAt: walSnapshots['before-lookup-warmup'].captured_at,
+    afterLookupMeasuredCapturedAt: walSnapshots['after-lookup-measured'].captured_at,
+    afterLookupCapturedAt: storage['after-lookup'].captured_at,
+  }),
+  shapes_equal: true,
 };
 
 function walInterval(label, from, to, durationLabel = label) {
@@ -583,6 +630,13 @@ function intervalFromSnapshots(label, fromName, toName, durationLabel = label) {
   return walInterval(label, walSnapshots[fromName], walSnapshots[toName], durationLabel);
 }
 
+function recomputeIntervalRates(interval) {
+  interval.wal_bytes_per_s =
+    interval.duration_s > 0 ? round(interval.wal_bytes / interval.duration_s, 1) : null;
+  interval.wal_lsn_bytes_per_s =
+    interval.duration_s > 0 ? round(interval.wal_lsn_bytes / interval.duration_s, 1) : null;
+}
+
 const admissionWarmupInterval = intervalFromSnapshots(
   'admission_warmup',
   'before-admission-warmup',
@@ -603,14 +657,16 @@ admissionTotalInterval.duration_s = round(
   (timings.admission_warmup?.duration_s ?? 0) + (timings.admission_measured?.duration_s ?? 0),
   3,
 );
-admissionTotalInterval.wal_bytes_per_s =
-  admissionTotalInterval.duration_s > 0
-    ? round(admissionTotalInterval.wal_bytes / admissionTotalInterval.duration_s, 1)
-    : null;
+recomputeIntervalRates(admissionTotalInterval);
 
+const storageAfterLoadInspectionInterval = intervalFromSnapshots(
+  'storage_after_load_inspection',
+  'after-admission-measured',
+  'after-load-storage',
+);
 const analyzeBeforeLookupInterval = intervalFromSnapshots(
   'analyze_before_lookup',
-  'after-admission-measured',
+  'after-load-storage',
   'before-lookup-warmup',
 );
 const lookupWarmupInterval = intervalFromSnapshots(
@@ -633,10 +689,7 @@ lookupTotalInterval.duration_s = round(
   (timings.lookup_warmup?.duration_s ?? 0) + (timings.lookup_measured?.duration_s ?? 0),
   3,
 );
-lookupTotalInterval.wal_bytes_per_s =
-  lookupTotalInterval.duration_s > 0
-    ? round(lookupTotalInterval.wal_bytes / lookupTotalInterval.duration_s, 1)
-    : null;
+recomputeIntervalRates(lookupTotalInterval);
 
 const verificationOverheadInterval = intervalFromSnapshots(
   'verification_overhead',
@@ -665,6 +718,7 @@ const targetRestoreInterval = walInterval(
 const sourceWorkloadIntervals = [
   admissionWarmupInterval,
   admissionMeasuredInterval,
+  storageAfterLoadInspectionInterval,
   analyzeBeforeLookupInterval,
   lookupWarmupInterval,
   lookupMeasuredInterval,
@@ -691,7 +745,7 @@ const wal = {
     'Intervals are bounded by snapshot statements, so small boundary effects are possible; both pg_stat_wal.wal_bytes and pg_current_wal_lsn() offsets are reported.',
     'Harness progress/outcome tables are UNLOGGED and excluded from quota backup, so they contribute no row WAL; lookup progress updates still emit small transaction commit WAL.',
     'pg_stat_wal counters are flushed asynchronously and can lag short intervals; the LSN advance is the primary WAL-generated measure and pg_stat_wal bytes are reported alongside for comparison.',
-    'Exact row-count storage snapshots scan every table and can set hint bits; that work is attributed to verification_overhead rather than measured workload intervals.',
+    'Exact row-count storage snapshots scan every table and can set hint bits; post-load inspection is attributed to storage_after_load_inspection and post-lookup inspection/verification to verification_overhead rather than to measured workload intervals.',
     'WAL archiving, replication slots, synchronous standbys, and production traffic are not present; these totals are not production WAL budgets.',
     'The restore target is a second fresh initdb cluster in the same container and same host, not an independent failure domain.',
   ],
@@ -699,6 +753,7 @@ const wal = {
     admissionWarmupInterval,
     admissionMeasuredInterval,
     admissionTotalInterval,
+    storageAfterLoadInspectionInterval,
     analyzeBeforeLookupInterval,
     lookupWarmupInterval,
     lookupMeasuredInterval,
@@ -711,6 +766,26 @@ const wal = {
     targetRestoreInterval,
   ],
 };
+
+for (const interval of wal.intervals) {
+  const expectedLsnRate =
+    interval.duration_s > 0 ? round(interval.wal_lsn_bytes / interval.duration_s, 1) : null;
+  const expectedStatRate =
+    interval.duration_s > 0 ? round(interval.wal_bytes / interval.duration_s, 1) : null;
+  assert.equal(
+    interval.wal_lsn_bytes_per_s,
+    expectedLsnRate,
+    `${interval.label}: wal_lsn_bytes_per_s must match duration`,
+  );
+  assert.equal(
+    interval.wal_bytes_per_s,
+    expectedStatRate,
+    `${interval.label}: wal_bytes_per_s must match duration`,
+  );
+}
+const admissionTotal = wal.intervals.find((interval) => interval.label === 'admission_total');
+const lookupTotal = wal.intervals.find((interval) => interval.label === 'lookup_total');
+assert(admissionTotal && lookupTotal, 'missing combined WAL intervals');
 
 const backupBytes = Number(readText(join(evidenceDir, 'backup-size.txt')).trim());
 const backupSha256 = readText(join(evidenceDir, 'backup-sha256.txt')).trim().split(/\s+/)[0];
@@ -890,6 +965,7 @@ const perRowBytes = {
   ),
   attempts: round(finalGroups.attempts.total_bytes / measured.attempts, 3),
   policy_state_fixed: policyStateBytes,
+  event_store_fixed: finalGroups.event_store.total_bytes,
 };
 const linkRatio = measured.links / measured.identities;
 const cycleRatio = measured.cycles / measured.identities;
@@ -909,13 +985,15 @@ function buildScenario(label, identityCount, measuredDirect = null) {
   const cyclesBytes = cycles * perRowBytes.cycles;
   const submissionsBytes = submissions * perRowBytes.submissions;
   const attemptsBytes = attempts * perRowBytes.attempts;
-  const ledgerBytes =
-    identitiesBytes +
-    linksBytes +
-    cyclesBytes +
-    submissionsBytes +
-    attemptsBytes +
-    policyStateBytes;
+  const breakdownBytes = {
+    identities: Math.round(identitiesBytes),
+    links: Math.round(linksBytes),
+    reservations: Math.round(cyclesBytes + submissionsBytes),
+    attempts: Math.round(attemptsBytes),
+    policy_state: policyStateBytes,
+    event_store: finalGroups.event_store.total_bytes,
+  };
+  const ledgerBytes = Object.values(breakdownBytes).reduce((sum, value) => sum + value, 0);
   const walPerIdentity = measured.admission_total_wal_bytes / measured.identities;
   const backupPerSchemaByte = measured.backup_archive_bytes / measured.quota_schema_bytes;
   const restoredSchemaRatio =
@@ -937,20 +1015,14 @@ function buildScenario(label, identityCount, measuredDirect = null) {
     cycles,
     submissions,
     attempts,
-    ledger_bytes: Math.round(ledgerBytes),
-    breakdown_bytes: {
-      identities: Math.round(identitiesBytes),
-      links: Math.round(linksBytes),
-      reservations: Math.round(cyclesBytes + submissionsBytes),
-      attempts: Math.round(attemptsBytes),
-      policy_state: policyStateBytes,
-    },
+    ledger_bytes: ledgerBytes,
+    breakdown_bytes: breakdownBytes,
     wal_bytes: Math.round(identityCount * walPerIdentity),
     backup_archive_bytes: Math.round(backupArchiveBytes),
     restore_target_quota_schema_bytes: Math.round(targetQuotaSchemaBytes),
     restore_peak_combined_bytes: Math.round(restorePeakCombinedBytes),
     fixed_policy_state_bytes_assumption:
-      'Policy/bucket/scope state treated as one fixed copy; extra monthly project_usage rows are not separately measured.',
+      'Policy/bucket/scope state and the empty event_store placeholder are treated as one fixed copy each; extra monthly project_usage rows are not separately measured.',
     restore_peak_assumption:
       'Source/target PGDATA retain measured fixed initdb/catalog/WAL overhead once; quota schema and archive scale with ledger bytes; scratch stays at measured peak.',
   };
@@ -969,6 +1041,7 @@ const oneMonthActual = buildScenario('measured_workload_month_actual', measured.
     reservations: finalGroups.reservations.total_bytes,
     attempts: finalGroups.attempts.total_bytes,
     policy_state: policyStateBytes,
+    event_store: finalGroups.event_store.total_bytes,
   },
   wal_bytes: measured.admission_total_wal_bytes,
   backup_archive_bytes: measured.backup_archive_bytes,
@@ -983,10 +1056,26 @@ const scenarios = {
   one_month_100k: buildScenario('one_month_100k', 100_000),
   twelve_month_100k: buildScenario('twelve_month_100k', 1_200_000),
 };
+for (const [scenarioName, scenario] of Object.entries(scenarios)) {
+  const breakdownSum = Object.values(scenario.breakdown_bytes).reduce(
+    (sum, value) => sum + value,
+    0,
+  );
+  assert.equal(
+    breakdownSum,
+    scenario.ledger_bytes,
+    `${scenarioName}: breakdown_bytes must sum to ledger_bytes`,
+  );
+}
+assert.equal(
+  scenarios.one_month_actual.breakdown_bytes.event_store,
+  finalGroups.event_store.total_bytes,
+  'one_month_actual must include the event_store placeholder bytes',
+);
 const model = {
   method: {
     ledger_formula:
-      'ledger_bytes = identities * B_identity + links * B_link + cycles * B_cycle + submissions * B_submission + attempts * B_attempt + fixed_policy_state',
+      'ledger_bytes = identities * B_identity + links * B_link + cycles * B_cycle + submissions * B_submission + attempts * B_attempt + fixed_policy_state + fixed_event_store_placeholder',
     wal_formula:
       'wal_bytes = identity_count * (measured admission_total LSN advance / measured identities); LSN advance includes WAL headers/padding and excludes later churn/vacuum/backup/restore WAL',
     backup_formula:
@@ -1026,6 +1115,7 @@ const evidence = {
   workload_meta: workloadMeta,
   expectations,
   state_storage_breakdown: stateStorageBreakdown,
+  storage_snapshot_order: storageSnapshotOrder,
   latency,
   sampler,
   storage: Object.fromEntries(
@@ -1106,6 +1196,10 @@ summary.push(
       fmtMs(latency.lookup.latency_overall.max_us),
     ],
   ]),
+);
+summary.push('');
+summary.push(
+  `- Zero-microsecond samples (pgbench integer-microsecond clock-resolution floor): admission ${latency.admission.latency_overall.zero_us_count}/${latency.admission.sample_size}, lookup ${latency.lookup.latency_overall.zero_us_count}/${latency.lookup.sample_size}. They remain in the sample set as valid lower-bound observations; min/mean can be slightly understated and sub-millisecond percentiles are resolution-limited.`,
 );
 summary.push('');
 summary.push('## Lock waits and connection saturation');
@@ -1293,7 +1387,7 @@ for (const scenario of Object.values(scenarios)) {
 summary.push(tableRows(scenarioRows));
 summary.push('');
 summary.push(
-  `- Per-row measured bytes: identities ${perRowBytes.identities}, links ${perRowBytes.links}, cycles ${perRowBytes.cycles}, submissions ${perRowBytes.submissions}, attempts ${perRowBytes.attempts}; fixed policy state ${policyStateBytes} bytes.`,
+  `- Per-row measured bytes: identities ${perRowBytes.identities}, links ${perRowBytes.links}, cycles ${perRowBytes.cycles}, submissions ${perRowBytes.submissions}, attempts ${perRowBytes.attempts}; fixed policy state ${policyStateBytes} bytes; fixed empty event_store placeholder ${perRowBytes.event_store_fixed} bytes.`,
 );
 summary.push(`- ${model.retention_note}`);
 summary.push('- Missing inputs: ' + model.missing_inputs.join(' '));

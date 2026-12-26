@@ -1,0 +1,44 @@
+{
+  "row_counts": {
+    "cycles": 1303,
+    "attempts": 1304,
+    "policies": 3,
+    "write_keys": 3,
+    "event_index": 127100,
+    "event_links": 128500,
+    "event_store": 0,
+    "submissions": 1299,
+    "rate_buckets": 12,
+    "project_usage": 3,
+    "retired_scopes": 0,
+    "scope_recovery": 3,
+    "retention_state": 1
+  },
+  "tombstones": 5000,
+  "open_scopes": 3,
+  "scope_digests": {
+    "prj_capacity_beta/production": "c8aa18337ba6378b33d1ae5465bbfad88db42672510fc5070b221bd8a9c31a46",
+    "prj_capacity_alpha/production": "9cec753c2e015699c93c4a029a8fdda5ca6b732d02bc8526a2bf85bed47f7763",
+    "prj_capacity_gamma/production": "79cc0931de7e4ae6edafeeec461a954737f06d98f2180df8d59d82e42eb3909c"
+  },
+  "links_by_state": { "active": 128100, "released": 400 },
+  "cycles_by_state": { "released": 4, "confirmed": 1294, "uncertain": 3, "publishing": 2 },
+  "retention_state": {
+    "singleton": true,
+    "legacy_cutover_ms": 1767225600000,
+    "recovery_floor_ms": 0,
+    "candidate_interval_ms": 2592000000,
+    "recovery_policy_minimum": null,
+    "recovery_policy_revision": null
+  },
+  "attempts_by_outcome": {
+    "ack": 1294,
+    "refused": 5,
+    "stale_ack": 1,
+    "uncertain": 2,
+    "publishing": 2,
+    "stale_refused": 0,
+    "stale_uncertain": 0
+  },
+  "identities_by_state": { "pending": 200, "released": 0, "confirmed": 126600, "uncertain": 300 }
+}
