@@ -26,6 +26,17 @@ psql -X -d fixture -f fixtures.sql
 psql -X -d fixture -f seed.sql
 psql -X -d fixture -f test_basic.sql
 
+# Dedicated isolated database with four scopes across two projects and two
+# environments for scope-mapping and cross-tenant recovery controls.
+createdb mapping
+psql -X -d mapping -f schema.sql
+psql -X -d mapping -f admission.sql
+psql -X -d mapping -f recovery.sql
+psql -X -d mapping -f fixtures.sql
+psql -X -d mapping -f mapping_seed.sql
+psql -X -d mapping -f test_mapping_setup.sql
+psql -X -d mapping -f test_mapping_recovery.sql
+
 # Same submission: two independent sessions and roles meet the registry lock.
 psql -XqAt -d fixture -c "SET ROLE quota_caller; SELECT quota.admit_fixture('same_race', 'key_race', '2026-01-10 00:00:00+00', 60000, 400);" >"$work/same-a" &
 pid_a=$!

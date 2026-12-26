@@ -1,8 +1,8 @@
 # Disposable quota-admission prototype
 
-This directory is an **isolated, non-deployed experiment** for issue #22. It was introduced at baseline `b1d2a072187434147a5351fb068ba4c4b6cce5b1` and hardened at `8124e79852e5aaf6816553cb62de9adb0cb8efe6` after blocking fail-open reproductions. ADR-067 remains **Proposed**. Nothing here is connected to ingestion, the processor, product API, SDK, workspace configuration, migrations, CI, or a persistent service.
+This directory is an **isolated, non-deployed experiment** for issue #22. It was introduced at baseline `b1d2a072187434147a5351fb068ba4c4b6cce5b1` and hardened at `8124e79852e5aaf6816553cb62de9adb0cb8efe6` after blocking fail-open reproductions. Scope-mapping and cross-tenant recovery controls were added at baseline `7d4e4b814ae85c6c3cb57bed5a64ef0b8ab6400e`; see the [scope-recovery probe](../../docs/architecture/QUOTA_SCOPE_RECOVERY_PROBE_2026-12.md) for every injected control, command, version, input, result, and limitation. ADR-067 remains **Proposed**. Nothing here is connected to ingestion, the processor, product API, SDK, workspace configuration, migrations, CI, or a persistent service.
 
-The prototype evaluates the recommended text `(project, environment)` scope and explicit event-to-cycle links. Monthly 100,000-event/250 MiB inputs, candidate-A burst values, and the 30-day interval are synthetic evaluation fixtures only. Candidate rejection results are not production quota enforcement.
+The prototype evaluates the recommended text `(project, environment)` scope and explicit event-to-cycle links. Monthly 100,000-event/250 MiB inputs, candidate-A burst values, and the 30-day interval are synthetic evaluation fixtures only. Candidate rejection results are not production quota enforcement. The selected text layout has no integer scope map; no compact-map runtime is implemented or claimed, and cross-store PostgreSQL/ClickHouse/JetStream checkpoint recovery remains unverified.
 
 ## Run
 
@@ -34,7 +34,7 @@ The container uses:
 
 ## Fixture and database boundaries
 
-`generate-fixtures.mjs` uses the repository's `validateEvent`, `validateEnvelope`, and serialized byte limits. It emits 31 protocol-valid synthetic envelopes, including two exact 100-item/1 MiB envelopes. It also checks that 101 items fail schema validation and that a schema-valid envelope one byte too large remains subject to the independent byte bound.
+`generate-fixtures.mjs` uses the repository's `validateEvent`, `validateEnvelope`, and serialized byte limits. It emits 31 protocol-valid synthetic envelopes, including two exact 100-item/1 MiB envelopes, plus four two-event mapping fixtures spanning two projects and two environments (`mapping_alpha_prod`, `mapping_alpha_test`, `mapping_beta_prod`, `mapping_beta_test`). It also checks that 101 items fail schema validation and that a schema-valid envelope one byte too large remains subject to the independent byte bound. The mapping fixtures share one event UUID across all four scopes and give each scope one unique UUID; the shared UUID has four independent scoped identities and is a negative false-positive control.
 
 Submission identity uses a versioned, length-prefixed binary encoding and 16-byte ordered UUIDs. Event and batch content digests use versioned HMAC-SHA256 test vectors. The small RFC 8785 canonicalizer supports the fixture subset: JSON objects, arrays, strings, booleans, null, and safe integers. It is not a general-purpose numeric JCS library. Envelope byte accounting uses the same deterministic canonical convention; this does not change the Event Protocol or existing ingestion serializer.
 
@@ -45,11 +45,11 @@ The synthetic clock is an explicit SQL argument so UTC boundaries and retries ar
 ## Implemented model
 
 - `schema.sql`: text-scoped write keys, project policies, monthly usage, four token buckets per key/project, submissions, reservation cycles, attempts, normalized event identities, explicit event-to-cycle links, synthetic event storage, recovery state, and scope barriers.
-- `admission.sql`: one-transaction reservation and event reconciliation; deterministic UUID-order identity writes; monthly and burst checks; single active lease; monotonic fences and opaque tokens; strictly validated fenced completion; monotonic confirmed/released terminals; immutable final callbacks; sticky uncertainty; definitive release; current-month recharge; and keyed digest-version preservation.
-- `recovery.sql`: strict version-specific known-answer checks, authenticated and structurally validated recovery policy with an independent revision floor, scoped reopen/quarantine/retirement using both submission and identity key dependencies, processor index verification, logical expiry projection, legacy-zero fallback, tombstones, and deterministic recovery manifests.
-- `fixtures.sql`, `seed.sql`, and `test_*.sql`: external synthetic inputs, isolated role setup, positive tests, and negative controls. Fixture/policy tables are excluded from `pg_dump` and reloaded from external input after restore.
+- `admission.sql`: one-transaction reservation and event reconciliation; deterministic UUID-order identity writes; monthly and burst checks; single active lease; monotonic fences and opaque tokens; strictly validated fenced completion; monotonic confirmed/released terminals; immutable final callbacks; sticky uncertainty; definitive release; current-month recharge; keyed digest-version preservation; and single-open-scope gating for admission.
+- `recovery.sql`: strict version-specific known-answer checks, authenticated and structurally validated recovery policy with an independent revision floor, scoped reopen/quarantine/retirement using both submission and identity key dependencies, scope/project integrity fault detection for missing/duplicate/remapped/cross-scope identity, link, cycle, submission, store, and usage references, an optional trusted per-scope checkpoint digest, single-open-scope gating for processing and visibility, processor index verification, logical expiry projection, legacy-zero fallback, tombstones, and deterministic recovery manifests.
+- `fixtures.sql`, `seed.sql`, `mapping_seed.sql`, and `test_*.sql`: external synthetic inputs, isolated role setup, positive tests, and negative controls. Fixture/policy tables are excluded from `pg_dump` and reloaded from external input after restore. `verify.sh` runs a separate disposable `mapping` database for the four-scope recovery controls; each corruption case runs in a transaction that rolls back.
 
-A definitive release marks links `released`; it does not delete their evidence. Scope erasure is simulated only by retirement and read/write/process/delivery closure. There are no `DELETE`, `TRUNCATE`, physical TTL, or real erasure statements.
+A definitive release marks links `released`; it does not delete their evidence. Scope erasure is simulated only by retirement and read/write/process/delivery closure. The admission/recovery model and schema emit no `DELETE`, `TRUNCATE`, physical TTL, or real erasure statements; only the isolated corruption controls in `test_mapping_recovery.sql` inject and roll back test-only deletes and transactional constraint drops in the disposable mapping database.
 
 ## Executable coverage
 
@@ -71,10 +71,18 @@ The suite proves, for these synthetic fixtures:
 14. A correctly signed old policy is rejected by an independent minimum revision. A modified policy fails authentication. NULL/empty policies, signatures, revisions, floors, keys, and malformed key-version lists fail without recovery-state changes.
 15. Missing or wrong old keys fail known answers and quarantine dependent scopes. NULL manifest decisions, NULL/empty/invalid version arrays, nonexistent scopes, and incomplete dependencies stay closed. Both submission and identity versions are checked.
 16. Correct independent keys and manifest checks reopen eligible scopes; retired scopes stay closed. Pending uncertainty survives restore without automatic release.
+17. Clean four-scope fixtures across two projects and two environments, including one UUID shared across all four scopes, have no integrity faults and open only with a matching expected checkpoint digest; malformed and wrong digests quarantine.
+18. Missing identity, link, cycle, scope row, or submission and duplicate identity, link, or scope rows quarantine every affected scope and deny admission, processing, and visibility with unchanged mapping rows; unaffected scopes still open with two own events. A duplicate scope row with mixed open/closed state is probed before `open_restored_scope` normalizes it, proving all three entry points fail closed.
+19. Remapped and cross-tenant link/cycle/identity/submission/store/usage references are detected in both directions, close every affected scope (including shared project-usage scopes), and leave no cross-tenant charge, visibility, or replay. Cross-tenant `latest_cycle` no longer admits as `duplicate_success`.
+20. Valid-format cross-tenant digest substitution leaves structural checks clean and is quarantined when the trusted expected checkpoint digest is supplied; runtime processing still rejects content mismatch as `admission_conflict`.
 
 ## Limits and open decisions
 
-- Independent review was interrupted by quota limits and **has not approved** the initial prototype or these fixes. This run is implementation self-verification, not reviewer acceptance.
+- Independent review was interrupted by quota limits and **has not approved** the initial prototype or these fixes. Scope-mapping recovery controls are implementation self-verification; independent reproduction has not run.
+- The text layout has no integer scope map. Compact-map corruption and immutable bidirectional mapping through restore are not implemented or tested.
+- Checkpoint digests for the mapping controls are synthetic externally supplied expectations, not authenticated custody or historical coverage. Without the optional expected digest, structurally consistent digest substitution is not detected by recovery, though processing rejects content mismatch.
+- Cross-store PostgreSQL/ClickHouse/JetStream checkpoint recovery is not implemented or reproduced; C3 remains unverified and no broker, ClickHouse, KMS, outbound-suppression, or independent failure-domain evidence is claimed.
+- Scope-integrity queries are correctness fixtures only; their production-scale cost, WAL/backup impact, and latency were not measured.
 - This is a correctness prototype, not C0 completion, a capacity benchmark, an independent reproduction, or a production readiness claim. No p50/p95/p99, representative workload, WAL/replication, or host-capacity evidence is produced.
 - Only candidate A is encoded. No production burst, monthly entitlement, retention interval, deletion, online shadow, enforcement, or self-serve registration is selected.
 - No real JetStream delivery window, ClickHouse merge/TTL, SDK retry/CORS behavior, usage API, Console, OIDC, outbound notifications, cross-store snapshot, RPO/RTO, or deployment is tested.

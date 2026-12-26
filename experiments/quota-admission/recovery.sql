@@ -96,11 +96,402 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION quota.scope_integrity_faults(
+  p_project text,
+  p_environment text
+) RETURNS SETOF text
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT DISTINCT fault
+  FROM (
+    SELECT 'missing_scope' AS fault
+    WHERE NOT EXISTS (
+      SELECT 1 FROM quota.scope_recovery
+      WHERE project = p_project AND environment = p_environment
+    )
+    UNION ALL
+    SELECT 'duplicate_scope'
+    WHERE (
+      SELECT count(*) FROM quota.scope_recovery
+      WHERE project = p_project AND environment = p_environment
+    ) > 1
+    UNION ALL
+    SELECT 'duplicate_submission'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.submissions
+      WHERE project = p_project AND environment = p_environment
+      GROUP BY project, environment, submission_id HAVING count(*) > 1
+    )
+    UNION ALL
+    SELECT 'duplicate_cycle'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.cycles
+      WHERE project = p_project AND environment = p_environment
+      GROUP BY project, environment, submission_id, cycle_seq HAVING count(*) > 1
+    )
+    UNION ALL
+    SELECT 'duplicate_identity'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_index
+      WHERE project = p_project AND environment = p_environment
+      GROUP BY project, environment, event_id HAVING count(*) > 1
+    )
+    UNION ALL
+    SELECT 'duplicate_link'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_links
+      WHERE project = p_project AND environment = p_environment
+      GROUP BY project, environment, event_id, cycle_id HAVING count(*) > 1
+    )
+    UNION ALL
+    SELECT 'duplicate_store'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_store
+      WHERE project = p_project AND environment = p_environment
+      GROUP BY project, environment, event_id HAVING count(*) > 1
+    )
+    UNION ALL
+    SELECT 'identity_state_time_mismatch'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_index
+      WHERE project = p_project AND environment = p_environment
+        AND ((state = 'released' AND first_ms IS NOT NULL)
+          OR (state <> 'released' AND first_ms IS NULL))
+    )
+    UNION ALL
+    SELECT 'identity_invalid_epoch'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_index
+      WHERE project = p_project AND environment = p_environment
+        AND (epoch < 0
+          OR (epoch = 0 AND (first_ms IS DISTINCT FROM 0 OR state = 'released')))
+    )
+    UNION ALL
+    SELECT 'identity_epoch_missing'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_index i
+      WHERE i.project = p_project AND i.environment = p_environment AND i.epoch > 0
+        AND NOT EXISTS (SELECT 1 FROM quota.cycles c WHERE c.cycle_id = i.epoch)
+    )
+    UNION ALL
+    SELECT 'identity_epoch_cross_scope'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_index i
+      JOIN quota.cycles c ON c.cycle_id = i.epoch
+      WHERE i.project = p_project AND i.environment = p_environment AND i.epoch > 0
+        AND (c.project <> i.project OR c.environment <> i.environment)
+    )
+    UNION ALL
+    SELECT 'foreign_identity_references_cycle'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.cycles c
+      JOIN quota.event_index i ON i.epoch = c.cycle_id
+      WHERE c.project = p_project AND c.environment = p_environment AND i.epoch > 0
+        AND (i.project <> c.project OR i.environment <> c.environment)
+    )
+    UNION ALL
+    SELECT 'link_cycle_missing'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_links l
+      WHERE l.project = p_project AND l.environment = p_environment
+        AND NOT EXISTS (SELECT 1 FROM quota.cycles c WHERE c.cycle_id = l.cycle_id)
+    )
+    UNION ALL
+    SELECT 'link_cycle_cross_scope'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_links l
+      JOIN quota.cycles c ON c.cycle_id = l.cycle_id
+      WHERE l.project = p_project AND l.environment = p_environment
+        AND (c.project <> l.project OR c.environment <> l.environment)
+    )
+    UNION ALL
+    SELECT 'link_without_identity'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_links l
+      WHERE l.project = p_project AND l.environment = p_environment
+        AND NOT EXISTS (
+          SELECT 1 FROM quota.event_index i
+          WHERE i.project = l.project AND i.environment = l.environment AND i.event_id = l.event_id
+        )
+    )
+    UNION ALL
+    SELECT 'active_link_epoch_mismatch'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_links l
+      JOIN quota.event_index i
+        ON i.project = l.project AND i.environment = l.environment AND i.event_id = l.event_id
+      WHERE l.project = p_project AND l.environment = p_environment
+        AND l.state = 'active' AND l.epoch <> i.epoch
+    )
+    UNION ALL
+    SELECT 'cycle_link_count_mismatch'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.cycles c
+      WHERE c.project = p_project AND c.environment = p_environment
+        AND (SELECT count(*) FROM quota.event_links l
+             WHERE l.cycle_id = c.cycle_id
+               AND l.project = c.project AND l.environment = c.environment) <> c.reserved_events
+    )
+    UNION ALL
+    SELECT 'foreign_link_references_cycle'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_links l
+      JOIN quota.cycles c ON c.cycle_id = l.cycle_id
+      WHERE c.project = p_project AND c.environment = p_environment
+        AND (l.project <> c.project OR l.environment <> c.environment)
+    )
+    UNION ALL
+    SELECT 'foreign_link_references_identity'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_links l
+      JOIN quota.event_index i
+        ON i.event_id = l.event_id AND i.project = p_project AND i.environment = p_environment
+      WHERE (l.project <> i.project OR l.environment <> i.environment)
+        AND (
+          NOT EXISTS (
+            SELECT 1 FROM quota.event_index own
+            WHERE own.project = l.project AND own.environment = l.environment
+              AND own.event_id = l.event_id
+          )
+          OR (i.epoch > 0 AND l.epoch = i.epoch)
+        )
+    )
+    UNION ALL
+    SELECT 'submission_latest_cycle_missing'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.submissions s
+      WHERE s.project = p_project AND s.environment = p_environment
+        AND (s.latest_cycle IS NULL OR NOT EXISTS (
+          SELECT 1 FROM quota.cycles c WHERE c.cycle_id = s.latest_cycle
+        ))
+    )
+    UNION ALL
+    SELECT 'submission_latest_cycle_cross_scope'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.submissions s
+      JOIN quota.cycles c ON c.cycle_id = s.latest_cycle
+      WHERE s.project = p_project AND s.environment = p_environment
+        AND (c.project <> s.project OR c.environment <> s.environment)
+    )
+    UNION ALL
+    SELECT 'submission_latest_cycle_mismatch'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.submissions s
+      JOIN quota.cycles c ON c.cycle_id = s.latest_cycle
+      WHERE s.project = p_project AND s.environment = p_environment
+        AND c.project = s.project AND c.environment = s.environment
+        AND (c.submission_id <> s.submission_id OR c.cycle_seq <> s.cycle_seq)
+    )
+    UNION ALL
+    SELECT 'foreign_submission_references_cycle'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.submissions s
+      JOIN quota.cycles c ON c.cycle_id = s.latest_cycle
+      WHERE c.project = p_project AND c.environment = p_environment
+        AND (s.project <> c.project OR s.environment <> c.environment)
+    )
+    UNION ALL
+    SELECT 'cycle_submission_missing'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.cycles c
+      WHERE c.project = p_project AND c.environment = p_environment
+        AND NOT EXISTS (
+          SELECT 1 FROM quota.submissions s
+          WHERE s.project = c.project AND s.environment = c.environment
+            AND s.submission_id = c.submission_id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM quota.submissions s
+          WHERE s.submission_id = c.submission_id
+            AND (s.project <> c.project OR s.environment <> c.environment)
+        )
+    )
+    UNION ALL
+    SELECT 'cycle_submission_cross_scope'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.cycles c
+      WHERE c.project = p_project AND c.environment = p_environment
+        AND NOT EXISTS (
+          SELECT 1 FROM quota.submissions s
+          WHERE s.project = c.project AND s.environment = c.environment
+            AND s.submission_id = c.submission_id
+        )
+        AND EXISTS (
+          SELECT 1 FROM quota.submissions s
+          WHERE s.submission_id = c.submission_id
+            AND (s.project <> c.project OR s.environment <> c.environment)
+        )
+    )
+    UNION ALL
+    SELECT 'foreign_cycle_references_submission'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.submissions s
+      JOIN quota.cycles c ON c.submission_id = s.submission_id
+      WHERE s.project = p_project AND s.environment = p_environment
+        AND (c.project <> s.project OR c.environment <> s.environment)
+    )
+    UNION ALL
+    SELECT 'store_without_identity'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_store s
+      WHERE s.project = p_project AND s.environment = p_environment
+        AND NOT EXISTS (
+          SELECT 1 FROM quota.event_index i
+          WHERE i.project = s.project AND i.environment = s.environment AND i.event_id = s.event_id
+        )
+    )
+    UNION ALL
+    SELECT 'store_admitted_time_mismatch'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_store s
+      JOIN quota.event_index i
+        ON i.project = s.project AND i.environment = s.environment AND i.event_id = s.event_id
+      WHERE s.project = p_project AND s.environment = p_environment
+        AND i.first_ms IS DISTINCT FROM s.admitted_at_ms
+    )
+    UNION ALL
+    SELECT 'foreign_store_references_identity'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.event_store s
+      JOIN quota.event_index i
+        ON i.event_id = s.event_id AND i.project = p_project AND i.environment = p_environment
+      WHERE (s.project <> i.project OR s.environment <> i.environment)
+        AND NOT EXISTS (
+          SELECT 1 FROM quota.event_index own
+          WHERE own.project = s.project AND own.environment = s.environment
+            AND own.event_id = s.event_id
+        )
+    )
+  ) faults
+  ORDER BY fault;
+$$;
+
+CREATE OR REPLACE FUNCTION quota.project_integrity_faults(
+  p_project text
+) RETURNS SETOF text
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT DISTINCT fault
+  FROM (
+    SELECT 'duplicate_project_usage' AS fault
+    WHERE EXISTS (
+      SELECT 1 FROM quota.project_usage
+      WHERE project = p_project
+      GROUP BY project, period_start HAVING count(*) > 1
+    )
+    UNION ALL
+    SELECT 'project_usage_mismatch'
+    WHERE EXISTS (
+      SELECT 1
+      FROM (
+        SELECT period_start FROM quota.project_usage WHERE project = p_project
+        UNION
+        SELECT period_start FROM quota.cycles WHERE project = p_project
+      ) periods
+      LEFT JOIN (
+        SELECT period_start,
+          sum(reserved_events)::bigint AS events,
+          sum(reserved_bytes)::bigint AS bytes
+        FROM quota.cycles
+        WHERE project = p_project AND state IN ('publishing', 'uncertain', 'confirmed')
+        GROUP BY period_start
+      ) expected USING (period_start)
+      LEFT JOIN (
+        SELECT period_start,
+          coalesce(sum(reserved_events), 0)::bigint AS events,
+          coalesce(sum(reserved_bytes), 0)::bigint AS bytes
+        FROM quota.project_usage
+        WHERE project = p_project
+        GROUP BY period_start
+      ) actual USING (period_start)
+      WHERE coalesce(expected.events, 0) <> coalesce(actual.events, 0)
+        OR coalesce(expected.bytes, 0) <> coalesce(actual.bytes, 0)
+    )
+  ) faults
+  ORDER BY fault;
+$$;
+
+CREATE OR REPLACE FUNCTION quota.scope_checkpoint_digest(
+  p_project text,
+  p_environment text
+) RETURNS text
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT encode(sha256(convert_to(coalesce(string_agg(line, E'\n' ORDER BY line), ''), 'UTF8')), 'hex')
+  FROM (
+    SELECT 'scope|' || to_jsonb(r)::text AS line
+    FROM (
+      SELECT project, environment, required_key_versions
+      FROM quota.scope_recovery
+      WHERE project = p_project AND environment = p_environment
+    ) r
+    UNION ALL
+    SELECT 'submission|' || to_jsonb(s)::text
+    FROM (
+      SELECT project, environment, submission_id, batch_digest, digest_key_version,
+        latest_cycle, cycle_seq
+      FROM quota.submissions
+      WHERE project = p_project AND environment = p_environment
+    ) s
+    UNION ALL
+    SELECT 'cycle|' || to_jsonb(c)::text
+    FROM (
+      SELECT cycle_id, project, environment, submission_id, cycle_seq, period_start,
+        candidate_ms, reserved_events, reserved_bytes, state, sticky_uncertainty,
+        fence, attempt_token, lease_expires_at, positive_evidence
+      FROM quota.cycles
+      WHERE project = p_project AND environment = p_environment
+    ) c
+    UNION ALL
+    SELECT 'attempt|' || to_jsonb(a)::text
+    FROM (
+      SELECT c.project, c.environment, a.cycle_id, a.fence, a.attempt_token,
+        a.outcome, a.positive_evidence, a.updated_at
+      FROM quota.attempts a
+      JOIN quota.cycles c ON c.cycle_id = a.cycle_id
+      WHERE c.project = p_project AND c.environment = p_environment
+    ) a
+    UNION ALL
+    SELECT 'identity|' || to_jsonb(i)::text
+    FROM (
+      SELECT project, environment, event_id, digest, digest_key_version, epoch,
+        first_ms, state, tombstone, tombstone_ms
+      FROM quota.event_index
+      WHERE project = p_project AND environment = p_environment
+    ) i
+    UNION ALL
+    SELECT 'link|' || to_jsonb(l)::text
+    FROM (
+      SELECT project, environment, event_id, epoch, cycle_id, state
+      FROM quota.event_links
+      WHERE project = p_project AND environment = p_environment
+    ) l
+    UNION ALL
+    SELECT 'store|' || to_jsonb(s)::text
+    FROM (
+      SELECT project, environment, event_id, payload, admitted_at_ms, processed_at_ms
+      FROM quota.event_store
+      WHERE project = p_project AND environment = p_environment
+    ) s
+    UNION ALL
+    SELECT 'usage|' || to_jsonb(u)::text
+    FROM (
+      SELECT project, period_start, reserved_events, reserved_bytes
+      FROM quota.project_usage
+      WHERE project = p_project
+    ) u
+  ) lines;
+$$;
+
 CREATE OR REPLACE FUNCTION quota.open_restored_scope(
   p_project text,
   p_environment text,
   p_available_versions integer[],
-  p_manifest_matches boolean
+  p_manifest_matches boolean,
+  p_expected_manifest text DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql
 AS $$
@@ -109,8 +500,16 @@ DECLARE
   v_required integer[];
   v_policy_revision bigint;
   v_policy_minimum bigint;
+  v_scope_rows integer;
 BEGIN
   IF nullif(btrim(p_project), '') IS NULL OR nullif(btrim(p_environment), '') IS NULL THEN
+    RETURN 'quarantined';
+  END IF;
+  SELECT count(*) INTO v_scope_rows FROM quota.scope_recovery
+  WHERE project = p_project AND environment = p_environment;
+  IF v_scope_rows <> 1 THEN
+    UPDATE quota.scope_recovery SET is_open = false
+    WHERE project = p_project AND environment = p_environment;
     RETURN 'quarantined';
   END IF;
   SELECT * INTO v_scope FROM quota.scope_recovery
@@ -192,6 +591,22 @@ BEGIN
     RETURN 'quarantined';
   END IF;
 
+  IF p_expected_manifest IS NOT NULL THEN
+    IF p_expected_manifest !~ '^[0-9a-f]{64}$'
+      OR quota.scope_checkpoint_digest(p_project, p_environment) IS DISTINCT FROM p_expected_manifest THEN
+      UPDATE quota.scope_recovery SET is_open = false
+      WHERE project = p_project AND environment = p_environment;
+      RETURN 'quarantined';
+    END IF;
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM quota.scope_integrity_faults(p_project, p_environment))
+    OR EXISTS (SELECT 1 FROM quota.project_integrity_faults(p_project)) THEN
+    UPDATE quota.scope_recovery SET is_open = false
+    WHERE project = p_project AND environment = p_environment;
+    RETURN 'quarantined';
+  END IF;
+
   UPDATE quota.scope_recovery SET is_open = true
   WHERE project = p_project AND environment = p_environment;
   RETURN 'open';
@@ -209,9 +624,13 @@ AS $$
   FROM quota.event_store s
   JOIN quota.event_index i USING (project, environment, event_id)
   CROSS JOIN quota.retention_state r
-  JOIN quota.scope_recovery recovery USING (project, environment)
+  JOIN (
+    SELECT project, environment
+    FROM quota.scope_recovery
+    GROUP BY project, environment
+    HAVING count(*) = 1 AND bool_and(is_open)
+  ) recovery USING (project, environment)
   WHERE s.project = p_project AND s.environment = p_environment
-    AND recovery.is_open
     AND NOT EXISTS (
       SELECT 1 FROM quota.retired_scopes retired
       WHERE retired.project = s.project AND retired.environment = s.environment
@@ -257,10 +676,11 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'scope_retired';
   END IF;
-  IF NOT coalesce((
-    SELECT is_open FROM quota.scope_recovery
+  IF NOT (
+    SELECT count(*) = 1 AND bool_and(is_open)
+    FROM quota.scope_recovery
     WHERE project = p_project AND environment = p_environment
-  ), false) THEN
+  ) THEN
     RAISE EXCEPTION 'recovery_closed';
   END IF;
   SELECT legacy_cutover_ms, candidate_interval_ms, recovery_floor_ms
