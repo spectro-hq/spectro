@@ -619,6 +619,8 @@ CREATE OR REPLACE FUNCTION quota.visible_count(
   p_now_ms bigint
 ) RETURNS bigint
 LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog
 AS $$
   SELECT count(*)::bigint
   FROM quota.event_store s
@@ -640,6 +642,7 @@ AS $$
         + r.candidate_interval_ms > greatest(p_now_ms, r.recovery_floor_ms)
     AND NOT (i.tombstone AND coalesce(i.tombstone_ms, 0) <= greatest(p_now_ms, r.recovery_floor_ms));
 $$;
+REVOKE ALL ON FUNCTION quota.visible_count(text, text, bigint) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION quota.processor_apply(
   p_project text,

@@ -135,6 +135,71 @@ Independent review at `29238cf` found `visible_count` pre-filtered `WHERE is_ope
 
 This run covers only the synthetic PostgreSQL text-scope model. It is not independent reproduction, C0 completion, capacity/latency evidence, or production acceptance. Cross-store PostgreSQL/ClickHouse/JetStream checkpoint recovery was not reproduced and remains unverified.
 
+## Caller-role visibility permission fix
+
+- Date: 2026-12-26
+- Baseline: `263718d45f80aa48d9e30d4a98cb36ea47f1b45e`
+- Command: `./experiments/quota-admission/run.sh`
+- Database: PostgreSQL 18.6 from local `postgres:18-alpine` (`sha256:6def1cb8d5ffa3443c527419cc13f395ab328c27bf90fcb1e80831aae4103bc3`)
+- Docker server: 29.8.2; Node.js v24.24.0; pnpm 12.3.4
+- Host: OrbStack on macOS Darwin 27.4.0 arm64; fresh container limited to 2 CPUs and 1 GiB with `--network none`, read-only root, no host mounts, and no credentials.
+
+Independent QA found that `quota_caller` had `EXECUTE` on `quota.visible_count(text, text, bigint)`, but `visible_count` was `LANGUAGE sql` without `SECURITY DEFINER` or a pinned `search_path`, so calling it as the executable role failed on the first private table. A fresh disposable-container probe reproduced the finding before any change:
+
+```text
+ visible_count | f | (empty proconfig) | postgres | {=X/postgres,postgres=X/postgres,quota_caller=X/postgres}
+closed scope as postgres: 0
+open clean scope as postgres: 2
+clean open scope as quota_caller: ERROR: permission denied for table event_store
+closed scope as quota_caller: ERROR: permission denied for table event_store
+CONTEXT: SQL function "visible_count" statement 1
+```
+
+Direct reads of `quota.event_store`, `quota.event_index`, `quota.scope_recovery`, `quota.retention_state`, and `quota.retired_scopes` as `quota_caller` also failed with permission denied.
+
+The minimal-privilege fix keeps `quota_caller` table-less: `quota.visible_count` is now `SECURITY DEFINER` with `SET search_path = pg_catalog`, and its `PUBLIC` execute privilege is revoked while the explicit `quota_caller` grant remains. Every relation in the function body is schema-qualified and only built-in `pg_catalog` functions and operators are used.
+
+`test_caller.sql` adds 40 real-role assertions executed in the disposable `mapping` database as `quota_caller` inside a rolled-back transaction:
+
+- function metadata is `SECURITY DEFINER` with `search_path=pg_catalog`, is not executable by `PUBLIC`, and `quota_caller` has no `SELECT`/`INSERT`/`UPDATE`/`DELETE`/`TRUNCATE` privilege on any base table in schema `quota`;
+- all four closed scopes return `0`, and direct `SELECT` of all 15 private tables in schema `quota` is denied with `insufficient_privilege`;
+- opening only `prj_mapping_alpha/production` makes that scope return `2` while the other three remain `0`;
+- opening all four clean scopes returns `2` per scope (the shared UUID does not leak across scopes), an unknown scope returns `0`, and a caller-controlled session `search_path` cannot redirect the function;
+- exact-duplicate open scope rows and mixed open/closed duplicate scope rows both return `0` while unaffected clean scopes remain readable.
+
+After the fix the same isolated probe reports:
+
+```text
+ visible_count | t | {search_path=pg_catalog} | postgres | {postgres=X/postgres,quota_caller=X/postgres}
+clean open scope as quota_caller: 2
+closed scope as quota_caller: 0
+direct table reads as quota_caller: permission denied for table event_store
+```
+
+The full suite exited **0** with `PASS - all isolated synthetic quota admission and recovery checks passed` and 353 SQL `ok -` assertion lines (364 visible `ok -` lines including 11 harness status lines), including the 40 new caller-role assertions. The original fixture database summary remained unchanged:
+
+```text
+ identities | links | cycles | attempts | uncertain_cycles | identity_bytes | link_bytes
+------------+-------+--------+----------+------------------+----------------+------------
+        220 |   223 |     23 |       26 |                1 |         147456 |      90112
+```
+
+Observed archive/recovery output (archive size and hashes vary with concurrent race winners):
+
+```text
+pg_dump archive bytes: 107328
+ok - deterministic database manifest survives real pg_dump/pg_restore: 763cd89df3b5539af5baeab0889f6d3cae6ba0d995787ce7db3607fc91bcbfc3
+ok - recovery projection detects missing_link: 7bc4efbf2aaffcf67442ccf36e00a01789b927930ae464e1d6aa5d724315f67b
+ok - recovery projection detects missing_identity: dc6e03021e0fa33fa058e740ef43857d279a31e1580165d277f2dea025e3d297
+ok - recovery projection detects lost_uncertainty: f339e7f73f46a6502a307c22743e1ac2a29b1e121ac3951c29b2449f624d71c3
+ok - recovery projection detects renewed_anchor: dd1ab5792fd75c7000943a9163ecc686ddafef3a0be86c9048d08b0e9ab7b727
+ok - fault projections never mutate restored rows
+ok - independent minimum revision rejects correctly signed old policy
+ok - modified recovery policy fails authentication
+```
+
+Limits: this is implementation self-verification in the synthetic PostgreSQL prototype, without independent review or reproduction. `visible_count` and the other definer functions remain owned by the prototype superuser; dedicated least-privilege owner roles, full schema-function ACL hardening beyond `visible_count`, and production role boundaries were not designed or tested. No production code, service, migration, deployment, online shadow, or external data was touched.
+
 ## Failed development runs retained
 
 These failures occurred before the passing run; none was counted as evidence of correct behavior.
