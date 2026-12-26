@@ -229,6 +229,13 @@ sampler_stop 'admission-measured'
 end_interval
 source_wal_snapshot 'after-admission-measured'
 
+# Capture post-load storage before lookup work. Exact row-count scans can set
+# hint bits, so this inspection has its own timed WAL interval and boundary.
+begin_interval 'storage_after_load_inspection'
+source_storage_snapshot 'after-load'
+end_interval
+source_wal_snapshot 'after-load-storage'
+
 # Planner statistics for the prototype tables before lookup measurement.
 begin_interval 'analyze_before_lookup'
 spsql -q -d capacity_source -c "
@@ -253,11 +260,10 @@ sampler_stop 'lookup-measured'
 end_interval
 source_wal_snapshot 'after-lookup-measured'
 
-# Storage capture and state verification before reporting timing. Exact row
-# counts scan every table and may set hint bits; their WAL is attributed to
-# verification_overhead rather than to the measured lookup interval.
+# Post-lookup storage capture and state verification before reporting timing.
+# Exact row counts scan every table and may set hint bits; their WAL is
+# attributed to verification_overhead rather than to the measured lookup interval.
 begin_interval 'verification_overhead'
-source_storage_snapshot 'after-load'
 source_storage_snapshot 'after-lookup'
 spsql -q -d capacity_source -f "$payload/capacity_state.sql" > "$evidence/assertions-state.log" 2>&1
 if runner_psql -qAt -d capacity_source -c 'SELECT * FROM quota.event_index;' \

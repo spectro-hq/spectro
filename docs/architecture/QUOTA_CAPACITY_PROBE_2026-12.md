@@ -1,17 +1,24 @@
 # Issue #22 - Offline synthetic quota capacity probe
 
-2026-12-26 · baseline `2bd9d65433e72bd8f0d2352be1f2b197b6981944` plus the working-tree
-`experiments/quota-capacity` additions · [method](./QUOTA_CAPACITY_METHOD_2026-12.md) ·
+2026-12-26 · baseline `56963210b5a083e94d3d74a3ac83b4cc4f451bed` plus the QA-fix and follow-up
+accuracy working-tree changes to `verify-capacity.sh`, `model.mjs` and `model-validation.mjs`
+(earlier runs are preserved at `evidence/2026-12-26-full` and `evidence/2026-12-26-qa-fixes`) ·
+[method](./QUOTA_CAPACITY_METHOD_2026-12.md) ·
 [experiment README](../../experiments/quota-capacity/README.md) ·
 [observed results](../../experiments/quota-capacity/RESULTS.md) ·
-[raw evidence](../../experiments/quota-capacity/evidence/2026-12-26-full/summary.md) ·
+[raw post-fix evidence](../../experiments/quota-capacity/evidence/2026-12-26-qa-followup/summary.md) ·
+[evidence provenance](../../experiments/quota-capacity/evidence/README.md) ·
 [ADR-067 (Proposed)](../adr/ADR-067_PROJECT_QUOTAS_AND_CLICKHOUSE_TTL.md)
 
-**Status: implementation self-verification and raw offline measurements only.** One full synthetic
-run passed all state, churn, backup, restore and cleanup assertions. Independent review,
-reproduction, owner budget acceptance, intended-host C1 testing and cross-store C3 recovery remain
-open. No numeric production ceiling is selected, and no PR2, retention, online shadow,
-enforcement, deployment, registration, or production capacity claim is made.
+**Status: implementation self-verification and raw offline measurements only.** One full
+post-QA-fix follow-up synthetic rerun passed all state, churn, backup, restore and cleanup
+assertions.
+Independent review, reproduction, owner budget acceptance, intended-host C1 testing and cross-store
+C3 recovery remain open. No numeric production ceiling is selected, and no PR2, retention, online
+shadow, enforcement, deployment, registration, or production capacity claim is made. Independent
+QA at `3ee144d` reported three issues in the earlier evidence; the QA follow-up section below
+records the fixes, and the pre-fix evidence directory remains untouched rather than being
+relabeled.
 
 ## What was measured
 
@@ -57,40 +64,51 @@ wide-burst profile; it is not production capacity or latency evidence.
 
 | Measurement                         | Observed result                                                                                                                                                                                                                                                                    |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Admission latency (2,628 measured)  | 9.02 s, 291.353/s; p50 7.874 ms, p95 34.821 ms, p99 50.291 ms, max 158.585 ms; 20 warm-up ops excluded                                                                                                                                                                             |
-| Lookup latency (1,280 measured)     | 0.32 s, 4,000.000/s; p50 0.409 ms, p95 0.902 ms, p99 1.636 ms, max 46.615 ms; after explicit `ANALYZE` interval                                                                                                                                                                    |
-| Lock waits / saturation (admission) | 144 samples: 130 with lock waiters, max 3 waiters; max 4 active clients vs 100 `max_connections` (4%, unsaturated)                                                                                                                                                                 |
+| Admission latency (2,628 measured)  | 8.60 s, 305.581/s; p50 7.467 ms, p95 34.937 ms, p99 50.314 ms, max 189.757 ms; 20 warm-up ops excluded; zero-microsecond samples 0/2,628                                                                                                                                           |
+| Lookup latency (1,280 measured)     | 0.22 s, 5,818.182/s; p50 0.386 ms, p95 0.769 ms, p99 1.110 ms, max 45.198 ms; after explicit `ANALYZE` interval; zero-microsecond samples 3/1,280 (0.23%)                                                                                                                          |
+| Lock waits / saturation (admission) | 133 samples: 121 with lock waiters, max 3 waiters; max 4 active clients vs 100 `max_connections` (4%, unsaturated)                                                                                                                                                                 |
 | Compacted quota schema (127.1k IDs) | 58,499,072 bytes (55.789 MiB): 38,060,032 table + 20,439,040 index; identities 32,866,304; links 24,117,248                                                                                                                                                                        |
-| Pre-maintenance (after load) schema | 97,124,352 bytes (92.625 MiB); after churn 97,837,056 bytes; after `VACUUM (ANALYZE)` 98,050,048 bytes (still ~1.68× compacted)                                                                                                                                                    |
-| Admission WAL (full load, LSN)      | 156,959,784 bytes (149.689 MiB) LSN advance over 9.13 s; `pg_stat_wal` 155,221,449 bytes                                                                                                                                                                                           |
-| Lookup WAL (1,280 lookups, LSN)     | 543,600 bytes (~425 bytes/request) including unlogged-progress commit records and fresh-row hint-bit effects                                                                                                                                                                       |
-| `VACUUM (FULL)` WAL (LSN)           | 56,315,872 bytes (53.707 MiB) for the rewrite/compaction; recorded separately, not a routine step                                                                                                                                                                                  |
-| Backup archive                      | 6,070,567 bytes (5.789 MiB), SHA-256 `4ca3c0754c754b6ddcedb8dc716d4462fbffa2e4f4bcaadb6adad6f1b6d43315`, mode 600; 87 TOC lines; no harness schema                                                                                                                                 |
-| Parallel restore (`-j 2`, local)    | 1.71 s; manifest and state summaries equal; 3 open scopes, 200 pending and 300 uncertain identities, 5,000 tombstones preserved; restored quota schema 59,056,128 bytes (1.0095× source)                                                                                           |
-| Restore peak combined storage       | 555,315,200 bytes (529.590 MiB) = source PGDATA 381,608 KiB (includes WAL/base) + target PGDATA 154,760 KiB + archive 5,932 KiB + scratch 0; quota-only sum (source schema + archive + restored schema) 123,625,767 bytes (117.899 MiB); target backend temp sort 17,473,536 bytes |
-| Per-row measured (table+index)      | identity 258.586 B, link 187.683 B, cycle 408.657 B, submission 365.771 B, attempt 219.877 B; fixed policy state 204,800 B                                                                                                                                                         |
+| Pre-maintenance (after load) schema | 96,575,488 bytes (92.102 MiB); after churn 97,288,192 bytes; after `VACUUM (ANALYZE)` 97,501,184 bytes (still ~1.67× compacted)                                                                                                                                                    |
+| Admission WAL (full load, LSN)      | 156,752,344 bytes (149.491 MiB) LSN advance over 8.71 s; `pg_stat_wal` 155,014,447 bytes                                                                                                                                                                                           |
+| Lookup WAL (1,280 lookups, LSN)     | 22,848 bytes (~18 bytes/request) after the pre-lookup after-load storage inspection; includes unlogged-progress commit records. Short `storage_after_load_inspection` interval reported LSN 500,144 vs delayed `pg_stat_wal` 671,184 bytes (async counter lag caveat)              |
+| `VACUUM (FULL)` WAL (LSN)           | 56,315,464 bytes (53.707 MiB) for the rewrite/compaction; recorded separately, not a routine step                                                                                                                                                                                  |
+| Backup archive                      | 6,070,619 bytes (5.789 MiB), SHA-256 `7d233372d6b952bb65df1727cd3a6f7084137e2911aa27f3b4a790b279870d62`, mode 600; 87 TOC lines; no harness schema                                                                                                                                 |
+| Parallel restore (`-j 2`, local)    | 1.70 s; manifest and state summaries equal; 3 open scopes, 200 pending and 300 uncertain identities, 5,000 tombstones preserved; restored quota schema 59,056,128 bytes (1.0095× source)                                                                                           |
+| Restore peak combined storage       | 549,359,616 bytes (523.910 MiB) = source PGDATA 381,520 KiB (includes WAL/base) + target PGDATA 149,032 KiB + archive 5,932 KiB + scratch 0; quota-only sum (source schema + archive + restored schema) 123,625,819 bytes (117.899 MiB); target backend temp sort 17,473,536 bytes |
+| Per-row measured (table+index)      | identity 258.586 B, link 187.683 B, cycle 408.657 B, submission 365.771 B, attempt 219.877 B; fixed policy state 204,800 B + fixed empty `event_store` placeholder 16,384 B                                                                                                        |
 
 Pending and uncertain records are included in all table/index totals and broken out separately:
 200 pending identities (35,400 `pg_column_size` tuple bytes), 300 uncertain identities (53,700
 tuple bytes), 2 publishing + 3 uncertain cycles, and 2 publishing + 2 uncertain + 1 stale_ack
-attempts. Without `ANALYZE`, the exploratory lookup run measured p50 80.096 ms / p95 88.951 ms /
-p99 96.290 ms (1,280 samples, 17.63 s); the timed `analyze_before_lookup` stage is disclosed with
-the reported lookup latency.
+attempts. Without `ANALYZE`, an earlier exploratory run measured p50 80.096 ms / p95 88.951 ms /
+p99 96.290 ms (1,280 samples, 17.63 s); that pre-fix observation is retained, and the reported
+lookup latency above follows the timed `analyze_before_lookup` stage. The `after-load` storage
+snapshot is captured immediately after admission and validated against the `wal-after-load-storage`
+boundary (before `ANALYZE`/lookup; not merely before the later `before-lookup-warmup` snapshot),
+while `after-lookup` is captured after `after-lookup-measured`; their quota table/index sizes and
+row counts match. Zero-microsecond latency samples are a `pgbench` integer-microsecond
+clock-resolution-floor limitation: this follow-up rerun recorded 0/2,628 admission and 3/1,280
+(0.23%) lookup zero samples (earlier evidence also had `min_us = 0`). Zero samples remain in the
+sample set as valid lower-bound observations; `min_us`/`mean_us` can be slightly understated and
+sub-millisecond percentiles are resolution-limited, while throughput counts all transactions. They
+are wall-clock local-socket measurements, not CPU time.
 
 ### One-month and twelve-month arithmetic scenarios
 
 These are arithmetic extrapolations from measured per-row bytes, not forecasts or approved budgets.
 The `100k` scenarios normalize to 100,000 identities per cohort using the measured 1.011015
 link/identity ratio and ledger ratios; twelve-month scenarios assume twelve identical cohorts with
-no identity/link deletion, a fixed policy-state copy once, measured archive compression ratio,
-and fixed initdb/catalog/WAL PGDATA overhead once plus measured schema/archive scaling.
+no identity/link deletion, a fixed policy-state copy and fixed empty `event_store` placeholder once,
+measured archive compression ratio, and fixed initdb/catalog/WAL PGDATA overhead once plus measured
+schema/archive scaling. Every scenario breakdown includes the 16,384-byte `event_store` placeholder
+and sums to `ledger_bytes`.
 
 | Scenario (arithmetic where labelled) | Identities |     Links | Ledger bytes | WAL LSN bytes | Backup archive bytes | Restore target bytes | Restore peak combined bytes |
 | ------------------------------------ | ---------: | --------: | -----------: | ------------: | -------------------: | -------------------: | --------------------------: |
-| measured workload month (actual)     |    127,100 |   128,500 |   58,499,072 |   156,959,784 |            6,070,567 |           59,056,128 |                 555,315,200 |
-| measured workload ×12 arithmetic     |  1,525,200 | 1,542,000 |  699,539,388 | 1,883,517,408 |           72,592,617 |          706,200,735 |               1,904,202,051 |
-| 100k-identity month arithmetic       |    100,000 |   101,101 |   46,056,624 |   123,493,142 |            4,779,389 |           46,495,197 |                 523,200,522 |
-| 100k-identity ×12 arithmetic         |  1,200,000 | 1,213,218 |  550,428,633 | 1,481,917,709 |           57,119,092 |          555,670,077 |               1,589,087,115 |
+| measured workload month (actual)     |    127,100 |   128,500 |   58,499,072 |   156,752,344 |            6,070,619 |           59,056,128 |                 549,359,616 |
+| measured workload ×12 arithmetic     |  1,525,200 | 1,542,000 |  699,555,771 | 1,881,028,128 |           72,594,939 |          706,217,274 |               1,904,147,184 |
+| 100k-identity month arithmetic       |    100,000 |   101,101 |   46,073,008 |   123,329,932 |            4,781,130 |           46,511,737 |                 523,145,075 |
+| 100k-identity ×12 arithmetic         |  1,200,000 | 1,213,218 |  550,445,018 | 1,479,959,188 |           57,121,282 |          555,686,617 |               1,589,032,117 |
 
 Missing inputs are labelled in the model output: representative ClickHouse payload storage and
 merge/TTL behavior, WAL archiving/replication/standby and backup-version copies, managed-key
@@ -101,13 +119,38 @@ applies to event payload visibility only; identity, link, reservation, attempt a
 have no approved automatic deletion horizon here, so extrapolating 30-day payload retention into
 identity deletion would be invalid.
 
+## QA follow-up fixes
+
+Independent QA at `3ee144d` reported three issues: (1) combined `admission_total`/`lookup_total`
+WAL rates were not recomputed after `duration_s` was adjusted; (2) `after-load` and `after-lookup`
+storage snapshots were both captured after lookup; and (3) `one_month_actual.breakdown_bytes`
+omitted the 16,384-byte `event_store` placeholder while `ledger_bytes` included it. The fixes are:
+recompute both rate fields through one helper with model-level assertions; capture `after-load`
+before analyze/lookup with a dedicated `storage_after_load_inspection` WAL interval/boundary
+(`wal-after-load-storage.json`) and assert snapshot ordering plus equal quota table/index/row
+shapes; and include `event_store` in all scenario breakdowns with exact breakdown-to-ledger sum
+assertions (arithmetic ledger sums rounded components). Targeted guard regressions cover all
+three fixes and the zero-microsecond limitation.
+
+A second QA pass re-verified those fixes and requested two accuracy improvements: the `after-load`
+upper bound now checks `wal-after-load-storage` (the pre-ANALYZE boundary) rather than only
+`before-lookup-warmup`, with an exported negative test that tampers `after-load` into the ANALYZE
+window; and `per_row_bytes`/summary now explicitly list fixed empty `event_store` 16,384 B
+(`event_store_fixed`) alongside policy state 204,800 B. The duplicate summary blank line was also
+removed. Raw pre-QA-fix evidence remains at `evidence/2026-12-26-full`; the first QA-fix rerun
+remains at `evidence/2026-12-26-qa-fixes`; the follow-up rerun is at
+`evidence/2026-12-26-qa-followup`.
+
 ## Evidence boundaries and open gates
 
 - Raw observations, failed development runs, cleanup evidence (`cleanup.json`: container removed,
   no bind mounts, `--network none`, read-only root, temp workspace removed, no prune/stop), and
   reproducible commands are retained in
-  [`experiments/quota-capacity/evidence/2026-12-26-full`](../../experiments/quota-capacity/evidence/2026-12-26-full)
-  and [`RESULTS.md`](../../experiments/quota-capacity/RESULTS.md). Re-run with
+  [`experiments/quota-capacity/evidence/2026-12-26-qa-followup`](../../experiments/quota-capacity/evidence/2026-12-26-qa-followup)
+  and [`RESULTS.md`](../../experiments/quota-capacity/RESULTS.md); the earlier runs remain
+  untouched at `experiments/quota-capacity/evidence/2026-12-26-full` and
+  `experiments/quota-capacity/evidence/2026-12-26-qa-fixes` with provenance in
+  [`evidence/README.md`](../../experiments/quota-capacity/evidence/README.md). Re-run with
   `./experiments/quota-capacity/run.sh` from the repository root.
 - Failure-path retention is exercised by a real mid-run injection test:
   `QUOTA_CAPACITY_FAIL_AT=before_churn` exits 42, exports the full partial evidence archive with a

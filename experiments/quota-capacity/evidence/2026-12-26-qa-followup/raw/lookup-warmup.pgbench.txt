@@ -1,0 +1,13 @@
+pgbench (18.6)
+transaction type: /tmp/quota-capacity-payload.DnNoDA/pgbench_lookup.sql
+scaling factor: 1
+query mode: simple
+number of clients: 4
+number of threads: 2
+maximum number of tries: 1
+number of transactions per client: 5
+number of transactions actually processed: 20/20
+number of failed transactions: 0 (0.000%)
+latency average = 1.570 ms
+initial connection time = 2.903 ms
+tps = 2547.446185 (without initial connection time)

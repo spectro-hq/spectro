@@ -1,0 +1,4 @@
+2026-12-26 15:22:16.738165+00	quota_capacity_pgbench	idle	Client	ClientRead	3
+2026-12-26 15:22:16.802229+00	quota_capacity_pgbench	active			3
+2026-12-26 15:22:16.802229+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 15:22:16.889231+00	quota_capacity_pgbench	active			4
