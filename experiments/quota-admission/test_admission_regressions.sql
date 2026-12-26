@@ -80,6 +80,10 @@ SET LOCAL ROLE quota_caller;
 SELECT quota.assert_equal('executable caller receives deterministic duplicate rejection',
   '"duplicate_event_id"'::jsonb,
   quota.admit_fixture('duplicate_identical', 'key_shared_prod', '2026-03-15 00:00:00+00') -> 'status');
+RESET ROLE;
+SELECT quota.assert_equal('caller duplicate rejection leaves all admission state unchanged before rollback',
+  (SELECT state FROM quota_duplicate_snapshots WHERE label = 'before'),
+  (SELECT state FROM quota_duplicate_state));
 ROLLBACK;
 
 INSERT INTO quota_duplicate_snapshots SELECT 'after', state FROM quota_duplicate_state;
@@ -192,13 +196,14 @@ SET LOCAL TIME ZONE 'Asia/Tokyo';
 SELECT quota.assert_equal('Asia/Tokyo 2026-03-15 monthly retry_after matches UTC month boundary',
   '{"status":"rate_limited","retry_after":1468800,"scope":"project","window":"monthly","resource":"events"}'::jsonb,
   quota.admit_fixture('atomic_two', 'key_limits', '2026-03-15 00:00:00+00'));
-ROLLBACK;
 
-INSERT INTO quota_limits_snapshots SELECT 'after', state FROM quota_limits_state;
-SELECT quota.assert_equal('monthly timezone rejections leave all admission state unchanged without partial charge',
+-- Assert full state while still inside the transaction opened for the timezone
+-- requests. Nothing may roll back residual writes before these checks.
+SET LOCAL TIME ZONE 'UTC';
+SELECT quota.assert_equal('monthly timezone rejections leave all admission state unchanged before outer rollback',
   (SELECT state FROM quota_limits_snapshots WHERE label = 'before'),
-  (SELECT state FROM quota_limits_snapshots WHERE label = 'after'));
-SELECT quota.assert_equal('monthly timezone rejections create no cycles, identities, links, usage or buckets',
+  (SELECT state FROM quota_limits_state));
+SELECT quota.assert_equal('monthly timezone rejections create no cycles, identities, links, usage or buckets before outer rollback',
   '{"project_usage": 0, "rate_buckets": 0, "submissions": 0, "cycles": 0, "attempts": 0, "event_index": 0, "event_links": 0, "event_store": 0}'::jsonb,
   jsonb_build_object(
     'project_usage', (SELECT count(*) FROM quota.project_usage WHERE project = 'prj_limits'),
@@ -213,3 +218,37 @@ SELECT quota.assert_equal('monthly timezone rejections create no cycles, identit
     'event_links', (SELECT count(*) FROM quota.event_links WHERE project = 'prj_limits'),
     'event_store', (SELECT count(*) FROM quota.event_store WHERE project = 'prj_limits')
   ));
+ROLLBACK;
+
+-- Negative control: prove the snapshot assertion observes uncommitted residual
+-- writes inside an open transaction. Inject the project-usage and rate-bucket
+-- rows a leaking rejection path could leave, assert detection, then roll back
+-- so the fixture database stays unchanged.
+BEGIN;
+INSERT INTO quota.project_usage(project, period_start)
+VALUES ('prj_limits', '2026-03-01 00:00:00+00');
+INSERT INTO quota.rate_buckets(scope_type, scope_id, resource, tokens, refilled_at)
+VALUES ('key', 'key_limits', 'events', 0, '2026-03-15 00:00:00+00');
+SELECT quota.assert_equal('negative control: snapshot detects in-transaction residual rows',
+  'true'::jsonb,
+  to_jsonb((SELECT state FROM quota_limits_state)
+    IS DISTINCT FROM (SELECT state FROM quota_limits_snapshots WHERE label = 'before')));
+SELECT quota.assert_equal('negative control: residual rows are visible before rollback',
+  '{"project_usage": 1, "rate_buckets": 1, "submissions": 0, "cycles": 0, "attempts": 0, "event_index": 0, "event_links": 0, "event_store": 0}'::jsonb,
+  jsonb_build_object(
+    'project_usage', (SELECT count(*) FROM quota.project_usage WHERE project = 'prj_limits'),
+    'rate_buckets', (SELECT count(*) FROM quota.rate_buckets
+                     WHERE (scope_type = 'project' AND scope_id = 'prj_limits')
+                        OR (scope_type = 'key' AND scope_id = 'key_limits')),
+    'submissions', (SELECT count(*) FROM quota.submissions WHERE project = 'prj_limits'),
+    'cycles', (SELECT count(*) FROM quota.cycles WHERE project = 'prj_limits'),
+    'attempts', (SELECT count(*) FROM quota.attempts a JOIN quota.cycles c USING (cycle_id)
+                 WHERE c.project = 'prj_limits'),
+    'event_index', (SELECT count(*) FROM quota.event_index WHERE project = 'prj_limits'),
+    'event_links', (SELECT count(*) FROM quota.event_links WHERE project = 'prj_limits'),
+    'event_store', (SELECT count(*) FROM quota.event_store WHERE project = 'prj_limits')
+  ));
+ROLLBACK;
+SELECT quota.assert_equal('negative control rollback restores unchanged timezone state',
+  (SELECT state FROM quota_limits_snapshots WHERE label = 'before'),
+  (SELECT state FROM quota_limits_state));

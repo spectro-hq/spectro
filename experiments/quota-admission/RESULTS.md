@@ -369,11 +369,19 @@ America/New_York | 2026-07-01 00:00:00+00 | 2592000 (UTC expected 2678400)
 - `admission.sql` rejects repeated event IDs within one batch (`GROUP BY event_id HAVING count(*) > 1`) immediately after fixture-shape validation and before any key/policy/scope lock, reservation, usage, bucket, or identity write, returning stable status `duplicate_event_id` through the existing exception-to-JSON mapping. Repeated identical and differing-content UUIDs both reject; the Event Protocol schema is unchanged.
 - `admission.sql` computes the next month boundary as `((v_period AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'` before subtracting `p_now`, removing session `TimeZone`/DST dependence. `period_for` was already UTC-month based and is now covered by timezone assertions.
 - `generate-fixtures.mjs` adds protocol-validated `duplicate_identical` (same UUID, identical content) and `duplicate_conflict` (same UUID, differing content), both passing `validateEvent`/`validateEnvelope`; fixture count is 33 non-mapping envelopes plus 4 mapping fixtures.
-- `test_admission_regressions.sql` (run by `verify.sh` after `test_basic.sql`) adds 26 SQL assertions: repeated-UUID fixture shape; `duplicate_identical` first call and retry, `duplicate_conflict`, and `quota_caller` call all returning `duplicate_event_id`; before/after snapshots of `prj_shared` usage, rate buckets, submissions, cycles, attempts, identities, links, and store remaining equal with only the two prior shared-project rows; `retry_after` matching exact UTC deltas across UTC, `America/New_York`, `Europe/Berlin`, and `Asia/Tokyo` including DST transitions, 28/30/31-day months, and millisecond month boundaries; and rejected timezone controls leaving `prj_limits` usage, buckets, submissions, cycles, attempts, identities, links, and store unchanged and empty.
+- `test_admission_regressions.sql` (run by `verify.sh` after `test_basic.sql`) adds 30 SQL assertions: repeated-UUID fixture shape; `duplicate_identical` first call and retry, `duplicate_conflict`, and `quota_caller` call all returning `duplicate_event_id`; before/after snapshots of `prj_shared` usage, rate buckets, submissions, cycles, attempts, identities, links, and store remaining equal with only the two prior shared-project rows; `retry_after` matching exact UTC deltas across UTC, `America/New_York`, `Europe/Berlin`, and `Asia/Tokyo` including DST transitions, 28/30/31-day months, and millisecond month boundaries; rejected timezone controls leaving `prj_limits` usage, buckets, submissions, cycles, attempts, identities, links, and store unchanged and empty; and a rolled-back negative control proving the snapshot and zero-row assertions detect in-transaction residual rows.
+
+### Review follow-up at `adf6d4a`
+
+Independent re-review of `adf6d4a` requested changes because the monthly timezone requests ran inside `BEGIN ... ROLLBACK` while the zero-write snapshot and count assertions ran after `ROLLBACK`; residual uncommitted writes from a rejection path would have been masked. The snapshots and zero-row counts now execute inside the transaction before `ROLLBACK` (after resetting the local session timezone to UTC for comparable timestamp rendering), and the `quota_caller` duplicate rejection is snapshot-checked inside its transaction before `ROLLBACK`.
+
+The rolled-back negative control injects `quota.project_usage` and `quota.rate_buckets` rows inside an open transaction, asserts the `quota_limits_state` snapshot differs from the pre-request snapshot and that residual counts report `project_usage: 1, rate_buckets: 1`, then rolls back and asserts the pre-request snapshot is restored. This proves the same-transaction assertion observes uncommitted writes instead of relying on outer rollback for cleanliness.
+
+Final run after this follow-up exited **0** with `PASS - all isolated synthetic quota admission and recovery checks passed`, 438 SQL `ok -` lines and 25 harness `ok -` lines (463 visible `ok -` occurrences; 30 new over baseline 408 + 25 = 433). The earlier `adf6d4a` run observed 434 SQL + 25 harness = 459 visible; the four added assertions are the caller pre-rollback snapshot check and three negative-control/cleanup checks.
 
 ### Post-fix run
 
-The complete command exited **0** with `PASS - all isolated synthetic quota admission and recovery checks passed` and 434 SQL `ok -` assertion lines plus 25 harness `ok -` lines (459 visible `ok -` occurrences; previous 433 plus 26 new). Fixture database summary remained unchanged:
+Fixture database summary remained unchanged after the review fix:
 
 ```text
  identities | links | cycles | attempts | uncertain_cycles | identity_bytes | link_bytes
@@ -381,18 +389,18 @@ The complete command exited **0** with `PASS - all isolated synthetic quota admi
         220 |   223 |     23 |       26 |                1 |         147456 |      90112
 ```
 
-Observed mapping/fixture restore output (mapping manifest and ACL snapshot remain identical to earlier documented values; fixture archive bytes and hashes vary with concurrent race winners):
+Observed mapping/fixture restore output from the final run (mapping manifest and ACL snapshot remain identical to earlier documented values; fixture archive bytes and hashes vary with concurrent race winners):
 
 ```text
-pg_dump mapping archive bytes: 100252
+pg_dump mapping archive bytes: 100253
 ok - mapping manifest survives real pg_dump/pg_restore with all scopes closed: d595189a454bf2fb040e29fcc537b2d694dfb82e8dfedabec3fa256fc3938501
 ok - mapping schema, function, table and default ACLs survive dump/restore: e72cfb0d18b1e6616657ea5c68524e225d1f788d3a016de3f76ae170d417aec6
 pg_dump archive bytes: 107952
-ok - deterministic database manifest survives real pg_dump/pg_restore: 80e1ff2731843c997a631b15900ad53bc60837552f7ba0864edb3c0cda5438d7
-ok - recovery projection detects missing_link: ca259b0e78d93135b6bb423d6d7ba9e201b9dfe7d59c5a1a015dc92378d84078
-ok - recovery projection detects missing_identity: 18d85be07c252ba6f908ba2649307d11fc9a1c9f00fd636dbbcd14f98d09661d
-ok - recovery projection detects lost_uncertainty: e2f93555629b3b0f35946c33e136fa7be57e5fd1eb967294e0b8113cb53c5ddc
-ok - recovery projection detects renewed_anchor: 800e5d7a81a31f38c22d56fa38f3d640315d10f7fdc378d265b3d25bd8ba8f94
+ok - deterministic database manifest survives real pg_dump/pg_restore: 204a4a0d460d1e3fe7e957879c66484ce465975a17852b08621fb362d4d00be0
+ok - recovery projection detects missing_link: ec60054eb841cf10a706737453b2ce6fe15942fbf1f46d5f52563e1409ac4efc
+ok - recovery projection detects missing_identity: 34825b5c97d1a5f39260b566a33910bcc5d0cf124c54189a1ed16d379c00a1dc
+ok - recovery projection detects lost_uncertainty: f51323784ffdaa0259bc072713c8c5a3f6c8cb2425d6cb477df4c64e30efef00
+ok - recovery projection detects renewed_anchor: 4ef1ca4a2e9f4cb0f8a5be7dc6757535d265e32c67af5d730cedf2cdc15a86d8
 ok - raw pg_restore preserves 20 open scopes without automatic closure
 ```
 
