@@ -109,7 +109,11 @@ and returns nonzero without running the success model. The test-only
 `QUOTA_CAPACITY_FAIL_AT=before_churn` (or `before_restore`) injection exits 42 after the admission
 and lookup samples/snapshots have been generated; the guard test uses it to prove raw pgbench
 logs, sampler TSVs, WAL/storage snapshots, `outcomes.csv`, `raw/FAILURE` and `failure.json` remain
-on the host and the container and temporary workspace are still cleaned up.
+on the host and the container and temporary workspace are still cleaned up. On container failure,
+`run.sh` prints the controlled `raw/FAILURE` marker and any `raw/sampler-*.failure` diagnostic files
+directly to stderr instead of an arbitrary `container.log` tail, so the key sampler failure headline
+is visible without dumping unrelated initdb/assertion/log content; the original `container.log` and
+all `raw/` files remain retained unchanged and the nonzero exit status is preserved.
 
 Model interpretation failures are diagnosable rather than silent: `run.sh` captures the model exit
 code, writes `failure.json` with `stage: "model"`, exit code, log names and message, prints

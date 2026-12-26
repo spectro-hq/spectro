@@ -66,6 +66,10 @@ test('quota capacity runner uses fresh offline containers and never pulls or mut
   assert.match(runner, /"stage": "model"/);
   assert.match(runner, /"model_exit_code": \$model_rc/);
   assert.match(runner, /cat "\$evidence\/model\.stderr\.log" >&2/);
+  assert.match(runner, /print_failure_diagnostics\(\)/);
+  assert.match(runner, /\/raw\/sampler-\*\.failure/);
+  assert.match(runner, /--- raw\/FAILURE/);
+  assert.doesNotMatch(runner, /tail -n 80 "\$evidence\/container\.log"/);
   assert.match(runner, /Refusing to reuse non-empty QUOTA_CAPACITY_OUT/);
   assert.match(runner, /has_any_entries\(\)/);
   assert.match(runner, /\.quota-capacity-run-claim/);
@@ -547,6 +551,84 @@ test('quota capacity sampler early exit after readiness and partial output fails
     for (const file of ['summary.md', 'model.json', 'evidence.json']) {
       assert.equal(existsSync(join(out, file)), false, `unexpected success artifact ${file}`);
     }
+    const leftover = spawnSync(
+      'docker',
+      ['ps', '-a', '--filter', `name=^/${cleanup.container_name}$`, '--format', '{{.ID}}'],
+      { encoding: 'utf8' },
+    );
+    if (leftover.status === 0) assert.equal(leftover.stdout.trim(), '');
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('quota capacity failure terminal shows sampler failure headline without unrelated log tail', (t) => {
+  if (skipWithoutPostgresImage(t)) return;
+  const out = mkdtempSync(join(tmpdir(), 'quota-capacity-failure-terminal-'));
+  try {
+    const result = runCapacity({
+      QUOTA_CAPACITY_OUT: out,
+      QUOTA_CAPACITY_FAIL_AT: '',
+      QUOTA_CAPACITY_SAMPLER_FAIL_AT: 'admission-measured',
+    });
+    assert.equal(result.status, 1, `${result.stderr}\n${result.stdout}`);
+    const raw = join(out, 'raw');
+    const rawFailure = readFileSync(join(raw, 'FAILURE'), 'utf8');
+    const samplerFailure = readFileSync(join(raw, 'sampler-admission-measured.failure'), 'utf8');
+    const rawContainerLog = readFileSync(join(out, 'container.log'), 'utf8');
+    assert.match(rawContainerLog, /The files belonging to this database system/);
+    assert.match(rawContainerLog, /--- .*initdb-source\.log/);
+    assert.match(rawContainerLog, /sampler admission-measured failed/);
+
+    assert.match(result.stderr, /^container measurement failed$/m);
+    assert.match(result.stderr, /^--- raw\/FAILURE$/m);
+    assert(result.stderr.includes(rawFailure.trim()), 'terminal omitted raw/FAILURE contents');
+    assert.match(result.stderr, /^--- raw\/sampler-admission-measured\.failure$/m);
+    assert(
+      result.stderr.includes(samplerFailure.trim()),
+      'terminal omitted sampler failure headline',
+    );
+    assert.match(result.stderr, /^reason=exited before intentional stop; sampling is incomplete$/m);
+    assert.match(result.stderr, /^exit_code=2$/m);
+    assert.match(result.stderr, /^Failure evidence retained at: /m);
+
+    for (const forbidden of [
+      /The files belonging to this database system/,
+      /Success\. You can now start the database server/,
+      /ok - expectations seed matches workload/,
+      /--- .*initdb-source\.log/,
+      /--- .*apply-capacity\.log/,
+      /--- .*assertions-precheck\.log/,
+    ]) {
+      assert.doesNotMatch(result.stderr, forbidden);
+    }
+
+    for (const file of [
+      'raw/FAILURE',
+      'raw/sampler-admission-measured.failure',
+      'raw/sampler-admission-measured.err',
+      'raw/sampler-admission-measured.tsv',
+      'raw/sampler-admission-measured.lifecycle.log',
+      'container.log',
+      'failure.json',
+    ]) {
+      assert(existsSync(join(out, file)), `missing retained raw evidence ${file}`);
+    }
+    assert.match(
+      readFileSync(join(raw, 'sampler-admission-measured.tsv'), 'utf8'),
+      /quota_capacity_pgbench/,
+    );
+    assert.match(
+      readFileSync(join(raw, 'sampler-admission-measured.err'), 'utf8'),
+      /terminating connection due to administrator command/,
+    );
+    assert.equal(existsSync(join(raw, 'PASS')), false);
+    for (const file of ['summary.md', 'model.json', 'evidence.json']) {
+      assert.equal(existsSync(join(out, file)), false, `unexpected success artifact ${file}`);
+    }
+    const cleanup = JSON.parse(readFileSync(join(out, 'cleanup.json'), 'utf8'));
+    assert.equal(cleanup.container_removed, true);
+    assert.equal(cleanup.work_dir_removed, true);
     const leftover = spawnSync(
       'docker',
       ['ps', '-a', '--filter', `name=^/${cleanup.container_name}$`, '--format', '{{.ID}}'],

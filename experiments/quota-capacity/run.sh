@@ -112,6 +112,23 @@ fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/quota-capacity-input.XXXXXX")
 container_name="quota-capacity-$$-$(date -u +%s)"
 
+print_failure_diagnostics() {
+  local marker="$evidence/raw/FAILURE"
+  local sampler_failure
+  if [ -f "$marker" ]; then
+    printf '%s\n' '--- raw/FAILURE' >&2
+    command cat "$marker" >&2 || true
+  fi
+  shopt -s nullglob
+  for sampler_failure in "$evidence"/raw/sampler-*.failure; do
+    if [ -f "$sampler_failure" ]; then
+      printf '%s\n' "--- raw/${sampler_failure##*/}" >&2
+      command cat "$sampler_failure" >&2 || true
+    fi
+  done
+  shopt -u nullglob
+}
+
 finalize_cleanup() {
   local container_leftover work_removed=false
   container_leftover=$(docker ps -a --filter "name=^/${container_name}$" --format '{{.ID}}' 2>/dev/null || true)
@@ -298,7 +315,7 @@ if [ "$container_rc" -ne 0 ] || [ "$archive_available" != true ] || [ "$archive_
 }
 EOF
   printf '%s\n' "$failure_message" >&2
-  tail -n 80 "$evidence/container.log" >&2 || true
+  print_failure_diagnostics
   cleanup_work
   finalize_cleanup
   printf 'Failure evidence retained at: %s\n' "$evidence" >&2
