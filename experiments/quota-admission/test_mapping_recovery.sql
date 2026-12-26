@@ -393,6 +393,29 @@ SELECT quota.assert_scope_open_clean('duplicate scope beta test unaffected',
   'prj_mapping_beta', 'test');
 ROLLBACK;
 
+\echo --- duplicate_scope_mixed_state
+BEGIN;
+ALTER TABLE quota.scope_recovery DROP CONSTRAINT scope_recovery_pkey;
+INSERT INTO quota.scope_recovery(project, environment, is_open, required_key_versions)
+SELECT project, environment, true, required_key_versions
+FROM quota.scope_recovery
+WHERE project = 'prj_mapping_alpha' AND environment = 'production';
+SELECT quota.assert_scope_fault('mixed-state duplicate scope reports duplicated scope row',
+  'prj_mapping_alpha', 'production', 'duplicate_scope');
+-- Probe admission, processing and visibility before open_restored_scope
+-- normalizes the duplicate rows, so visibility itself must count every row.
+SELECT quota.assert_scope_denied('mixed-state duplicate scope', 'prj_mapping_alpha', 'production',
+  'mapping_alpha_prod', 'key_map_alpha_prod');
+SELECT quota.assert_scope_quarantined('mixed-state duplicate scope',
+  'prj_mapping_alpha', 'production');
+SELECT quota.assert_scope_open_clean('mixed-state duplicate scope alpha test unaffected',
+  'prj_mapping_alpha', 'test');
+SELECT quota.assert_scope_open_clean('mixed-state duplicate scope beta production unaffected',
+  'prj_mapping_beta', 'production');
+SELECT quota.assert_scope_open_clean('mixed-state duplicate scope beta test unaffected',
+  'prj_mapping_beta', 'test');
+ROLLBACK;
+
 \echo --- cross_tenant_link_cycle
 BEGIN;
 INSERT INTO quota.event_links(project, environment, event_id, epoch, cycle_id, state)

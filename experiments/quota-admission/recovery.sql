@@ -627,9 +627,8 @@ AS $$
   JOIN (
     SELECT project, environment
     FROM quota.scope_recovery
-    WHERE is_open
     GROUP BY project, environment
-    HAVING count(*) = 1
+    HAVING count(*) = 1 AND bool_and(is_open)
   ) recovery USING (project, environment)
   WHERE s.project = p_project AND s.environment = p_environment
     AND NOT EXISTS (
