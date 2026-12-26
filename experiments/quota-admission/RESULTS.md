@@ -200,20 +200,136 @@ ok - modified recovery policy fails authentication
 
 Limits: this is implementation self-verification in the synthetic PostgreSQL prototype, without independent review or reproduction. `visible_count` and the other definer functions remain owned by the prototype superuser; dedicated least-privilege owner roles, full schema-function ACL hardening beyond `visible_count`, and production role boundaries were not designed or tested. No production code, service, migration, deployment, online shadow, or external data was touched.
 
+## Restore permissions, raw-open fixture, and cross-cluster role absence
+
+- Date: 2026-12-26
+- Baseline: `4d2ab498174ffdc244e8e28bdb6369cb81e1d73b`
+- Command: `./experiments/quota-admission/run.sh`
+- Database: PostgreSQL 18.6 from local `postgres:18-alpine` (`sha256:6def1cb8d5ffa3443c527419cc13f395ab328c27bf90fcb1e80831aae4103bc3`)
+- Docker server: 29.8.2; Node.js v24.24.0; pnpm 12.3.4
+- Host: OrbStack on macOS Darwin 27.4.0 arm64; fresh container limited to 2 CPUs and 1 GiB with `--network none`, read-only root, no host mounts, and no credentials.
+- Full negative-control table, raw inputs, observed partial states, ACL observations, and limitations: [QUOTA_RESTORE_PERMISSION_PROBE_2026-12.md](../../docs/architecture/QUOTA_RESTORE_PERMISSION_PROBE_2026-12.md).
+
+Independent QA at this baseline validated role behavior, then reported that `verify.sh` did not cover mapping dump/restore caller and unauthorized-role permissions, did not cover a fresh cluster without the cluster-global `quota_caller` role, and that raw `pg_restore` of the open fixture preserves `is_open = true` while the harness closed scopes with a later manual `UPDATE`. This pass adds reproducible negative controls for all three without changing production code.
+
+A pre-change exploratory probe in a fresh disposable container (same image and flags) observed (raw values and query summaries):
+
+```text
+fixture-open-scopes: 20
+fixture-visible-history-before-dump: 1
+mapping-open-scopes: 0
+mapping-identities: 8
+raw-restored-open-scopes: 20 / 20
+raw-restored-visible-history-as-caller: 1
+after-manual-close-open-scopes: 0
+after-manual-close-visible-history-as-caller: 0
+mapping-restored-open-scopes: 0
+mapping-restored-identities: 8
+unauthorized-visible: ERROR: permission denied for schema quota
+caller-visible-closed-restored: 0
+caller-direct-read-restored: ERROR: permission denied for table event_store
+mapping-restore-missing-role-exit: 1
+pg_restore: error: could not execute query: ERROR: role "quota_caller" does not exist
+Command was: GRANT USAGE ON SCHEMA quota TO quota_caller;
+mapping-partial-restore-exit: 1
+pg_restore: warning: errors ignored on restore: 8
+mapping-partial-left-schema: 1
+mapping-partial-left-tables: 13
+mapping-partial-left-functions: 32
+mapping-partial-open-scopes: 0
+mapping-partial-visible-count-by-postgres: 0
+mapping partial schema public_usage: f; all function proacl NULL (visible_count public_exec = t)
+fixture-partial-open-scopes: 20
+fixture-partial-visible-history-by-postgres: 1
+pre-provisioned restore: open scopes = 0, caller visible = 0, ACLs preserved
+```
+
+New reproducible controls added:
+
+- `verify.sh` dumps the closed mapping database (excluding external fixture tables), restores it with `pg_restore --exit-on-error --single-transaction`, compares the deterministic mapping manifest and complete schema/function/table/default ACL snapshot, asserts no external fixture tables leaked, reruns `test_caller.sql` on the restored database, and runs `test_restore_permissions.sql`.
+- `test_restore_permissions.sql` verifies a no-grant `quota_unauthorized` role is denied schema usage, table privileges, and all probed quota calls; records the exact `PUBLIC` execute function lists; and reproduces the schema-usage-only `PUBLIC` execute exposure in a rolled-back transaction. Probe roles and public helper functions are rolled back/dropped, and the harness re-checks that mapping rows and quota ACLs are unchanged.
+- `verify.sh` asserts raw restored fixture state before any closure: 20/20 scopes open and 1 event visible to `quota_caller`; then performs an explicitly labeled manual `UPDATE quota.scope_recovery SET is_open = false`, asserts 0 open scopes, and only then reloads `fixtures.sql` and runs the policy/restore checks. The manual step is not described as automatic default-safe restore behavior.
+- `verify.sh` starts a second fresh `initdb` cluster in the same disposable container (separate PGDATA/socket, no `quota_caller` role) and tests atomic missing-role restore failure, partial restore without flags (for both mapping and open fixture archives), and the pre-provisioning positive control.
+- The `pg_restore --list` exclusion checks now match the actual TOC line format, and post-restore `to_regclass` assertions confirm external fixture tables are absent before reload.
+
+The final suite exited **0** with `PASS - all isolated synthetic quota admission and recovery checks passed`, 408 SQL `ok -` assertion lines and 25 harness `ok -` lines (433 visible `ok -` occurrences). The original fixture database summary remained unchanged:
+
+```text
+ identities | links | cycles | attempts | uncertain_cycles | identity_bytes | link_bytes
+------------+-------+--------+----------+------------------+----------------+------------
+        220 |   223 |     23 |       26 |                1 |         147456 |      90112
+```
+
+Observed restore/ACL/cross-cluster output (archive bytes and concurrent fixture hashes can vary; the mapping manifest and ACL snapshot hashes were identical across the two final runs):
+
+```text
+pg_dump mapping archive bytes: 99630
+ok - mapping archive excludes external fixture tables
+ok - mapping manifest survives real pg_dump/pg_restore with all scopes closed: d595189a454bf2fb040e29fcc537b2d694dfb82e8dfedabec3fa256fc3938501
+ok - mapping schema, function, table and default ACLs survive dump/restore: e72cfb0d18b1e6616657ea5c68524e225d1f788d3a016de3f76ae170d417aec6
+acl observation: {"schema_caller_usage": true, "schema_public_usage": false, "public_execute_functions": ["add_key", "add_policy", "admit_fixture", "apply_recovery_policy", "assert_denied", "assert_equal", "assert_project_fault", "assert_scope_denied", "assert_scope_fault", "assert_scope_open_clean", "assert_scope_quarantined", "check_known_answer", "complete_fixture", "fixture_event_id", "manifest_rows", "mapping_faults", "mapping_snapshot", "mark_tombstone", "open_restored_scope", "period_for", "processor_apply", "processor_fixture", "project_faults", "project_integrity_faults", "refill_bucket", "retire_scope", "scope_checkpoint_digest", "scope_integrity_faults"], "revoked_public_execute_functions": ["admit", "finish_attempt", "reconcile_ack", "visible_count"]}
+ok - restored mapping caller controls preserve mapping rows
+ok - restored mapping permission probes leave mapping rows and quota ACLs unchanged
+ok - synthetic permission probe roles were rolled back
+ok - deterministic database manifest survives real pg_dump/pg_restore: 1860a849aec575541be9604f23d7a6fe546ca25991ebec221be83a4b9e39d8b6
+ok - fixture archive excludes external fixture tables
+ok - recovery projection detects missing_link: c55443c17dfd393209277b8befe9261bac367e048126a6b515e9ae5f9d11dee9
+ok - recovery projection detects missing_identity: c876be2c9c01824b797fe285f98ceaaca2dd38cd9aaaa6245135500040dbc155
+ok - recovery projection detects lost_uncertainty: 48727be18dab5a8f8b52f4ac334197bc387b5d636b604bcc863b1b8e11a9ebd9
+ok - recovery projection detects renewed_anchor: 45c9631bca11257510427be787b9612b12b1a39c16be8dfc8ef07cff1aa88a0c
+ok - fault projections never mutate restored rows
+ok - raw pg_restore preserves 20 open scopes without automatic closure
+ok - raw restored open scope exposes 1 event to quota_caller before explicit closure
+ok - explicit manual harness closure closes restored scopes (not automatic default-safe)
+ok - independent minimum revision rejects correctly signed old policy
+ok - modified recovery policy fails authentication
+ok - cross-cluster mapping restore without quota_caller fails closed and rolls back atomically
+observed partial mapping restore: exit=1 schema=1 tables=13 functions=32 open=0 schema_public_usage=false visible_count_public_execute=true
+ok - partial mapping restore without role is not atomic; ACL entries fall back to default PUBLIC execute
+observed partial fixture restore: exit=1 open=20 visible_to_superuser=1 visible_count_public_execute=true
+ok - partial fixture restore without role keeps open scopes and exposes an event before any closure
+ok - pre-provisioning quota_caller permits atomic mapping restore on a fresh cluster with preserved ACLs
+```
+
+Permission probe observations from `test_restore_permissions.sql` (all inside rolled-back transactions or rolled-back role creation):
+
+```text
+ok - quota schema is not usable by PUBLIC
+ok - PUBLIC execute is revoked on admit, finish_attempt, reconcile_ack and visible_count
+ok - unauthorized role has no schema usage
+ok - unauthorized role has no function grant beyond PUBLIC defaults
+ok - unauthorized role cannot execute the four PUBLIC-revoked functions
+ok - unauthorized role has no quota table privileges
+ok - unauthorized role denied visible_count
+ok - unauthorized role denied processor_apply
+ok - unauthorized role denied admit_fixture
+ok - unauthorized role denied open_restored_scope
+ok - unauthorized role denied direct event_store read
+ok - schema-usage-only role denied visible_count because PUBLIC execute was revoked
+ok - schema-usage-only role denied admit because PUBLIC execute was revoked
+ok - observed exposure: schema-usage-only role reaches PUBLIC-executable SECURITY DEFINER processor_apply body
+ok - schema-usage-only role denied invoker open_restored_scope by table ACL
+```
+
+Limits: this is implementation self-verification in the synthetic PostgreSQL prototype, without independent review or reproduction. Raw `pg_restore` preserves open scopes; the manual harness closure is not an automatic fail-closed restore mechanism. The fresh-cluster control is a second `initdb` cluster inside the same disposable container (separate catalogs/socket), not an independent container, host, or failure domain. The `PUBLIC` execute exposure on the other 28 functions, including SECURITY DEFINER functions, is recorded only; no ACL hardening or permission expansion was added in this pass. `quota_caller` is cluster-global and must be provisioned before an atomic restore into a fresh cluster. No production code, service, migration, deployment, online shadow, or external data was touched; cross-store PostgreSQL/ClickHouse/JetStream checkpoint recovery remains unverified.
+
 ## Failed development runs retained
 
 These failures occurred before the passing run; none was counted as evidence of correct behavior.
 
-| Failure                               | Actual diagnostic                                                             | Correction                                                                                                                     |
-| ------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Maximum-envelope generator field path | `TypeError: Cannot set properties of undefined (setting 'properties')`        | Used `event.payload.properties` for a direct event object.                                                                     |
-| JSON fixture import                   | `invalid input syntax for type json ... Token "recoveryFloorMs" is invalid`   | Used CSV with a tab delimiter and an unused quote character so nested-policy backslashes survive `COPY`.                       |
-| Retention seed type                   | `column "legacy_cutover_ms" is of type bigint but expression is of type text` | Cast the external integer text to `bigint`.                                                                                    |
-| SQL assertion conversion              | `cannot cast type bigint to jsonb`                                            | Replaced direct numeric casts with `to_jsonb(...)`.                                                                            |
-| Released-time assertion               | `expected null, got <NULL>`                                                   | Asserted SQL `first_ms IS NULL` rather than confusing SQL NULL with JSON `null`.                                               |
-| Expected-old-policy control           | `ERROR: syntax error at or near ":"`                                          | Moved psql-variable SQL from `-c` into `ON_ERROR_STOP` SQL files so the test reaches `stale_policy` and authentication checks. |
-| Callback regression variable name     | `column reference "cycle_id" is ambiguous`                                    | Renamed/qualified PL/pgSQL test variables; reran the actual callback assertions.                                               |
-| Recovery version-array validation     | `column "value" does not exist`                                               | Added explicit `unnest(...) AS version(value)` aliases.                                                                        |
+| Failure                               | Actual diagnostic                                                                                                                           | Correction                                                                                                                                 |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Maximum-envelope generator field path | `TypeError: Cannot set properties of undefined (setting 'properties')`                                                                      | Used `event.payload.properties` for a direct event object.                                                                                 |
+| JSON fixture import                   | `invalid input syntax for type json ... Token "recoveryFloorMs" is invalid`                                                                 | Used CSV with a tab delimiter and an unused quote character so nested-policy backslashes survive `COPY`.                                   |
+| Retention seed type                   | `column "legacy_cutover_ms" is of type bigint but expression is of type text`                                                               | Cast the external integer text to `bigint`.                                                                                                |
+| SQL assertion conversion              | `cannot cast type bigint to jsonb`                                                                                                          | Replaced direct numeric casts with `to_jsonb(...)`.                                                                                        |
+| Released-time assertion               | `expected null, got <NULL>`                                                                                                                 | Asserted SQL `first_ms IS NULL` rather than confusing SQL NULL with JSON `null`.                                                           |
+| Expected-old-policy control           | `ERROR: syntax error at or near ":"`                                                                                                        | Moved psql-variable SQL from `-c` into `ON_ERROR_STOP` SQL files so the test reaches `stale_policy` and authentication checks.             |
+| Callback regression variable name     | `column reference "cycle_id" is ambiguous`                                                                                                  | Renamed/qualified PL/pgSQL test variables; reran the actual callback assertions.                                                           |
+| Recovery version-array validation     | `column "value" does not exist`                                                                                                             | Added explicit `unnest(...) AS version(value)` aliases.                                                                                    |
+| ACL snapshot query type               | `operator is not unique: unknown \|\| "char"` in `acl_snapshot`                                                                             | Cast `d.defaclobjtype::text` before concatenation.                                                                                         |
+| Boolean comparison output             | `test true = t` silently failed because `::text` boolean values render `true`/`false`, not `t`/`f`                                          | Compared `to_regclass` and privilege booleans against `true`/`false`.                                                                      |
+| Unauthorized role catalog assertion   | `assertion unauthorized role has no quota function privileges failed: expected 0, got 28` because `PUBLIC` grants appear as role privileges | Asserted no function grant beyond `PUBLIC` defaults plus non-executability of the four revoked functions; kept schema-level denial probes. |
 
 ## Verification boundaries
 
