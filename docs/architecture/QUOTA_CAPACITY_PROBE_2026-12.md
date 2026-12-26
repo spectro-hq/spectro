@@ -114,6 +114,12 @@ identity deletion would be invalid.
   `FAILURE` marker, extracts raw pgbench logs, sampler TSVs, WAL/storage snapshots and
   `outcomes.csv` into the host evidence directory, writes `failure.json`, and still removes the
   container and temporary workspace (`cleanup.json`); success runs still require `PASS`.
+- Output directories are never reused or cleared: `QUOTA_CAPACITY_OUT` must be new or empty, is
+  claimed atomically (exclusive `mkdir` to create a new path plus an exclusive
+  `.quota-capacity-run-claim` lock directory for both new and existing empty directories, with
+  `raw/` reserved immediately), and non-empty paths are rejected before any work. Guard regressions cover success→failure and failure→success reuse attempts, arbitrary
+  user files, and real concurrent same-path runs (exactly one writer, explicit exit-2 refusal for
+  the loser, winner evidence unchanged and no mixed `PASS`/`FAILURE`/summary/model files).
 - This run is **C0 offline prototype evidence** for the selected text-scope identities, explicit
   links, reservation ledger, WAL, protected synthetic backup and local parallel restore. It is
   not independent reproduction: an independent reviewer must still challenge the workload

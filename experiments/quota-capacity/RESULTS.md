@@ -284,7 +284,46 @@ failure exit status. Success runs still require the container `PASS` marker befo
   `PASS`), `container.log`, and the extracted full evidence archive.
 - Guard test `quota capacity mid-run failure exports raw samples, snapshots and failure marker to
 host` exercises this real container run and validates all of those files plus container absence
-  and cleanup; it passes alongside the other 7 guard tests (`8/8`).
+  and cleanup. It passes alongside the output-directory isolation and concurrency tests and the
+  other guard tests (`13/13`).
+
+## Output directory isolation regression
+
+`run.sh` now accepts `QUOTA_CAPACITY_OUT` only when it is a new path or an existing empty
+directory, and claims it atomically: a new path is created with exclusive `mkdir`, and both new
+and existing empty directories get an exclusive `.quota-capacity-run-claim` lock directory
+created with `mkdir` and released on exit. A non-empty or non-directory path exits 2 before workload generation, build or
+Docker contact, and the runner never removes or rewrites entries in a user-supplied directory.
+`raw/` is reserved immediately after the claim before any metadata or logs are written, rather
+than being created late during extraction. Default runs create a unique
+`mktemp -d .local/quota-capacity/<timestamp>-XXXXXX` directory. This prevents two concurrent runs
+from sharing the same output path and prevents archive extraction from merging into a previous
+`raw/` tree or stale `PASS`/`FAILURE`/`summary.md`/`model.json`/`evidence.json`/`failure.json`
+files from mixing two runs.
+
+Observed regression results (guard suite, 13/13 passing):
+
+- Arbitrary non-empty directory containing `keep.txt`, `.hidden-keep` and `nested/nested.txt`:
+  run exits 2 with `Refusing to reuse non-empty QUOTA_CAPACITY_OUT: ...`; the complete recursive
+  file/directory hash snapshot is unchanged.
+- Success → failure reuse attempt: smoke success writes `summary.md`, `model.json`,
+  `evidence.json`, `raw/PASS` and `cleanup.json`; a second run with the same output directory and
+  `QUOTA_CAPACITY_FAIL_AT=before_churn` exits 2; the recursive hash snapshot is unchanged, no
+  `raw/FAILURE` or `failure.json` is created and the original `raw/PASS` remains.
+- Failure → success reuse attempt: injected failure (exit 42) writes `raw/FAILURE`, `failure.json`
+  and partial raw evidence; a second successful-profile run with the same output directory exits 2;
+  the recursive hash snapshot is unchanged, no `summary.md`/`model.json`/`evidence.json` appears
+  and the original failure evidence remains intact.
+- Simultaneous same-path concurrency: two smoke-success runs launched concurrently against one
+  new output path produce exactly one exit 0 and one exit 2 with
+  `Refusing to reuse non-empty QUOTA_CAPACITY_OUT`; the winner has a single valid success evidence
+  set (`summary.md`, `model.json`, `evidence.json`, `raw/PASS`, `cleanup.json`), no failure
+  artifacts, and the claim directory is gone.
+- Loser during active writer on an existing empty directory: a second run with failure injection
+  launched after the winner has claimed the directory and written `host-meta.json`/`commands.txt`/
+  `raw/` exits 2 (not 42) with
+  the explicit refusal; stable winner files remain byte-identical, winner exits 0, the injected
+  failure is absent from `container.log`, and no `failure.json`/`raw/FAILURE` is created.
 
 ## Failed development runs retained
 

@@ -72,9 +72,23 @@ From the repository root:
 The command builds the existing `@spectro/protocol` package, generates deterministic synthetic
 workload files on the host, streams them into a fresh container through stdin, runs every state,
 churn, backup, restore and cleanup assertion, models the raw observations, and writes evidence
-under `.local/quota-capacity/<UTC timestamp>-<pid>/` (ignored by git). It prints
-`summary.md` and the retained evidence path. The committed evidence in
+under a unique `.local/quota-capacity/<UTC timestamp>-XXXXXX/` directory (ignored by git). It
+prints `summary.md` and the retained evidence path. The committed evidence in
 [`evidence/2026-12-26-full`](evidence/2026-12-26-full) is a copy of one full run.
+
+`QUOTA_CAPACITY_OUT` may name a new path or an existing **empty** directory. The runner refuses a
+non-empty or non-directory output path with exit status 2 before generating workload, building,
+or contacting Docker, and never clears or modifies an existing output directory. Occupancy is
+atomic: a new path is created with exclusive `mkdir`, and both new and existing empty directories
+are then claimed with an exclusive `.quota-capacity-run-claim` lock directory created by `mkdir`
+(released on exit); `raw/` is reserved immediately after the claim before any evidence is written.
+Two concurrent runs targeting the same output path therefore cannot both proceed: one wins the
+atomic claim, and the other is explicitly rejected with exit status 2 before touching the
+directory or its evidence.
+Reusing a successful output directory for a later failing run (or a failed directory for a later
+successful run) is likewise rejected without merging `raw/`, overwriting artifacts, or leaving
+stale `PASS`/`FAILURE`/`summary.md`/`model.json`/`failure.json` files; the guard tests cover
+user-file, success→failure, failure→success, and simultaneous same-path concurrency cases.
 
 Failure paths also retain evidence: `verify-capacity.sh` stops any active sampler and both
 clusters, writes an explicit `FAILURE` marker (`failure=true`, `status=failed`, `exit_code`,

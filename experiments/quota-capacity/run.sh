@@ -19,22 +19,98 @@ case "$profile" in
     ;;
 esac
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/quota-capacity-input.XXXXXX")
-container_name="quota-capacity-$$-$(date -u +%s)"
+work=""
+claim_dir=""
+cleanup_work() {
+  if [ -n "$work" ]; then
+    rm -rf "$work"
+  fi
+}
+release_claim() {
+  if [ -n "$claim_dir" ]; then
+    rmdir "$claim_dir" 2>/dev/null || true
+    claim_dir=""
+  fi
+}
+cleanup_run() {
+  cleanup_work
+  release_claim
+}
+trap cleanup_run EXIT HUP INT TERM
+
+has_any_entries() {
+  local dir=$1
+  shopt -s nullglob dotglob
+  local entries=("$dir"/*)
+  shopt -u nullglob dotglob
+  [ "${#entries[@]}" -gt 0 ]
+}
+
+has_entries_other_than() {
+  local dir=$1 ignore=$2 entry base
+  shopt -s nullglob dotglob
+  local entries=("$dir"/*)
+  shopt -u nullglob dotglob
+  for entry in "${entries[@]}"; do
+    base=${entry##*/}
+    if [ "$base" != "$ignore" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+evidence=""
 if [ -n "${QUOTA_CAPACITY_OUT:-}" ]; then
-  evidence=$QUOTA_CAPACITY_OUT
-  mkdir -p "$evidence"
+  candidate=${QUOTA_CAPACITY_OUT%/}
+  if [ -z "$candidate" ]; then
+    printf 'QUOTA_CAPACITY_OUT must not be the filesystem root\n' >&2
+    exit 2
+  fi
+  if [ -e "$candidate" ] && [ ! -d "$candidate" ]; then
+    printf 'QUOTA_CAPACITY_OUT is not a directory: %s\n' "$candidate" >&2
+    exit 2
+  fi
+  if [ -d "$candidate" ]; then
+    if has_any_entries "$candidate"; then
+      printf 'Refusing to reuse non-empty QUOTA_CAPACITY_OUT: %s\n' "$candidate" >&2
+      exit 2
+    fi
+  else
+    parent=$(dirname -- "$candidate")
+    mkdir -p "$parent"
+    if ! mkdir "$candidate" 2>/dev/null; then
+      printf 'Refusing to reuse non-empty QUOTA_CAPACITY_OUT (concurrent creation): %s\n' "$candidate" >&2
+      exit 2
+    fi
+  fi
+  claim_name=".quota-capacity-run-claim"
+  if ! mkdir "$candidate/$claim_name" 2>/dev/null; then
+    printf 'Refusing to reuse non-empty QUOTA_CAPACITY_OUT (concurrent claim): %s\n' "$candidate" >&2
+    exit 2
+  fi
+  claim_dir="$candidate/$claim_name"
+  if has_entries_other_than "$candidate" "$claim_name"; then
+    printf 'Refusing to reuse non-empty QUOTA_CAPACITY_OUT: %s\n' "$candidate" >&2
+    exit 2
+  fi
+  evidence=$candidate
 else
+  output_base="$root/.local/quota-capacity"
+  mkdir -p "$output_base"
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
-  evidence="$root/.local/quota-capacity/$stamp-$$"
-  mkdir -p "$evidence"
+  evidence=$(mktemp -d "$output_base/$stamp-XXXXXX")
 fi
 evidence=$(CDPATH= cd -- "$evidence" && pwd)
-
-cleanup_work() {
-  rm -rf "$work"
-}
-trap cleanup_work EXIT HUP INT TERM
+if [ -n "$claim_dir" ]; then
+  claim_dir="$evidence/$claim_name"
+fi
+if ! mkdir "$evidence/raw"; then
+  printf 'Failed to reserve raw evidence directory: %s\n' "$evidence/raw" >&2
+  exit 2
+fi
+work=$(mktemp -d "${TMPDIR:-/tmp}/quota-capacity-input.XXXXXX")
+container_name="quota-capacity-$$-$(date -u +%s)"
 
 finalize_cleanup() {
   local container_leftover work_removed=false
@@ -189,7 +265,6 @@ archive_available=false
 archive_extracted=false
 if [ -s "$evidence/container-evidence.tgz" ]; then
   archive_available=true
-  mkdir -p "$evidence/raw"
   if tar -xzf "$evidence/container-evidence.tgz" -C "$evidence/raw" 2> "$evidence/extract.log"; then
     archive_extracted=true
   fi

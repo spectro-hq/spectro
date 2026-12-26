@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,7 +57,105 @@ test('quota capacity runner uses fresh offline containers and never pulls or mut
   assert.match(runner, /failure\.json/);
   assert.match(runner, /archive_extracted/);
   assert.match(runner, /QUOTA_CAPACITY_FAIL_AT/);
+  assert.match(runner, /Refusing to reuse non-empty QUOTA_CAPACITY_OUT/);
+  assert.match(runner, /has_any_entries\(\)/);
+  assert.match(runner, /\.quota-capacity-run-claim/);
+  assert.match(runner, /mkdir "\$candidate\/\$claim_name" 2>\/dev\/null/);
+  assert.match(runner, /mkdir "\$candidate" 2>\/dev\/null/);
+  assert.match(runner, /mkdir "\$evidence\/raw"/);
+  assert.match(runner, /release_claim/);
+  assert.match(runner, /mktemp -d "\$output_base\/\$stamp-XXXXXX"/);
+  assert.doesNotMatch(runner, /rm -rf "\$evidence"|rm -rf "\$QUOTA_CAPACITY_OUT"/);
 });
+
+function hashFile(path) {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+function snapshotTree(dir, relative = '') {
+  const result = {};
+  const entries = readdirSync(join(dir, relative), { withFileTypes: true }).toSorted((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  for (const entry of entries) {
+    const child = relative ? join(relative, entry.name) : entry.name;
+    if (entry.isDirectory()) {
+      result[`${child}/`] = 'dir';
+      Object.assign(result, snapshotTree(dir, child));
+    } else {
+      result[child] = hashFile(join(dir, child));
+    }
+  }
+  return result;
+}
+
+function runCapacity(envOverrides) {
+  return spawnSync('/bin/bash', [runScript], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 180_000,
+    env: {
+      ...process.env,
+      QUOTA_CAPACITY_PROFILE: 'smoke',
+      ...envOverrides,
+    },
+  });
+}
+
+function runCapacityAsync(envOverrides) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn('/bin/bash', [runScript], {
+      cwd: root,
+      env: {
+        ...process.env,
+        QUOTA_CAPACITY_PROFILE: 'smoke',
+        ...envOverrides,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, 180_000);
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      rejectPromise(error);
+    });
+    child.on('close', (status, signal) => {
+      clearTimeout(timer);
+      resolvePromise({ status, signal, stdout, stderr, timedOut });
+    });
+  });
+}
+
+async function waitFor(predicate, timeoutMs = 20_000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (predicate()) return true;
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+  }
+  return false;
+}
+
+function skipWithoutPostgresImage(t) {
+  const image = spawnSync('docker', ['image', 'inspect', 'postgres:18-alpine'], {
+    encoding: 'utf8',
+  });
+  if (image.status !== 0) {
+    t.skip('local postgres:18-alpine image unavailable');
+    return true;
+  }
+  return false;
+}
 
 test('quota capacity SQL stays synthetic and non-destructive', () => {
   for (const [name, patterns] of [
@@ -319,6 +426,171 @@ test('quota capacity mid-run failure exports raw samples, snapshots and failure 
       { encoding: 'utf8' },
     );
     if (leftover.status === 0) assert.equal(leftover.stdout.trim(), '');
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('quota capacity refuses non-empty output directories with unrelated user files without deleting them', () => {
+  const out = mkdtempSync(join(tmpdir(), 'quota-capacity-user-dir-'));
+  try {
+    writeFileSync(join(out, 'keep.txt'), 'precious-user-data\n');
+    writeFileSync(join(out, '.hidden-keep'), 'hidden-user-data\n');
+    mkdirSync(join(out, 'nested'));
+    writeFileSync(join(out, 'nested/nested.txt'), 'nested-user-data\n');
+    const before = snapshotTree(out);
+    const result = runCapacity({ QUOTA_CAPACITY_OUT: out, QUOTA_CAPACITY_FAIL_AT: '' });
+    assert.equal(result.status, 2, `${result.stderr}\n${result.stdout}`);
+    assert.match(result.stderr, /Refusing to reuse non-empty QUOTA_CAPACITY_OUT/);
+    assert.deepEqual(snapshotTree(out), before);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('quota capacity refuses to reuse a successful output directory for a later failing run without altering it', (t) => {
+  if (skipWithoutPostgresImage(t)) return;
+  const out = mkdtempSync(join(tmpdir(), 'quota-capacity-reuse-success-'));
+  try {
+    const first = runCapacity({ QUOTA_CAPACITY_OUT: out, QUOTA_CAPACITY_FAIL_AT: '' });
+    assert.equal(first.status, 0, `${first.stderr}\n${first.stdout}`);
+    for (const file of ['summary.md', 'model.json', 'evidence.json', 'cleanup.json']) {
+      assert(existsSync(join(out, file)), `missing success artifact ${file}`);
+    }
+    assert(existsSync(join(out, 'raw/PASS')));
+    assert.equal(existsSync(join(out, 'raw/FAILURE')), false);
+    assert.equal(existsSync(join(out, 'failure.json')), false);
+    const before = snapshotTree(out);
+
+    const reused = runCapacity({ QUOTA_CAPACITY_OUT: out, QUOTA_CAPACITY_FAIL_AT: 'before_churn' });
+    assert.equal(reused.status, 2, `${reused.stderr}\n${reused.stdout}`);
+    assert.match(reused.stderr, /Refusing to reuse non-empty QUOTA_CAPACITY_OUT/);
+    assert.deepEqual(snapshotTree(out), before);
+    assert.equal(existsSync(join(out, 'raw/FAILURE')), false);
+    assert.equal(existsSync(join(out, 'failure.json')), false);
+    assert(existsSync(join(out, 'raw/PASS')));
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('quota capacity refuses to reuse a failed output directory for a later successful run without altering it', (t) => {
+  if (skipWithoutPostgresImage(t)) return;
+  const out = mkdtempSync(join(tmpdir(), 'quota-capacity-reuse-failure-'));
+  try {
+    const first = runCapacity({ QUOTA_CAPACITY_OUT: out, QUOTA_CAPACITY_FAIL_AT: 'before_churn' });
+    assert.equal(first.status, 42, `${first.stderr}\n${first.stdout}`);
+    assert(existsSync(join(out, 'raw/FAILURE')));
+    assert(existsSync(join(out, 'failure.json')));
+    assert.equal(existsSync(join(out, 'raw/PASS')), false);
+    assert.equal(existsSync(join(out, 'summary.md')), false);
+    assert.equal(existsSync(join(out, 'model.json')), false);
+    assert.equal(existsSync(join(out, 'evidence.json')), false);
+    const before = snapshotTree(out);
+
+    const reused = runCapacity({ QUOTA_CAPACITY_OUT: out, QUOTA_CAPACITY_FAIL_AT: '' });
+    assert.equal(reused.status, 2, `${reused.stderr}\n${reused.stdout}`);
+    assert.match(reused.stderr, /Refusing to reuse non-empty QUOTA_CAPACITY_OUT/);
+    assert.deepEqual(snapshotTree(out), before);
+    assert.equal(existsSync(join(out, 'summary.md')), false);
+    assert.equal(existsSync(join(out, 'model.json')), false);
+    assert.equal(existsSync(join(out, 'evidence.json')), false);
+    assert(existsSync(join(out, 'raw/FAILURE')));
+    assert(existsSync(join(out, 'failure.json')));
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('quota capacity concurrent runs on one new output path allow only one writer and reject the loser', async (t) => {
+  if (skipWithoutPostgresImage(t)) return;
+  const parent = mkdtempSync(join(tmpdir(), 'quota-capacity-concurrent-parent-'));
+  const out = join(parent, 'new-output-path');
+  try {
+    const [first, second] = await Promise.all([
+      runCapacityAsync({ QUOTA_CAPACITY_OUT: out, QUOTA_CAPACITY_FAIL_AT: '' }),
+      runCapacityAsync({ QUOTA_CAPACITY_OUT: out, QUOTA_CAPACITY_FAIL_AT: '' }),
+    ]);
+    assert.deepEqual(
+      [first.status, second.status].toSorted((a, b) => a - b),
+      [0, 2],
+      `first=${first.status}\n${first.stderr}\nsecond=${second.status}\n${second.stderr}`,
+    );
+    const winner = first.status === 0 ? first : second;
+    const loser = first.status === 2 ? first : second;
+    assert.equal(winner.timedOut, false);
+    assert.equal(loser.timedOut, false);
+    assert.match(loser.stderr, /Refusing to reuse non-empty QUOTA_CAPACITY_OUT/);
+    assert.doesNotMatch(winner.stderr, /Refusing to reuse non-empty QUOTA_CAPACITY_OUT/);
+    for (const file of ['summary.md', 'model.json', 'evidence.json', 'cleanup.json', 'raw/PASS']) {
+      assert(existsSync(join(out, file)), `missing winner artifact ${file}`);
+    }
+    for (const file of ['failure.json', 'raw/FAILURE']) {
+      assert.equal(existsSync(join(out, file)), false, `unexpected loser artifact ${file}`);
+    }
+    const files = readdirSync(out);
+    assert.equal(files.includes('.quota-capacity-run-claim'), false);
+    assert.equal(files.filter((name) => name === 'summary.md').length, 1);
+    const cleanup = JSON.parse(readFileSync(join(out, 'cleanup.json'), 'utf8'));
+    assert.equal(cleanup.container_removed, true);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('quota capacity rejects a concurrent loser while winner is writing without altering winner evidence', async (t) => {
+  if (skipWithoutPostgresImage(t)) return;
+  const out = mkdtempSync(join(tmpdir(), 'quota-capacity-concurrent-writer-'));
+  try {
+    const winnerPromise = runCapacityAsync({ QUOTA_CAPACITY_OUT: out, QUOTA_CAPACITY_FAIL_AT: '' });
+    const started = await waitFor(
+      () =>
+        existsSync(join(out, '.quota-capacity-run-claim')) &&
+        existsSync(join(out, 'host-meta.json')) &&
+        existsSync(join(out, 'commands.txt')) &&
+        existsSync(join(out, 'raw')),
+    );
+    assert(started, 'winner did not start writing evidence before the concurrent loser');
+    const stableFiles = [
+      'host-meta.json',
+      'commands.txt',
+      'workload-map/meta.json',
+      'workload-map/operations.tsv',
+      'workload-map/lookups.tsv',
+      'workload-map/expectations.tsv',
+      'workload-map/manifest.sha256',
+    ].filter((file) => existsSync(join(out, file)));
+    const beforeLoser = Object.fromEntries(
+      stableFiles.map((file) => [file, hashFile(join(out, file))]),
+    );
+    assert(beforeLoser['host-meta.json']);
+    assert(beforeLoser['commands.txt']);
+
+    const loser = await runCapacityAsync({
+      QUOTA_CAPACITY_OUT: out,
+      QUOTA_CAPACITY_FAIL_AT: 'before_churn',
+    });
+    assert.equal(loser.status, 2, `${loser.stderr}\n${loser.stdout}`);
+    assert.match(loser.stderr, /Refusing to reuse non-empty QUOTA_CAPACITY_OUT/);
+
+    const winner = await winnerPromise;
+    assert.equal(winner.status, 0, `${winner.stderr}\n${winner.stdout}`);
+    assert.equal(winner.timedOut, false);
+    for (const [file, hash] of Object.entries(beforeLoser)) {
+      assert.equal(hashFile(join(out, file)), hash, `winner file changed: ${file}`);
+    }
+    for (const file of ['summary.md', 'model.json', 'evidence.json', 'cleanup.json', 'raw/PASS']) {
+      assert(existsSync(join(out, file)), `missing winner artifact ${file}`);
+    }
+    for (const file of ['failure.json', 'raw/FAILURE']) {
+      assert.equal(existsSync(join(out, file)), false, `unexpected failure artifact ${file}`);
+    }
+    assert.match(readFileSync(join(out, 'container.log'), 'utf8'), /starting source cluster/);
+    assert.doesNotMatch(
+      readFileSync(join(out, 'container.log'), 'utf8'),
+      /injected failure at before_churn/,
+    );
+    assert.equal(readdirSync(out).includes('.quota-capacity-run-claim'), false);
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
