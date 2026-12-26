@@ -1,6 +1,6 @@
 # Proposed offline quota capacity measurement
 
-Related to #22 and the C0 acceptance matrix in [the implementation plan](./PROJECT_QUOTAS_AND_RETENTION_PLAN_2026-12.md). This is a proposed measurement method, not a result, production budget, authorization for PR2, or a change to ADR-067. An offline implementation and one synthetic full run are recorded in the [capacity probe](./QUOTA_CAPACITY_PROBE_2026-12.md) and [`experiments/quota-capacity`](../../experiments/quota-capacity/README.md); that remains synthetic prototype self-verification, not independent acceptance or a production ceiling.
+Related to #22 and the C0 acceptance matrix in [the implementation plan](./PROJECT_QUOTAS_AND_RETENTION_PLAN_2026-12.md). This is a proposed measurement method, not a result, production budget, authorization for PR2, or a change to ADR-067. An offline implementation and synthetic full runs are recorded in the [capacity probe](./QUOTA_CAPACITY_PROBE_2026-12.md) and [`experiments/quota-capacity`](../../experiments/quota-capacity/README.md). Independent QA reproduced the capacity evidence at `ea247cc` (full pass, `21/21` guards, `5/5` smoke, `3/3` concurrency regressions, both early-exit phases retaining partial evidence) and verified the three metering fixes at `6eb3b77`; the original intermittent flake was not uniquely root-caused. This remains single-host isolated synthetic prototype evidence, not C0 owner acceptance, intended-host C1, cross-domain C3, key custody, a budget, or a production ceiling.
 
 ## Purpose and boundary
 
@@ -32,5 +32,8 @@ and [`evidence/2026-12-27-sampler-lifecycle`](../../experiments/quota-capacity/e
 [provenance](../../experiments/quota-capacity/evidence/README.md)).
 See the [capacity probe](./QUOTA_CAPACITY_PROBE_2026-12.md) for observed ledger/identity/link,
 WAL, backup/parallel-restore, latency and arithmetic-scenario figures and their boundaries. This
-implements the method only for C0 offline synthetic prototype evidence; independent review,
-intended-host C1, cross-store C3 and every owner budget/activation decision remain open.
+implements the method only for C0 offline synthetic prototype evidence; independent QA has
+reproduced the capacity probe at `ea247cc` and verified the three metering fixes at `6eb3b77`
+(single-host isolated, non-production), while C0 owner acceptance, intended-host C1,
+cross-domain/cross-store C3, managed-key custody, and every owner budget/activation decision
+remain open.
