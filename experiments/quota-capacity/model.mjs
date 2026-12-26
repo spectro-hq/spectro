@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
-import { validateStorageSnapshotOrder } from './model-validation.mjs';
+import { validateSamplerRows, validateStorageSnapshotOrder } from './model-validation.mjs';
 
 function parseArgs(argv) {
   const args = {};
@@ -365,9 +365,11 @@ const latency = {
 
 function parseSampler(name) {
   const path = join(evidenceDir, `sampler-${name}.tsv`);
-  assert(existsSync(path), `missing sampler ${name}`);
+  const errorPath = join(evidenceDir, `sampler-${name}.err`);
+  const errorBytes = existsSync(errorPath) ? readText(errorPath).length : 0;
+  assert(existsSync(path), `missing sampler ${name}: ${path} (sampler_err=${errorPath})`);
   const rows = readTsv(path);
-  assert(rows.length > 0, `empty sampler ${name}`);
+  validateSamplerRows({ name, path, rows, errorPath, errorBytes });
   const byTimestamp = new Map();
   for (const [timestamp, app, state, waitType, waitEvent, countText] of rows) {
     const count = Number(countText);
@@ -412,9 +414,7 @@ function parseSampler(name) {
     samples_with_lwlock_waiters: samples.filter((sample) => sample.lwlock_waiters > 0).length,
     max_lwlock_waiters: Math.max(...samples.map((sample) => sample.lwlock_waiters)),
     wait_event_observations: waitEventTotals,
-    sampler_error_bytes: existsSync(join(evidenceDir, `sampler-${name}.err`))
-      ? readText(join(evidenceDir, `sampler-${name}.err`)).length
-      : 0,
+    sampler_error_bytes: errorBytes,
   };
 }
 

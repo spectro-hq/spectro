@@ -1,0 +1,1104 @@
+2026-12-26 16:14:49.162056+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.162056+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.162056+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.182806+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.182806+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.182806+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.20254+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.20254+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.20254+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.222563+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.222563+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.222563+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.240931+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.240931+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.240931+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.261591+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.261591+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.261591+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.281835+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.281835+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.281835+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.302823+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.302823+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.302823+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.321954+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:49.321954+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.341307+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.341307+00	quota_capacity_pgbench	active	LWLock	WALBufMapping	1
+2026-12-26 16:14:49.341307+00	quota_capacity_pgbench	active	LWLock	WALInsert	1
+2026-12-26 16:14:49.341307+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.362163+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.362163+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.362163+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.382395+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.382395+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.382395+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.399153+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.399153+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.399153+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.422944+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.422944+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.422944+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.442579+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.442579+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.442579+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.458859+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:49.458859+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.481938+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.481938+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.481938+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.49965+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.49965+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.49965+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.521936+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.521936+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.521936+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.542823+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.542823+00	quota_capacity_pgbench	active	LWLock	BufferContent	1
+2026-12-26 16:14:49.542823+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.542823+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.562615+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.562615+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.562615+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.582497+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.582497+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.582497+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.60002+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.60002+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.60002+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.620902+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.620902+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.620902+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.640002+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.640002+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.640002+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.662833+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.662833+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.662833+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.679403+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.679403+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.679403+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.699004+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:49.699004+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.719924+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.719924+00	quota_capacity_pgbench	active	IO	DataFileExtend	1
+2026-12-26 16:14:49.719924+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.719924+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.739844+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.739844+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.739844+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.758814+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.758814+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.758814+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.779082+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:49.779082+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.798829+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.798829+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.798829+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.818839+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.818839+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.818839+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.839075+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.839075+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.839075+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.859052+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.859052+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.859052+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.879061+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:49.879061+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.901707+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:49.901707+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.919313+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.919313+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.919313+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.938961+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:49.938961+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.959563+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:49.959563+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.959563+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:49.97931+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.97931+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.97931+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:49.999064+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:49.999064+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:49.999064+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:50.018889+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.018889+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.018889+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.040321+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.040321+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.040321+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.059826+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.059826+00	quota_capacity_pgbench	active	Lock	transactionid	2
+2026-12-26 16:14:50.078808+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.078808+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.078808+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.101567+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:50.101567+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.119032+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.119032+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.119032+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.138809+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:50.138809+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.138809+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:50.159033+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:50.159033+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.159033+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:50.178802+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.178802+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.178802+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:50.198793+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.198793+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.198793+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.218995+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.218995+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.218995+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:50.238772+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.238772+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.238772+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.260024+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:50.260024+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.260024+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:50.28157+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.28157+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.28157+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:50.298855+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.298855+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.298855+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.319037+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.319037+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.319037+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.339522+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:50.339522+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.339522+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:50.358818+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.358818+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.358818+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.379053+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.379053+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.379053+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.398802+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:50.398802+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.419316+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.419316+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.419316+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.438839+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.438839+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.438839+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.462982+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:50.462982+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.482561+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:50.482561+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:50.482561+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:50.502517+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:50.502517+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.502517+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:50.522508+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:50.522508+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.522508+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:50.54252+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:50.54252+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.54252+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:50.55886+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.55886+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.55886+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.579832+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.579832+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.579832+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.600239+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.600239+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.600239+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.622374+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.622374+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.622374+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.63911+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.63911+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.63911+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.660552+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:50.660552+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.660552+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:50.679801+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:50.700992+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:50.700992+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.719654+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:50.719654+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.742112+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.742112+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.742112+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.759055+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:50.759055+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.782963+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.782963+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.782963+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.800987+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:50.800987+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.822432+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.822432+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.822432+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.842501+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.842501+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.842501+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.859548+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:50.859548+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.882601+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:50.882601+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.902292+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:50.902292+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.91897+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:50.91897+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.940356+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:50.940356+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.961447+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.961447+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.961447+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:50.979882+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:50.979882+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:50.979882+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.001455+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.001455+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.001455+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.020825+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.020825+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.020825+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.041306+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:51.041306+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.062773+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.062773+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.062773+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.079797+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.079797+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.079797+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.102475+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.102475+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.102475+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.122539+00	quota_capacity_pgbench	active	IO	DataFileExtend	1
+2026-12-26 16:14:51.122539+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.122539+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.139927+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.139927+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.139927+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.159907+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.159907+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.159907+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.179256+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.179256+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.179256+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.202947+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.202947+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.202947+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.22118+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.22118+00	quota_capacity_pgbench	active	Lock	transactionid	2
+2026-12-26 16:14:51.24089+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:51.24089+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.261167+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.261167+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.261167+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.281892+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.281892+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.281892+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.301554+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.301554+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.301554+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.322784+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.322784+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.322784+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.342525+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.342525+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.342525+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.361009+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.361009+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.361009+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.380845+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.380845+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.380845+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.403041+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.403041+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.403041+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.421521+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.421521+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.421521+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.439881+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.439881+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.439881+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.462394+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.462394+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.462394+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.480848+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.480848+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.480848+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.501977+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:51.501977+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.520052+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:51.520052+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:51.538884+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.538884+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.538884+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:51.558789+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:51.558789+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.580041+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.580041+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.580041+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.601821+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.601821+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.601821+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:51.619734+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.619734+00	quota_capacity_pgbench	active	Client	ClientRead	1
+2026-12-26 16:14:51.619734+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.639507+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.639507+00	quota_capacity_pgbench	active	Lock	transactionid	2
+2026-12-26 16:14:51.66055+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.66055+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.66055+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:51.678853+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.678853+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.678853+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.699744+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.699744+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.699744+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.719774+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.719774+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.719774+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.738847+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.738847+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.761478+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.761478+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.761478+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.779768+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.779768+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.779768+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.800482+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.800482+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.800482+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.818897+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:51.818897+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.839991+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.839991+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.839991+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.859822+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.859822+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.859822+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.859822+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:51.878767+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:51.878767+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.900095+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:51.900095+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.900095+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:51.918831+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.918831+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.918831+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.939781+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:51.939781+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.939781+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:51.958775+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:51.958775+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:51.979288+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:51.979288+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.001496+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.001496+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.001496+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.01975+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.01975+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.01975+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.040287+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.040287+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.040287+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.058785+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.058785+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.058785+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.07878+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.07878+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.07878+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.099695+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:52.099695+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.118854+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.118854+00	quota_capacity_pgbench	active	Lock	transactionid	2
+2026-12-26 16:14:52.140478+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.140478+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.140478+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.160489+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.160489+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.160489+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.179769+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.179769+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.179769+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.198769+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:52.218799+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.218799+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.218799+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.238808+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.238808+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.238808+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.258911+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.258911+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.258911+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.280524+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.280524+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.280524+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.301766+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:52.301766+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.318785+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:52.318785+00	quota_capacity_pgbench	active	IO	DataFileExtend	1
+2026-12-26 16:14:52.338844+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.338844+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.338844+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.358782+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.358782+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.358782+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.379523+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.379523+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.379523+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.400033+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.400033+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.400033+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.419768+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.419768+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.419768+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.438784+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:52.438784+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.458794+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.458794+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.458794+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.47897+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.47897+00	quota_capacity_pgbench	active	IO	WalInitWrite	1
+2026-12-26 16:14:52.47897+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.499245+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.499245+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.499245+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.518785+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:52.518785+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.539011+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.539011+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.539011+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.559129+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.559129+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.559129+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.559129+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:52.57887+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.57887+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.57887+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.601821+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.601821+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.601821+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.618783+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:52.618783+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.638796+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:52.638796+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.659068+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:52.67906+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:52.67906+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.700835+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.700835+00	quota_capacity_pgbench	active	Lock	transactionid	2
+2026-12-26 16:14:52.719059+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.719059+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.719059+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.739031+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.739031+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.739031+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.758818+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.758818+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.758818+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.77882+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:52.77882+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.799798+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:52.799798+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:52.818812+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:52.818812+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.839038+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.839038+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.839038+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.85924+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.85924+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.85924+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:52.87883+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.87883+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.87883+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.899827+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.899827+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.899827+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.919044+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:52.919044+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.919044+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:52.939033+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.939033+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.939033+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.958869+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.958869+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.958869+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.979555+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:52.979555+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:52.979555+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:52.998818+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:52.998818+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.018804+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.018804+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.018804+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.039577+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.039577+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.039577+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:53.058783+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.058783+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.058783+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.079827+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:53.079827+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.098813+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:53.098813+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.119212+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:53.119212+00	quota_capacity_pgbench	active	LWLock	LockManager	1
+2026-12-26 16:14:53.119212+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:53.139053+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.139053+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.139053+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.159667+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.159667+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.159667+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.179765+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.179765+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.179765+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.199786+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.199786+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:53.218815+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:53.218815+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.218815+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:53.243553+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:53.243553+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.259799+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.259799+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.259799+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.283203+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:53.283203+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.301363+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:53.301363+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.322767+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.322767+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.322767+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.342527+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:53.342527+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.342527+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:53.361122+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.361122+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.361122+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.383054+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.383054+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.383054+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.40262+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.40262+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.40262+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.420036+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.420036+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.420036+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.438823+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.438823+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.438823+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.463561+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:53.4821+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.4821+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.4821+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.500822+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:53.500822+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.519855+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:53.539037+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:53.539037+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.562913+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.562913+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.562913+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.582608+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:53.582608+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.582608+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:53.600847+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:53.600847+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.600847+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:53.623051+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:53.623051+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.623051+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:53.639005+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:53.639005+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.663559+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.663559+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.663559+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.682037+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:53.682037+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.682037+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:53.699128+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.699128+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.699128+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.721421+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.721421+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.721421+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.739141+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.739141+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.739141+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.75884+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:53.782305+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.782305+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.782305+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.802515+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:53.802515+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.802515+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:53.822544+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.822544+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.822544+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.839687+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:53.839687+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.839687+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:53.862084+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.862084+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:53.881084+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.881084+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.881084+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.90154+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.90154+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.90154+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.922535+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.922535+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.922535+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.93929+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:53.93929+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.93929+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:53.962941+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:53.962941+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:53.962941+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:53.97879+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:53.97879+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.001539+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.001539+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.001539+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.021517+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.021517+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.021517+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.038987+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.038987+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.038987+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:54.059768+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.059768+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.078786+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.078786+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.078786+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.099304+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.099304+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.099304+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.118845+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:54.118845+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.118845+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:54.141828+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.141828+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.141828+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.158787+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.158787+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.178815+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.178815+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.178815+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.200801+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.200801+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.200801+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.219352+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.219352+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.219352+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.238846+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.238846+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.238846+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.263535+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:54.263535+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.263535+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:54.282279+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.282279+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.301299+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.301299+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.322758+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.322758+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.322758+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.340176+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.340176+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.340176+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.359145+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.359145+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.359145+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.378925+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.378925+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.378925+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.402563+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.402563+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.402563+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.422553+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.422553+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.442576+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.442576+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.462527+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.462527+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.462527+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.482508+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.482508+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.482508+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.502444+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.502444+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.502444+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.522538+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:54.522538+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.522538+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:54.538948+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.538948+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.538948+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.559359+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.559359+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.559359+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.581053+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.581053+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.581053+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.600773+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:54.600773+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.600773+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:54.623093+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.623093+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.623093+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.642562+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.642562+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.662509+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.662509+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.662509+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:54.679777+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.679777+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.700831+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.700831+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.719458+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.719458+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.719458+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.738793+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.738793+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.738793+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.759573+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.759573+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.759573+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.779543+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.779543+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.779543+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.801376+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.801376+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.819807+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:54.819807+00	quota_capacity_pgbench	active	IO	DataFileExtend	1
+2026-12-26 16:14:54.819807+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.819807+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.838836+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.838836+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.838836+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.861854+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.861854+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.861854+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.88269+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.88269+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.88269+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.90078+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.90078+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.92244+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.92244+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.94254+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:54.94254+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.962397+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.962397+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.962397+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:54.979158+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:54.979158+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:54.979158+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.002951+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.002951+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.002951+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.022556+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:55.022556+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.022556+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:55.039475+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.039475+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.058852+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:55.079934+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.079934+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.079934+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.100848+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.100848+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.100848+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.123066+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.123066+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.142283+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.142283+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.142283+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.158799+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:55.158799+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.158799+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.158799+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:55.179769+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:55.179769+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.179769+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:55.201533+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.201533+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.201533+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.222286+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.222286+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.242526+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.242526+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.242526+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.262559+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.262559+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.28083+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.28083+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.30305+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.30305+00	quota_capacity_pgbench	active	Lock	transactionid	2
+2026-12-26 16:14:55.322588+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:55.342541+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:55.342541+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.342541+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:55.362571+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.362571+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.362571+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.382562+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:55.382562+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.382562+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:55.400893+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:55.400893+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.400893+00	quota_capacity_pgbench	active	Lock	tuple	2
+2026-12-26 16:14:55.419789+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.419789+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.419789+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.438794+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.438794+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.438794+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.4593+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.4593+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.4593+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.478781+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:55.500766+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.500766+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.518823+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.518823+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.518823+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.538835+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.538835+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.538835+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.558966+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.558966+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.58243+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.58243+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.58243+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.599161+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.599161+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.599161+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.622938+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.622938+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.640656+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.640656+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.662911+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.662911+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.682597+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.682597+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.702525+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.702525+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.722446+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.722446+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.722446+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.742517+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.742517+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.760412+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:55.760412+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.781044+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.781044+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.781044+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.800345+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.800345+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.800345+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.819836+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.819836+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.819836+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.838969+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.838969+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.838969+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.860967+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.860967+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.860967+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.883038+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.883038+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.883038+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.902567+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.902567+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.902567+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.922581+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:55.942527+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.942527+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.942527+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.962396+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:55.962396+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.962396+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.982542+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:55.982542+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:55.982542+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:55.982542+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:56.001831+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.001831+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.001831+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.021932+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.021932+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.021932+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.042803+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.042803+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.042803+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.059982+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.059982+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.059982+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.08016+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.08016+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.08016+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.104775+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.104775+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.118889+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.118889+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.139772+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:56.158802+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.158802+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.158802+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.198822+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.198822+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.198822+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.199538+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.199538+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.199538+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.219315+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.219315+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.242924+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.242924+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.259851+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.259851+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.259851+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.282999+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.282999+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.282999+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.300886+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.300886+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.300886+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.319726+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:56.33903+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.33903+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.362997+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.362997+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.362997+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.381907+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.381907+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.381907+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.402355+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.402355+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.402355+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.419303+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.419303+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.419303+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.439302+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.439302+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.439302+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.461828+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:56.478829+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:56.499339+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.499339+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.522961+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.522961+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.522961+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.542566+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.542566+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.542566+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.561347+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:56.561347+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.561347+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.561347+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:56.600646+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.600646+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.600646+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.604741+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.604741+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.618796+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:56.640258+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.640258+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.640258+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.662699+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.662699+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.662699+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.682622+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:56.682622+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.682622+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.682622+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:56.702548+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.702548+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.702548+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.721898+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.721898+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.721898+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.741641+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:56.762816+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.762816+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.782615+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.782615+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:56.800853+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:56.819377+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.819377+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.842943+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.842943+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.842943+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.86254+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.86254+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.86254+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.882599+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.882599+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.882599+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.902551+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.902551+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.902551+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.918862+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.918862+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.939851+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.939851+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.962973+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:56.962973+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:56.962973+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:56.982544+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:56.982544+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:57.002925+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:57.002925+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:57.002925+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:57.021918+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:57.021918+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:57.04281+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:57.060799+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:57.060799+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:57.060799+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:57.080093+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:57.080093+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:57.080093+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:57.100841+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:57.100841+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:57.100841+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:57.123038+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:57.123038+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:57.142075+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:57.142075+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:57.142075+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:57.162121+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:57.162121+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:57.179784+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:57.198782+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:57.218789+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:57.218789+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:57.238801+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:57.238801+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:57.300863+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:57.302326+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:57.302326+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:57.318774+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:57.318774+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:57.318774+00	quota_capacity_pgbench	active	Lock	tuple	1
+2026-12-26 16:14:57.338772+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:57.338772+00	quota_capacity_pgbench	active	Lock	transactionid	1
+2026-12-26 16:14:57.360771+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:57.383052+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:57.400958+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:57.420056+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:57.441526+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:57.462493+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:57.482523+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:57.502554+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:57.521105+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:57.543092+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:57.562081+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:57.5828+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:57.602522+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:57.621081+00	quota_capacity_pgbench	active			1

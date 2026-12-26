@@ -15,7 +15,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { validateStorageSnapshotOrder } from '../../experiments/quota-capacity/model-validation.mjs';
+import {
+  validateSamplerRows,
+  validateStorageSnapshotOrder,
+} from '../../experiments/quota-capacity/model-validation.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const experiment = join(root, 'experiments/quota-capacity');
@@ -25,7 +28,7 @@ const generator = readFileSync(join(experiment, 'generate-workload.mjs'), 'utf8'
 const model = readFileSync(join(experiment, 'model.mjs'), 'utf8');
 const runner = readFileSync(runScript, 'utf8');
 const verifier = readFileSync(verifyScript, 'utf8');
-const evidenceDir = join(experiment, 'evidence/2026-12-26-qa-followup');
+const evidenceDir = join(experiment, 'evidence/2026-12-27-sampler-lifecycle');
 
 test('quota capacity runner rejects Docker endpoint overrides before any Docker call', () => {
   for (const variable of ['DOCKER_HOST', 'DOCKER_CONTEXT']) {
@@ -59,6 +62,10 @@ test('quota capacity runner uses fresh offline containers and never pulls or mut
   assert.match(runner, /failure\.json/);
   assert.match(runner, /archive_extracted/);
   assert.match(runner, /QUOTA_CAPACITY_FAIL_AT/);
+  assert.match(runner, /model_rc=\$\?/);
+  assert.match(runner, /"stage": "model"/);
+  assert.match(runner, /"model_exit_code": \$model_rc/);
+  assert.match(runner, /cat "\$evidence\/model\.stderr\.log" >&2/);
   assert.match(runner, /Refusing to reuse non-empty QUOTA_CAPACITY_OUT/);
   assert.match(runner, /has_any_entries\(\)/);
   assert.match(runner, /\.quota-capacity-run-claim/);
@@ -238,11 +245,25 @@ test('quota capacity verifier checks state before churn, backup, restore and evi
   assert.match(verifier, /state_breakdown\.sql/);
   assert.match(verifier, /analyze_before_lookup/);
   assert.match(verifier, /pg_stat_force_next_flush/);
+  assert.match(verifier, /sampler_wait_ready/);
+  assert.match(verifier, /sampler_start 'lookup-measured' 0\.002/);
+  assert.match(verifier, /sampler_start 'admission-measured' 0\.02/);
+  assert.match(verifier, /\\watch/);
   assert.match(verifier, /trap cleanup EXIT HUP INT TERM/);
   assert.match(verifier, /exit_code=%s/);
   assert.match(verifier, /failure=true/);
   assert.match(verifier, /inject_failure\(\)/);
   assert.match(verifier, /QUOTA_CAPACITY_FAIL_AT/);
+  assert.match(verifier, /sampler_process_alive\(\)/);
+  assert.match(verifier, /sampler_fail\(\)/);
+  assert.match(verifier, /sampler_lifecycle\(\)/);
+  assert.match(verifier, /state=stopped\\tintentional_stop=true/);
+  assert.match(verifier, /if \[ "\$sampler_exit_code" -ne 143 \]/);
+  assert.match(verifier, /sampler_err_bytes/);
+  assert.match(verifier, /inject_sampler_early_exit\(\)/);
+  assert.match(verifier, /QUOTA_CAPACITY_SAMPLER_FAIL_AT/);
+  assert.match(runner, /-e QUOTA_CAPACITY_SAMPLER_FAIL_AT/);
+  assert.match(verifier, /exited before intentional stop; sampling is incomplete/);
   assert.match(
     verifier,
     /tar -czf - -C "\$evidence" \. \|\| log 'failed to export failure evidence archive'/,
@@ -268,6 +289,7 @@ test('quota capacity model requires PASS and reports arithmetic, WAL and missing
   assert.match(model, /recomputeIntervalRates/);
   assert.match(model, /storageComparisonShape/);
   assert.match(model, /validateStorageSnapshotOrder/);
+  assert.match(model, /validateSamplerRows/);
   assert.match(model, /after-load and after-lookup storage snapshots differ/);
   assert.match(model, /breakdown_bytes must sum to ledger_bytes/);
   assert.match(model, /fixed_event_store_placeholder/);
@@ -397,6 +419,13 @@ test('quota capacity mid-run failure exports raw samples, snapshots and failure 
     assert(files.includes('sampler-admission-measured.tsv'));
     assert(readFileSync(join(raw, 'sampler-admission-measured.tsv'), 'utf8').trim().length > 0);
     assert(files.includes('sampler-lookup-measured.tsv'));
+    const lookupSamplerRows = readFileSync(join(raw, 'sampler-lookup-measured.tsv'), 'utf8')
+      .trim()
+      .split('\n')
+      .filter((line) => line.length > 0);
+    assert(lookupSamplerRows.length > 0, 'lookup sampler captured no real observations');
+    for (const row of lookupSamplerRows) assert.equal(row.split('\t').length, 6);
+    assert(lookupSamplerRows.some((row) => row.includes('quota_capacity_pgbench')));
     const timings = readFileSync(join(raw, 'timings.tsv'), 'utf8');
     assert.match(timings, /admission_measured/);
     assert.match(timings, /lookup_measured/);
@@ -425,6 +454,99 @@ test('quota capacity mid-run failure exports raw samples, snapshots and failure 
       readFileSync(join(out, 'container.log'), 'utf8'),
       /injected failure at before_churn/,
     );
+    const leftover = spawnSync(
+      'docker',
+      ['ps', '-a', '--filter', `name=^/${cleanup.container_name}$`, '--format', '{{.ID}}'],
+      { encoding: 'utf8' },
+    );
+    if (leftover.status === 0) assert.equal(leftover.stdout.trim(), '');
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('quota capacity sampler early exit after readiness and partial output fails and retains evidence', (t) => {
+  if (skipWithoutPostgresImage(t)) return;
+  const out = mkdtempSync(join(tmpdir(), 'quota-capacity-sampler-early-exit-'));
+  try {
+    const result = runCapacity({
+      QUOTA_CAPACITY_OUT: out,
+      QUOTA_CAPACITY_FAIL_AT: '',
+      QUOTA_CAPACITY_SAMPLER_FAIL_AT: 'admission-measured',
+    });
+    assert.equal(result.status, 1, `${result.stderr}\n${result.stdout}`);
+    assert.match(result.stderr, /container measurement failed/);
+    const raw = join(out, 'raw');
+    const failureText = readFileSync(join(raw, 'FAILURE'), 'utf8');
+    assert.match(failureText, /^failure=true$/m);
+    assert.match(failureText, /^status=failed$/m);
+    assert.match(failureText, /^exit_code=1$/m);
+    assert.match(failureText, /^stage=admission_measured$/m);
+    assert.equal(existsSync(join(raw, 'PASS')), false);
+
+    const failure = JSON.parse(readFileSync(join(out, 'failure.json'), 'utf8'));
+    assert.equal(failure.status, 'failed');
+    assert.equal(failure.container_exit_code, 1);
+    assert.equal(failure.archive_available, true);
+    assert.equal(failure.archive_extracted, true);
+    assert.equal(failure.failure_marker_present, true);
+
+    const cleanup = JSON.parse(readFileSync(join(out, 'cleanup.json'), 'utf8'));
+    assert.equal(cleanup.container_removed, true);
+    assert.equal(cleanup.work_dir_removed, true);
+    assert.equal(cleanup.host_bind_mounts, 0);
+    assert.equal(cleanup.network_mode, 'none');
+
+    const partialRows = readFileSync(join(raw, 'sampler-admission-measured.tsv'), 'utf8')
+      .trim()
+      .split('\n')
+      .filter((line) => line.length > 0);
+    assert(partialRows.length >= 2, 'expected partial real sampler observations');
+    for (const row of partialRows) assert.equal(row.split('\t').length, 6);
+    assert(partialRows.some((row) => row.includes('quota_capacity_pgbench')));
+
+    const samplerError = readFileSync(join(raw, 'sampler-admission-measured.err'), 'utf8');
+    assert.match(
+      samplerError,
+      /FATAL:  terminating connection due to administrator command|server closed the connection unexpectedly|connection to server was lost/,
+    );
+    const lifecycle = readFileSync(join(raw, 'sampler-admission-measured.lifecycle.log'), 'utf8');
+    assert.match(lifecycle, /state=started\tpid=\d+\tinterval=0\.02/);
+    assert.match(lifecycle, /state=ready/);
+    assert.match(
+      lifecycle,
+      /state=failed\treason=exited before intentional stop; sampling is incomplete\texit_code=2\terr_bytes=[1-9]\d*/,
+    );
+
+    const samplerFailure = readFileSync(join(raw, 'sampler-admission-measured.failure'), 'utf8');
+    assert.match(samplerFailure, /^sampler=admission-measured$/m);
+    assert.match(samplerFailure, /^state=failed$/m);
+    assert.match(
+      samplerFailure,
+      /^reason=exited before intentional stop; sampling is incomplete$/m,
+    );
+    assert.match(samplerFailure, /^exit_code=2$/m);
+    assert.match(samplerFailure, /^error_file=sampler-admission-measured\.err$/m);
+    assert.match(
+      samplerFailure,
+      new RegExp(`^error_bytes=${Buffer.byteLength(samplerError)}$`, 'm'),
+    );
+    assert.match(
+      readFileSync(join(raw, 'sampler-admission-measured.injection.log'), 'utf8'),
+      /^t$/m,
+    );
+    assert.match(
+      readFileSync(join(out, 'container.log'), 'utf8'),
+      /scheduling injected sampler early exit after readiness and partial output: admission-measured/,
+    );
+    assert.match(
+      readFileSync(join(out, 'container.log'), 'utf8'),
+      /sampler admission-measured failed: exited before intentional stop; sampling is incomplete \(exit_code=2, err_bytes=\d+\)/,
+    );
+    assert(existsSync(join(raw, 'admission-measured.pgbench.txt')));
+    for (const file of ['summary.md', 'model.json', 'evidence.json']) {
+      assert.equal(existsSync(join(out, file)), false, `unexpected success artifact ${file}`);
+    }
     const leftover = spawnSync(
       'docker',
       ['ps', '-a', '--filter', `name=^/${cleanup.container_name}$`, '--format', '{{.ID}}'],
@@ -751,7 +873,7 @@ test('quota capacity rejects an after-load timestamp tampered into the ANALYZE w
         ...timestamps,
         afterLoadCapturedAt: analyzeWindow.toISOString(),
       }),
-    /wal-after-load-storage boundary/,
+    /must not follow wal-after-load-storage boundary \(upper bound\)/,
   );
   const beforeAdmission = new Date(
     Date.parse(timestamps.afterAdmissionMeasuredCapturedAt) - 1,
@@ -762,6 +884,127 @@ test('quota capacity rejects an after-load timestamp tampered into the ANALYZE w
         ...timestamps,
         afterLoadCapturedAt: beforeAdmission,
       }),
-    /wal-after-load-storage boundary/,
+    /must not precede after-admission-measured snapshot \(lower bound\)/,
   );
+  const boundaryAfterLookupWindow = new Date(
+    Date.parse(timestamps.beforeLookupWarmupCapturedAt) + 1,
+  ).toISOString();
+  assert.throws(
+    () =>
+      validateStorageSnapshotOrder({
+        ...timestamps,
+        afterLoadStorageBoundaryCapturedAt: boundaryAfterLookupWindow,
+      }),
+    /wal-after-load-storage boundary must not follow before-lookup-warmup snapshot/,
+  );
+  const afterLookupBeforeMeasurement = new Date(
+    Date.parse(timestamps.afterLookupMeasuredCapturedAt) - 1,
+  ).toISOString();
+  assert.throws(
+    () =>
+      validateStorageSnapshotOrder({
+        ...timestamps,
+        afterLookupCapturedAt: afterLookupBeforeMeasurement,
+      }),
+    /after-lookup storage snapshot must not precede after-lookup-measured snapshot \(lower bound\)/,
+  );
+});
+
+test('quota capacity model rejects empty or malformed sampler rows with file diagnostics', () => {
+  const emptyError = (() => {
+    try {
+      validateSamplerRows({
+        name: 'lookup-measured',
+        path: '/tmp/example/evidence/sampler-lookup-measured.tsv',
+        rows: [],
+        errorPath: '/tmp/example/evidence/sampler-lookup-measured.err',
+        errorBytes: 42,
+      });
+      return null;
+    } catch (error) {
+      return error;
+    }
+  })();
+  assert(emptyError);
+  assert.match(emptyError.message, /empty sampler lookup-measured/);
+  assert.match(emptyError.message, /\/tmp\/example\/evidence\/sampler-lookup-measured\.tsv/);
+  assert.match(emptyError.message, /sampler_err=.*sampler-lookup-measured\.err/);
+  assert.match(emptyError.message, /error_bytes=42/);
+
+  assert.throws(
+    () =>
+      validateSamplerRows({
+        name: 'lookup-measured',
+        path: '/tmp/example/sampler-lookup-measured.tsv',
+        rows: [['only', 'five', 'fields', 'here', 'x']],
+        errorPath: '/tmp/example/sampler-lookup-measured.err',
+        errorBytes: 0,
+      }),
+    /malformed sampler lookup-measured row 1 .* expected 6 columns, got 5/,
+  );
+  assert.throws(
+    () =>
+      validateSamplerRows({
+        name: 'lookup-measured',
+        path: '/tmp/example/sampler-lookup-measured.tsv',
+        rows: [['ts', 'app', 'active', '', '', 'not-a-number']],
+        errorPath: '/tmp/example/sampler-lookup-measured.err',
+        errorBytes: 0,
+      }),
+    /invalid sampler lookup-measured row count/,
+  );
+});
+
+test('quota capacity runner surfaces model failure stderr and failure.json deterministically', async (t) => {
+  if (skipWithoutPostgresImage(t)) return;
+  const out = mkdtempSync(join(tmpdir(), 'quota-capacity-model-failure-'));
+  const bin = mkdtempSync(join(tmpdir(), 'quota-capacity-fake-node-'));
+  try {
+    const realNode = process.execPath.replaceAll("'", "'\\''");
+    writeFileSync(
+      join(bin, 'node'),
+      `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    */model.mjs)
+      printf '%s\n' 'simulated model failure: empty sampler lookup-measured' >&2
+      exit 9
+      ;;
+  esac
+done
+exec '${realNode}' "$@"
+`,
+      { mode: 0o755 },
+    );
+    const result = await runCapacityAsync({
+      QUOTA_CAPACITY_OUT: out,
+      QUOTA_CAPACITY_FAIL_AT: '',
+      PATH: `${bin}:${process.env.PATH}`,
+    });
+    assert.equal(result.status, 9, `${result.stderr}\n${result.stdout}`);
+    assert.match(result.stderr, /model failed to interpret container evidence \(exit 9\)/);
+    assert.match(result.stderr, /simulated model failure: empty sampler lookup-measured/);
+    assert.match(result.stderr, /Model failure evidence retained at:/);
+    assert.match(
+      readFileSync(join(out, 'model.stderr.log'), 'utf8'),
+      /simulated model failure: empty sampler lookup-measured/,
+    );
+    const failure = JSON.parse(readFileSync(join(out, 'failure.json'), 'utf8'));
+    assert.equal(failure.status, 'failed');
+    assert.equal(failure.stage, 'model');
+    assert.equal(failure.model_exit_code, 9);
+    assert.equal(failure.model_stderr_log, 'model.stderr.log');
+    assert.equal(failure.model_stdout_log, 'model.stdout.log');
+    assert.match(failure.message, /model failed to interpret container evidence/);
+    assert(existsSync(join(out, 'raw/PASS')));
+    assert.equal(existsSync(join(out, 'summary.md')), false);
+    assert.equal(existsSync(join(out, 'model.json')), false);
+    assert.equal(existsSync(join(out, 'evidence.json')), false);
+    const cleanup = JSON.parse(readFileSync(join(out, 'cleanup.json'), 'utf8'));
+    assert.equal(cleanup.container_removed, true);
+    assert.equal(cleanup.work_dir_removed, true);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  }
 });

@@ -11,7 +11,10 @@ chmod 700 "$run/backup" "$run/restore-scratch"
 source_started=false
 target_started=false
 sampler_pid=""
-active_sampler_flag=""
+sampler_active_name=""
+sampler_state='idle'
+sampler_injection_pid=""
+sampler_injection_name=""
 restore_sampler_pid=""
 current_stage='setup'
 archive_started=false
@@ -30,12 +33,13 @@ inject_failure() {
 cleanup() {
   exit_status=$?
   trap - EXIT HUP INT TERM
-  if [ -n "$active_sampler_flag" ]; then
-    rm -f "$active_sampler_flag" >/dev/null 2>&1 || true
-  fi
   if [ -n "$sampler_pid" ]; then
-    kill "$sampler_pid" >/dev/null 2>&1 || true
+    kill -TERM "$sampler_pid" >/dev/null 2>&1 || true
     wait "$sampler_pid" >/dev/null 2>&1 || true
+  fi
+  if [ -n "${sampler_injection_pid:-}" ]; then
+    kill -TERM "$sampler_injection_pid" >/dev/null 2>&1 || true
+    wait "$sampler_injection_pid" >/dev/null 2>&1 || true
   fi
   if [ -n "$restore_sampler_pid" ]; then
     rm -f "$run/restore-sampler-on" >/dev/null 2>&1 || true
@@ -129,28 +133,225 @@ target_wal_snapshot() {
   tpsql -qAt -d capacity_restored -f "$payload/wal_snapshot.sql" > "$evidence/target-wal-$1.json"
 }
 
+sampler_lifecycle() {
+  lifecycle_name=$1
+  lifecycle_event=$2
+  printf '%s\t%b\n' "$(wall_now)" "$lifecycle_event" \
+    >> "$evidence/sampler-$lifecycle_name.lifecycle.log"
+}
+
+sampler_process_alive() {
+  if [ -z "${sampler_pid:-}" ]; then
+    return 1
+  fi
+  if ! kill -0 "$sampler_pid" 2>/dev/null; then
+    return 1
+  fi
+  if [ -r "/proc/$sampler_pid/stat" ]; then
+    sampler_proc_state=$(awk '{print $3}' "/proc/$sampler_pid/stat" 2>/dev/null || printf '?')
+    if [ "$sampler_proc_state" = 'Z' ]; then
+      return 1
+    fi
+  fi
+  return 0
+}
+
+sampler_fail() {
+  sampler_name=$1
+  sampler_reason=$2
+  sampler_exit_code=$3
+  sampler_err_bytes=0
+  if [ -f "$evidence/sampler-$sampler_name.err" ]; then
+    sampler_err_bytes=$(wc -c < "$evidence/sampler-$sampler_name.err" | tr -d ' ')
+  fi
+  sampler_lifecycle "$sampler_name" \
+    "state=failed\treason=$sampler_reason\texit_code=$sampler_exit_code\terr_bytes=$sampler_err_bytes"
+  cat > "$evidence/sampler-$sampler_name.failure" <<EOF
+sampler=$sampler_name
+state=failed
+reason=$sampler_reason
+exit_code=$sampler_exit_code
+error_file=sampler-$sampler_name.err
+error_bytes=$sampler_err_bytes
+failed_at_utc=$(wall_now)
+EOF
+  log "sampler $sampler_name failed: $sampler_reason (exit_code=$sampler_exit_code, err_bytes=$sampler_err_bytes)"
+  log "--- sampler-$sampler_name.lifecycle.log"
+  tail -n 120 "$evidence/sampler-$sampler_name.lifecycle.log" >&2 || true
+  log "--- sampler-$sampler_name.err"
+  tail -n 120 "$evidence/sampler-$sampler_name.err" >&2 || true
+  sampler_state='failed'
+  exit 1
+}
+
 sampler_start() {
   sampler_name=$1
-  active_sampler_flag="$run/sampler-on-$sampler_name"
+  sampler_interval=$2
+  sampler_script="$run/sampler-$sampler_name.sql"
+  sampler_active_name=$sampler_name
+  sampler_state='starting'
+  rm -f "$evidence/sampler-$sampler_name.failure" \
+    "$evidence/sampler-$sampler_name.injection.log"
+  cp "$payload/sampler.sql" "$sampler_script"
+  printf '\\watch %s\n' "$sampler_interval" >> "$sampler_script"
   : > "$evidence/sampler-$sampler_name.tsv"
-  touch "$active_sampler_flag"
-  (
-    while [ -e "$run/sampler-on-$sampler_name" ]; do
-      PGHOST="$run/source/socket" PGUSER=postgres PGAPPNAME=quota_capacity_sampler \
-        psql -XqAt -d postgres -f "$payload/sampler.sql" \
-        >> "$evidence/sampler-$sampler_name.tsv" 2>> "$evidence/sampler-$sampler_name.err" || true
-      sleep 0.05
-    done
-  ) &
+  : > "$evidence/sampler-$sampler_name.err"
+  : > "$evidence/sampler-$sampler_name.lifecycle.log"
+  PGHOST="$run/source/socket" PGUSER=postgres PGAPPNAME=quota_capacity_sampler \
+    psql -XqAt -v ON_ERROR_STOP=1 -d postgres -f "$sampler_script" \
+    >> "$evidence/sampler-$sampler_name.tsv" 2>> "$evidence/sampler-$sampler_name.err" &
   sampler_pid=$!
+  sampler_lifecycle "$sampler_name" \
+    "state=started\tpid=$sampler_pid\tinterval=$sampler_interval\tintentional_stop=false"
+}
+
+sampler_wait_ready() {
+  sampler_name=$1
+  sampler_timeout=500
+  while [ "$sampler_timeout" -gt 0 ]; do
+    if ! sampler_process_alive; then
+      set +e
+      wait "$sampler_pid" 2>/dev/null
+      sampler_exit_code=$?
+      set -e
+      sampler_pid=""
+      sampler_fail "$sampler_name" 'exited before becoming ready' "$sampler_exit_code"
+    fi
+    if [ "$(spsql -qAt -d postgres -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'quota_capacity_sampler' AND datname = 'postgres'")" -gt 0 ]; then
+      sampler_state='ready'
+      sampler_lifecycle "$sampler_name" 'state=ready'
+      return 0
+    fi
+    sleep 0.01
+    sampler_timeout=$((sampler_timeout - 1))
+  done
+  if sampler_process_alive; then
+    sampler_state='stopping_timeout'
+    sampler_lifecycle "$sampler_name" 'state=stopping_timeout\tsignal=SIGTERM'
+    kill -TERM "$sampler_pid" 2>/dev/null || true
+  fi
+  set +e
+  wait "$sampler_pid" 2>/dev/null
+  sampler_exit_code=$?
+  set -e
+  sampler_pid=""
+  sampler_fail "$sampler_name" 'did not become ready within timeout' "$sampler_exit_code"
 }
 
 sampler_stop() {
   sampler_name=$1
-  rm -f "$run/sampler-on-$sampler_name"
-  wait "$sampler_pid" 2>/dev/null || true
+  if [ -z "${sampler_pid:-}" ] || [ "${sampler_state:-}" != 'ready' ] || [ "${sampler_active_name:-}" != "$sampler_name" ]; then
+    sampler_lifecycle "$sampler_name" \
+      "state=failed\treason=invalid_lifecycle_for_stop\tpid=${sampler_pid:-none}\tstate=${sampler_state:-none}"
+    log "sampler $sampler_name stop requested in invalid lifecycle state (pid=${sampler_pid:-none}, state=${sampler_state:-none}, active=${sampler_active_name:-none})"
+    sampler_state='failed'
+    exit 1
+  fi
+  if ! sampler_process_alive; then
+    set +e
+    wait "$sampler_pid" 2>/dev/null
+    sampler_exit_code=$?
+    set -e
+    sampler_pid=""
+    sampler_fail "$sampler_name" \
+      'exited before intentional stop; sampling is incomplete' "$sampler_exit_code"
+  fi
+  sampler_state='stopping'
+  sampler_lifecycle "$sampler_name" 'state=stopping\tintentional_stop=true\tsignal=SIGTERM'
+  if ! kill -TERM "$sampler_pid" 2>/dev/null; then
+    set +e
+    wait "$sampler_pid" 2>/dev/null
+    sampler_exit_code=$?
+    set -e
+    sampler_pid=""
+    sampler_fail "$sampler_name" \
+      'could not signal live sampler; it exited early and sampling is incomplete' \
+      "$sampler_exit_code"
+  fi
+  set +e
+  wait "$sampler_pid" 2>/dev/null
+  sampler_exit_code=$?
+  set -e
   sampler_pid=""
-  active_sampler_flag=""
+  if [ "$sampler_exit_code" -ne 143 ]; then
+    sampler_fail "$sampler_name" \
+      'unexpected exit status after intentional SIGTERM (expected 143; incomplete sampling)' \
+      "$sampler_exit_code"
+  fi
+  sampler_err_bytes=0
+  if [ -f "$evidence/sampler-$sampler_name.err" ]; then
+    sampler_err_bytes=$(wc -c < "$evidence/sampler-$sampler_name.err" | tr -d ' ')
+  fi
+  if [ "$sampler_err_bytes" -ne 0 ]; then
+    sampler_fail "$sampler_name" \
+      'sampler wrote errors to stderr; sampling is incomplete' "$sampler_exit_code"
+  fi
+  sampler_state='stopped'
+  sampler_active_name=""
+  sampler_lifecycle "$sampler_name" \
+    "state=stopped\tintentional_stop=true\texit_code=$sampler_exit_code\terr_bytes=0"
+}
+
+inject_sampler_early_exit() {
+  sampler_name=$1
+  if [ "${QUOTA_CAPACITY_SAMPLER_FAIL_AT:-}" != "$sampler_name" ]; then
+    return 0
+  fi
+  log "scheduling injected sampler early exit after readiness and partial output: $sampler_name"
+  sampler_injection_name=$sampler_name
+  (
+    set +e
+    injection_tries=0
+    injection_rows=0
+    while [ "$injection_rows" -lt 2 ] && [ "$injection_tries" -lt 1000 ]; do
+      injection_rows=$(wc -l < "$evidence/sampler-$sampler_name.tsv" | tr -d ' ')
+      if [ "$injection_rows" -ge 2 ]; then
+        break
+      fi
+      sleep 0.005
+      injection_tries=$((injection_tries + 1))
+    done
+    if [ "$injection_rows" -lt 2 ]; then
+      printf 'injected_sampler=%s\nresult=no_partial_rows\nrows=%s\n' \
+        "$sampler_name" "$injection_rows" > "$evidence/sampler-$sampler_name.injection.log"
+      exit 1
+    fi
+    spsql -qAt -d postgres -c "
+      SELECT pg_terminate_backend(pid)
+      FROM pg_stat_activity
+      WHERE application_name = 'quota_capacity_sampler'
+        AND datname = 'postgres';
+    " > "$evidence/sampler-$sampler_name.injection.log" 2>&1
+    injection_wait_tries=0
+    while sampler_process_alive && [ "$injection_wait_tries" -lt 500 ]; do
+      sleep 0.01
+      injection_wait_tries=$((injection_wait_tries + 1))
+    done
+    if sampler_process_alive; then
+      printf 'injected_sampler=%s\nresult=still_alive\n' \
+        "$sampler_name" >> "$evidence/sampler-$sampler_name.injection.log"
+      exit 1
+    fi
+    exit 0
+  ) &
+  sampler_injection_pid=$!
+}
+
+sampler_injection_wait() {
+  if [ -z "${sampler_injection_pid:-}" ]; then
+    return 0
+  fi
+  sampler_injection_check_name=$sampler_injection_name
+  set +e
+  wait "$sampler_injection_pid" 2>/dev/null
+  sampler_injection_rc=$?
+  set -e
+  sampler_injection_pid=""
+  if [ "$sampler_injection_rc" -ne 0 ]; then
+    log "injected sampler early exit setup failed for $sampler_injection_check_name"
+    tail -n 120 "$evidence/sampler-$sampler_injection_check_name.injection.log" >&2 || true
+    exit 1
+  fi
 }
 
 printf 'label\tstart_mono\tend_mono\tduration_s\twall\n' > "$evidence/timings.tsv"
@@ -222,9 +423,12 @@ run_pgbench 'admission-warmup' 'pgbench_admit.sql' "$WARMUP_OPS"
 end_interval
 source_wal_snapshot 'after-admission-warmup'
 
+sampler_start 'admission-measured' 0.02
+sampler_wait_ready 'admission-measured'
 begin_interval 'admission_measured'
-sampler_start 'admission-measured'
+inject_sampler_early_exit 'admission-measured'
 run_pgbench 'admission-measured' 'pgbench_admit.sql' "$MEASURED_OPS"
+sampler_injection_wait
 sampler_stop 'admission-measured'
 end_interval
 source_wal_snapshot 'after-admission-measured'
@@ -253,9 +457,12 @@ run_pgbench 'lookup-warmup' 'pgbench_lookup.sql' "$LOOKUP_WARMUP"
 end_interval
 source_wal_snapshot 'after-lookup-warmup'
 
+sampler_start 'lookup-measured' 0.002
+sampler_wait_ready 'lookup-measured'
 begin_interval 'lookup_measured'
-sampler_start 'lookup-measured'
+inject_sampler_early_exit 'lookup-measured'
 run_pgbench 'lookup-measured' 'pgbench_lookup.sql' "$LOOKUP_MEASURED"
+sampler_injection_wait
 sampler_stop 'lookup-measured'
 end_interval
 source_wal_snapshot 'after-lookup-measured'

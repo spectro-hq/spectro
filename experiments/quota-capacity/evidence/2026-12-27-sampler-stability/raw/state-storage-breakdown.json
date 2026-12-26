@@ -1,0 +1,25 @@
+{
+  "note": "Tuple-size sums are pg_column_size row sizes only; full table/index page bytes include alignment, page headers, free space and indexes.",
+  "links": [
+    { "rows": 128100, "state": "active", "tuple_bytes_sum": 12169500 },
+    { "rows": 400, "state": "released", "tuple_bytes_sum": 38800 }
+  ],
+  "cycles": [
+    { "rows": 1294, "state": "confirmed", "tuple_bytes_sum": 260094 },
+    { "rows": 2, "state": "publishing", "tuple_bytes_sum": 482 },
+    { "rows": 4, "state": "released", "tuple_bytes_sum": 804 },
+    { "rows": 3, "state": "uncertain", "tuple_bytes_sum": 603 }
+  ],
+  "attempts": [
+    { "rows": 1294, "outcome": "ack", "tuple_bytes_sum": 113872 },
+    { "rows": 2, "outcome": "publishing", "tuple_bytes_sum": 192 },
+    { "rows": 5, "outcome": "refused", "tuple_bytes_sum": 480 },
+    { "rows": 1, "outcome": "stale_ack", "tuple_bytes_sum": 96 },
+    { "rows": 2, "outcome": "uncertain", "tuple_bytes_sum": 192 }
+  ],
+  "identities": [
+    { "rows": 126600, "state": "confirmed", "tuple_bytes_sum": 22686400 },
+    { "rows": 200, "state": "pending", "tuple_bytes_sum": 35400 },
+    { "rows": 300, "state": "uncertain", "tuple_bytes_sum": 53700 }
+  ]
+}

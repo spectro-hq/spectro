@@ -1,24 +1,28 @@
 # Issue #22 - Offline synthetic quota capacity probe
 
-2026-12-26 · baseline `56963210b5a083e94d3d74a3ac83b4cc4f451bed` plus the QA-fix and follow-up
-accuracy working-tree changes to `verify-capacity.sh`, `model.mjs` and `model-validation.mjs`
-(earlier runs are preserved at `evidence/2026-12-26-full` and `evidence/2026-12-26-qa-fixes`) ·
+2026-12-27 · baseline `8815b8312d89c9e9d012f7c0b4b736d1a0dd4d75` plus sampler-stability,
+sampler-lifecycle hardening and model-failure-diagnostics working-tree changes to
+`verify-capacity.sh`, `model.mjs`, `model-validation.mjs` and `run.sh` (earlier runs are preserved
+at `evidence/2026-12-26-full`, `evidence/2026-12-26-qa-fixes`, `evidence/2026-12-26-qa-followup`
+and `evidence/2026-12-27-sampler-stability`) ·
 [method](./QUOTA_CAPACITY_METHOD_2026-12.md) ·
 [experiment README](../../experiments/quota-capacity/README.md) ·
 [observed results](../../experiments/quota-capacity/RESULTS.md) ·
-[raw post-fix evidence](../../experiments/quota-capacity/evidence/2026-12-26-qa-followup/summary.md) ·
+[raw sampler-lifecycle evidence](../../experiments/quota-capacity/evidence/2026-12-27-sampler-lifecycle/summary.md) ·
 [evidence provenance](../../experiments/quota-capacity/evidence/README.md) ·
 [ADR-067 (Proposed)](../adr/ADR-067_PROJECT_QUOTAS_AND_CLICKHOUSE_TTL.md)
 
 **Status: implementation self-verification and raw offline measurements only.** One full
-post-QA-fix follow-up synthetic rerun passed all state, churn, backup, restore and cleanup
-assertions.
+sampler-lifecycle synthetic rerun passed all state, churn, backup, restore and cleanup assertions,
+with non-empty persistent sampler observations, validated sampler lifecycle/exit status/stderr in
+both measured phases, and a deterministic early-exit failure regression.
 Independent review, reproduction, owner budget acceptance, intended-host C1 testing and cross-store
 C3 recovery remain open. No numeric production ceiling is selected, and no PR2, retention, online
 shadow, enforcement, deployment, registration, or production capacity claim is made. Independent
-QA at `3ee144d` reported three issues in the earlier evidence; the QA follow-up section below
-records the fixes, and the pre-fix evidence directory remains untouched rather than being
-relabeled.
+QA at `3ee144d` reported three issues in the earlier evidence and QA at `6eb3b77` observed one
+intermittent guard-run model failure with empty terminal output; the QA follow-up and sampler
+stability sections below record the fixes, and earlier evidence directories remain untouched rather
+than being relabeled.
 
 ## What was measured
 
@@ -64,17 +68,17 @@ wide-burst profile; it is not production capacity or latency evidence.
 
 | Measurement                         | Observed result                                                                                                                                                                                                                                                                    |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Admission latency (2,628 measured)  | 8.60 s, 305.581/s; p50 7.467 ms, p95 34.937 ms, p99 50.314 ms, max 189.757 ms; 20 warm-up ops excluded; zero-microsecond samples 0/2,628                                                                                                                                           |
-| Lookup latency (1,280 measured)     | 0.22 s, 5,818.182/s; p50 0.386 ms, p95 0.769 ms, p99 1.110 ms, max 45.198 ms; after explicit `ANALYZE` interval; zero-microsecond samples 3/1,280 (0.23%)                                                                                                                          |
-| Lock waits / saturation (admission) | 133 samples: 121 with lock waiters, max 3 waiters; max 4 active clients vs 100 `max_connections` (4%, unsaturated)                                                                                                                                                                 |
+| Admission latency (2,628 measured)  | 8.66 s, 303.464/s; p50 7.732 ms, p95 31.959 ms, p99 50.347 ms, max 149.615 ms; 20 warm-up ops excluded; zero-microsecond samples 0/2,628                                                                                                                                           |
+| Lookup latency (1,280 measured)     | 0.26 s, 4,923.077/s; p50 0.408 ms, p95 0.902 ms, p99 2.045 ms, max 48.759 ms; after explicit `ANALYZE` interval; zero-microsecond samples 3/1,280 (0.23%)                                                                                                                          |
+| Lock waits / saturation (admission) | 428 samples: 394 with lock waiters, max 3 waiters; max 4 active clients vs 100 `max_connections` (4%, unsaturated); lookup 85 samples, 85 with active clients, zero lock waiters                                                                                                   |
 | Compacted quota schema (127.1k IDs) | 58,499,072 bytes (55.789 MiB): 38,060,032 table + 20,439,040 index; identities 32,866,304; links 24,117,248                                                                                                                                                                        |
-| Pre-maintenance (after load) schema | 96,575,488 bytes (92.102 MiB); after churn 97,288,192 bytes; after `VACUUM (ANALYZE)` 97,501,184 bytes (still ~1.67× compacted)                                                                                                                                                    |
-| Admission WAL (full load, LSN)      | 156,752,344 bytes (149.491 MiB) LSN advance over 8.71 s; `pg_stat_wal` 155,014,447 bytes                                                                                                                                                                                           |
-| Lookup WAL (1,280 lookups, LSN)     | 22,848 bytes (~18 bytes/request) after the pre-lookup after-load storage inspection; includes unlogged-progress commit records. Short `storage_after_load_inspection` interval reported LSN 500,144 vs delayed `pg_stat_wal` 671,184 bytes (async counter lag caveat)              |
-| `VACUUM (FULL)` WAL (LSN)           | 56,315,464 bytes (53.707 MiB) for the rewrite/compaction; recorded separately, not a routine step                                                                                                                                                                                  |
-| Backup archive                      | 6,070,619 bytes (5.789 MiB), SHA-256 `7d233372d6b952bb65df1727cd3a6f7084137e2911aa27f3b4a790b279870d62`, mode 600; 87 TOC lines; no harness schema                                                                                                                                 |
-| Parallel restore (`-j 2`, local)    | 1.70 s; manifest and state summaries equal; 3 open scopes, 200 pending and 300 uncertain identities, 5,000 tombstones preserved; restored quota schema 59,056,128 bytes (1.0095× source)                                                                                           |
-| Restore peak combined storage       | 549,359,616 bytes (523.910 MiB) = source PGDATA 381,520 KiB (includes WAL/base) + target PGDATA 149,032 KiB + archive 5,932 KiB + scratch 0; quota-only sum (source schema + archive + restored schema) 123,625,819 bytes (117.899 MiB); target backend temp sort 17,473,536 bytes |
+| Pre-maintenance (after load) schema | 96,919,552 bytes (92.430 MiB); after churn 97,665,024 bytes; after `VACUUM (ANALYZE)` 97,878,016 bytes (still ~1.67× compacted)                                                                                                                                                    |
+| Admission WAL (full load, LSN)      | 156,909,784 bytes (149.641 MiB) LSN advance over 8.77 s; `pg_stat_wal` 155,171,457 bytes                                                                                                                                                                                           |
+| Lookup WAL (1,280 lookups, LSN)     | 36,976 bytes (~29 bytes/request) after the pre-lookup after-load storage inspection; includes unlogged-progress commit records. Short `storage_after_load_inspection` interval reported LSN 0 vs delayed `pg_stat_wal` 771,812 bytes (async counter lag caveat)                    |
+| `VACUUM (FULL)` WAL (LSN)           | 56,315,920 bytes (53.707 MiB) for the rewrite/compaction; recorded separately, not a routine step                                                                                                                                                                                  |
+| Backup archive                      | 6,070,674 bytes (5.789 MiB), SHA-256 `4cfd900398f99b57d60545147bb3f150b004a6d33b429aea66af4e2835b5526c`, mode 600; 87 TOC lines; no harness schema                                                                                                                                 |
+| Parallel restore (`-j 2`, local)    | 1.59 s; manifest and state summaries equal; 3 open scopes, 200 pending and 300 uncertain identities, 5,000 tombstones preserved; restored quota schema 59,056,128 bytes (1.0095× source)                                                                                           |
+| Restore peak combined storage       | 549,392,384 bytes (523.941 MiB) = source PGDATA 381,552 KiB (includes WAL/base) + target PGDATA 149,032 KiB + archive 5,932 KiB + scratch 0; quota-only sum (source schema + archive + restored schema) 123,625,874 bytes (117.899 MiB); target backend temp sort 17,473,536 bytes |
 | Per-row measured (table+index)      | identity 258.586 B, link 187.683 B, cycle 408.657 B, submission 365.771 B, attempt 219.877 B; fixed policy state 204,800 B + fixed empty `event_store` placeholder 16,384 B                                                                                                        |
 
 Pending and uncertain records are included in all table/index totals and broken out separately:
@@ -87,8 +91,8 @@ snapshot is captured immediately after admission and validated against the `wal-
 boundary (before `ANALYZE`/lookup; not merely before the later `before-lookup-warmup` snapshot),
 while `after-lookup` is captured after `after-lookup-measured`; their quota table/index sizes and
 row counts match. Zero-microsecond latency samples are a `pgbench` integer-microsecond
-clock-resolution-floor limitation: this follow-up rerun recorded 0/2,628 admission and 3/1,280
-(0.23%) lookup zero samples (earlier evidence also had `min_us = 0`). Zero samples remain in the
+clock-resolution-floor limitation: this sampler-lifecycle rerun recorded 0/2,628 (0.00%) admission
+and 3/1,280 (0.23%) lookup zero samples (earlier evidence also had `min_us = 0`). Zero samples remain in the
 sample set as valid lower-bound observations; `min_us`/`mean_us` can be slightly understated and
 sub-millisecond percentiles are resolution-limited, while throughput counts all transactions. They
 are wall-clock local-socket measurements, not CPU time.
@@ -105,10 +109,10 @@ and sums to `ledger_bytes`.
 
 | Scenario (arithmetic where labelled) | Identities |     Links | Ledger bytes | WAL LSN bytes | Backup archive bytes | Restore target bytes | Restore peak combined bytes |
 | ------------------------------------ | ---------: | --------: | -----------: | ------------: | -------------------: | -------------------: | --------------------------: |
-| measured workload month (actual)     |    127,100 |   128,500 |   58,499,072 |   156,752,344 |            6,070,619 |           59,056,128 |                 549,359,616 |
-| measured workload ×12 arithmetic     |  1,525,200 | 1,542,000 |  699,555,771 | 1,881,028,128 |           72,594,939 |          706,217,274 |               1,904,147,184 |
-| 100k-identity month arithmetic       |    100,000 |   101,101 |   46,073,008 |   123,329,932 |            4,781,130 |           46,511,737 |                 523,145,075 |
-| 100k-identity ×12 arithmetic         |  1,200,000 | 1,213,218 |  550,445,018 | 1,479,959,188 |           57,121,282 |          555,686,617 |               1,589,032,117 |
+| measured workload month (actual)     |    127,100 |   128,500 |   58,499,072 |   156,909,784 |            6,070,674 |           59,056,128 |                 549,392,384 |
+| measured workload ×12 arithmetic     |  1,525,200 | 1,542,000 |  699,555,771 | 1,882,917,408 |           72,595,597 |          706,217,274 |               1,904,180,609 |
+| 100k-identity month arithmetic       |    100,000 |   101,101 |   46,073,008 |   123,453,803 |            4,781,173 |           46,511,737 |                 523,177,887 |
+| 100k-identity ×12 arithmetic         |  1,200,000 | 1,213,218 |  550,445,018 | 1,481,445,640 |           57,121,799 |          555,686,617 |               1,589,065,403 |
 
 Missing inputs are labelled in the model output: representative ClickHouse payload storage and
 merge/TTL behavior, WAL archiving/replication/standby and backup-version copies, managed-key
@@ -141,15 +145,83 @@ removed. Raw pre-QA-fix evidence remains at `evidence/2026-12-26-full`; the firs
 remains at `evidence/2026-12-26-qa-fixes`; the follow-up rerun is at
 `evidence/2026-12-26-qa-followup`.
 
+## Sampler stability and model failure diagnostics
+
+Final QA at `6eb3b77` observed one guard-suite run with 17/18 passing where the concurrent-run
+winner exited status 1 with empty stdout/stderr; a rerun passed. The proposed explanation was a
+short smoke lookup producing an empty sampler TSV, the model rejecting it, and `run.sh` redirecting
+model output to `model.stderr.log` without displaying it.
+
+Investigation found the hypothesis **consistent but not deterministically reproduced**: five
+sequential old-code smoke runs all exited 0, with lookup measured phase 0.060–0.070 s and only 1–2
+sampler TSV lines. The old sampler used a background shell loop spawning a separate `psql` process
+per iteration with a 50 ms sleep; under a short measured lookup (6.7–8.8 ms active span in an
+instrumented `\watch 0.01` smoke observation, which still produced only one row) scheduling or
+process startup can lose the race, leaving `sampler-lookup-measured.tsv` with 0 data rows. The model
+then fails with `empty sampler lookup-measured`, and the old runner discarded that stderr from the
+terminal, yielding status 1 with empty output. The exact original scheduling race was not captured
+in a failing run, so this remains an evidence-supported failure path rather than a confirmed unique
+root cause.
+
+Fixes (no synthetic sample rows and no masking of failures):
+
+- `verify-capacity.sh` starts one persistent `psql -XqAt` sampler session per measured phase on a
+  copy of `sampler.sql` with `\watch` appended (`0.02` admission, `0.002` lookup), waits until
+  `pg_stat_activity` shows the `quota_capacity_sampler` backend on `postgres`, and stops it with
+  SIGTERM after pgbench. The full rerun produced 1,120 admission sampler lines (428 sample
+  snapshots, all with active pgbench clients) and 152 lookup lines (85 sample snapshots, all with
+  active clients, zero lock waiters); sampler error files were empty (0 bytes).
+- `model.mjs` / `validateSamplerRows()` still reject missing, empty or malformed sampler TSVs; the
+  error now includes the TSV path, error-file path and collected error-byte count.
+- `run.sh` captures the model exit code, writes `failure.json` with `stage: "model"`, exit code,
+  log paths and message, prints `model.stderr.log` (and non-empty stdout) to stderr, retains all
+  raw evidence and logs, and exits with the model code. A deterministic fake-`node` guard test makes
+  `model.mjs` print a simulated sampler failure and exit 9, then asserts exit 9, visible stderr,
+  `failure.json` fields, retained `raw/PASS`, and absence of success artifacts.
+- `validateStorageSnapshotOrder()` now reports distinct lower-bound (`must not precede ...
+(lower bound)`) and upper-bound (`must not follow wal-after-load-storage boundary (upper bound)`)
+  messages, with tamper tests asserting each message; the before-lookup-warmup boundary message is
+  also distinct.
+
+Limitation: `/tmp` sampler observations are best-effort wall-clock snapshots on the persistent
+psql connection, not guaranteed exact-interval telemetry under extreme host CPU starvation. If the
+sampler misses rows or writes malformed output, the model fails visibly with retained diagnostics
+instead of fabricating samples; the 2 ms lookup cadence and readiness handshake removed the
+observed smoke race, and subsequent guard-suite smoke runs all produced non-empty lookup samples.
+
+## Sampler lifecycle hardening follow-up
+
+Independent review found that the previous `sampler_stop` ignored `kill`/`wait` status, so a
+persistent sampler could emit partial rows and then exit with an error while the run still
+succeeded with understated lock-wait peaks. The fix adds explicit sampler lifecycle state, PID and
+`/proc/<pid>/stat` zombie/liveness checks, and per-phase `sampler-<name>.lifecycle.log` events.
+`sampler_stop` now accepts only an intentional SIGTERM termination with exit status `143` and a
+zero-byte stderr log; early exit, unexpected status, non-empty stderr, failed signaling or invalid
+lifecycle state write `sampler-<name>.failure`, log diagnostics and exit nonzero so the existing
+failure trap preserves partial TSV/stderr/lifecycle/pgbench evidence under `FAILURE` without `PASS`.
+Sampler `psql` also uses `-v ON_ERROR_STOP=1`.
+
+A deterministic real-container guard test uses test-only
+`QUOTA_CAPACITY_SAMPLER_FAIL_AT=admission-measured`: after readiness it waits for at least two real
+sampler rows during pgbench, terminates the PostgreSQL sampler backend, and verifies that psql's
+real FATAL/connection-lost error (exit 2) causes exit 1 with `raw/FAILURE` (`stage=admission_measured`),
+retained partial six-column TSV, stderr, lifecycle log, failure file, injection log and
+`failure.json`; no rows are fabricated. The full lifecycle rerun recorded
+`state=started`/`ready`/`stopping intentional_stop=true`/`stopped intentional_stop=true exit_code=143
+err_bytes=0` for both phases, 1,120 admission sampler lines / 428 snapshots and 152 lookup lines /
+85 snapshots, with zero-byte stderr. Guard suite passes `21/21`.
+
 ## Evidence boundaries and open gates
 
 - Raw observations, failed development runs, cleanup evidence (`cleanup.json`: container removed,
   no bind mounts, `--network none`, read-only root, temp workspace removed, no prune/stop), and
   reproducible commands are retained in
-  [`experiments/quota-capacity/evidence/2026-12-26-qa-followup`](../../experiments/quota-capacity/evidence/2026-12-26-qa-followup)
+  [`experiments/quota-capacity/evidence/2026-12-27-sampler-lifecycle`](../../experiments/quota-capacity/evidence/2026-12-27-sampler-lifecycle)
   and [`RESULTS.md`](../../experiments/quota-capacity/RESULTS.md); the earlier runs remain
-  untouched at `experiments/quota-capacity/evidence/2026-12-26-full` and
-  `experiments/quota-capacity/evidence/2026-12-26-qa-fixes` with provenance in
+  untouched at `experiments/quota-capacity/evidence/2026-12-26-full`,
+  `experiments/quota-capacity/evidence/2026-12-26-qa-fixes`,
+  `experiments/quota-capacity/evidence/2026-12-26-qa-followup` and
+  `experiments/quota-capacity/evidence/2026-12-27-sampler-stability` with provenance in
   [`evidence/README.md`](../../experiments/quota-capacity/evidence/README.md). Re-run with
   `./experiments/quota-capacity/run.sh` from the repository root.
 - Failure-path retention is exercised by a real mid-run injection test:

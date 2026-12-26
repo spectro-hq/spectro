@@ -1,0 +1,87 @@
+;
+; Archive created at 2026-12-26 16:15:07 UTC
+;     dbname: capacity_source
+;     TOC Entries: 76
+;     Compression: gzip
+;     Dump Version: 1.16-0
+;     Format: CUSTOM
+;     Integer: 4 bytes
+;     Offset: 8 bytes
+;     Dumped from database version: 18.6
+;     Dumped by pg_dump version: 18.6
+;
+;
+; Selected TOC Entries:
+;
+7; 2615 16423 SCHEMA - quota postgres
+3704; 0 0 ACL - SCHEMA quota postgres
+297; 1255 16665 FUNCTION quota add_key(text, text, text) postgres
+296; 1255 16664 FUNCTION quota add_policy(text, bigint, bigint, integer, text) postgres
+283; 1255 16669 FUNCTION quota admit(text, text, text, text, jsonb, uuid[], jsonb[], bigint, timestamp with time zone, integer, integer) postgres
+3705; 0 0 ACL quota FUNCTION admit(p_key_id text, p_project text, p_environment text, p_submission_id text, p_batch_digests jsonb, p_event_ids uuid[], p_event_digests jsonb[], p_canonical_bytes bigint, p_now timestamp with time zone, p_lease_ms integer, p_hold_ms integer) postgres
+304; 1255 16679 FUNCTION quota apply_recovery_policy(text, text, text, bigint) postgres
+298; 1255 16666 FUNCTION quota assert_equal(text, jsonb, jsonb) postgres
+281; 1255 16678 FUNCTION quota check_known_answer(integer, text, text, text) postgres
+302; 1255 16671 FUNCTION quota finish_attempt(bigint, bigint, text, text, timestamp with time zone) postgres
+3706; 0 0 ACL quota FUNCTION finish_attempt(p_cycle_id bigint, p_fence bigint, p_attempt_token text, p_outcome text, p_now timestamp with time zone) postgres
+311; 1255 16686 FUNCTION quota manifest_rows(text) postgres
+301; 1255 16675 FUNCTION quota mark_tombstone(text, text, uuid, bigint) postgres
+308; 1255 16683 FUNCTION quota open_restored_scope(text, text, integer[], boolean, text) postgres
+299; 1255 16667 FUNCTION quota period_for(timestamp with time zone) postgres
+310; 1255 16685 FUNCTION quota processor_apply(text, text, uuid[], jsonb[], jsonb[], bigint) postgres
+306; 1255 16681 FUNCTION quota project_integrity_faults(text) postgres
+303; 1255 16673 FUNCTION quota reconcile_ack(bigint, timestamp with time zone) postgres
+3707; 0 0 ACL quota FUNCTION reconcile_ack(p_cycle_id bigint, p_now timestamp with time zone) postgres
+288; 1255 16668 FUNCTION quota refill_bucket(text, text, text, numeric, numeric, timestamp with time zone) postgres
+300; 1255 16674 FUNCTION quota retire_scope(text, text, bigint) postgres
+307; 1255 16682 FUNCTION quota scope_checkpoint_digest(text, text) postgres
+305; 1255 16680 FUNCTION quota scope_integrity_faults(text, text) postgres
+309; 1255 16684 FUNCTION quota visible_count(text, text, bigint) postgres
+3708; 0 0 ACL quota FUNCTION visible_count(p_project text, p_environment text, p_now_ms bigint) postgres
+229; 1259 16546 TABLE quota attempts postgres
+228; 1259 16513 TABLE quota cycles postgres
+227; 1259 16512 SEQUENCE quota cycles_cycle_id_seq postgres
+230; 1259 16568 TABLE quota event_index postgres
+231; 1259 16586 TABLE quota event_links postgres
+232; 1259 16611 TABLE quota event_store postgres
+223; 1259 16436 TABLE quota policies postgres
+224; 1259 16466 TABLE quota project_usage postgres
+225; 1259 16481 TABLE quota rate_buckets postgres
+235; 1259 16648 TABLE quota retention_state postgres
+233; 1259 16624 TABLE quota retired_scopes postgres
+234; 1259 16636 TABLE quota scope_recovery postgres
+226; 1259 16496 TABLE quota submissions postgres
+222; 1259 16424 TABLE quota write_keys postgres
+3691; 0 16546 TABLE DATA quota attempts postgres
+3690; 0 16513 TABLE DATA quota cycles postgres
+3692; 0 16568 TABLE DATA quota event_index postgres
+3693; 0 16586 TABLE DATA quota event_links postgres
+3694; 0 16611 TABLE DATA quota event_store postgres
+3685; 0 16436 TABLE DATA quota policies postgres
+3686; 0 16466 TABLE DATA quota project_usage postgres
+3687; 0 16481 TABLE DATA quota rate_buckets postgres
+3697; 0 16648 TABLE DATA quota retention_state postgres
+3695; 0 16624 TABLE DATA quota retired_scopes postgres
+3696; 0 16636 TABLE DATA quota scope_recovery postgres
+3688; 0 16496 TABLE DATA quota submissions postgres
+3684; 0 16424 TABLE DATA quota write_keys postgres
+3709; 0 0 SEQUENCE SET quota cycles_cycle_id_seq postgres
+3518; 2606 16562 CONSTRAINT quota attempts attempts_attempt_token_key postgres
+3520; 2606 16560 CONSTRAINT quota attempts attempts_pkey postgres
+3514; 2606 16538 CONSTRAINT quota cycles cycles_pkey postgres
+3516; 2606 16540 CONSTRAINT quota cycles cycles_project_environment_submission_id_cycle_seq_key postgres
+3522; 2606 16585 CONSTRAINT quota event_index event_index_pkey postgres
+3524; 2606 16600 CONSTRAINT quota event_links event_links_pkey postgres
+3526; 2606 16623 CONSTRAINT quota event_store event_store_pkey postgres
+3506; 2606 16465 CONSTRAINT quota policies policies_pkey postgres
+3508; 2606 16480 CONSTRAINT quota project_usage project_usage_pkey postgres
+3510; 2606 16495 CONSTRAINT quota rate_buckets rate_buckets_pkey postgres
+3532; 2606 16663 CONSTRAINT quota retention_state retention_state_pkey postgres
+3528; 2606 16635 CONSTRAINT quota retired_scopes retired_scopes_pkey postgres
+3530; 2606 16647 CONSTRAINT quota scope_recovery scope_recovery_pkey postgres
+3512; 2606 16511 CONSTRAINT quota submissions submissions_pkey postgres
+3504; 2606 16435 CONSTRAINT quota write_keys write_keys_pkey postgres
+3534; 2606 16563 FK CONSTRAINT quota attempts attempts_cycle_id_fkey postgres
+3533; 2606 16541 FK CONSTRAINT quota cycles cycles_project_environment_submission_id_fkey postgres
+3535; 2606 16601 FK CONSTRAINT quota event_links event_links_cycle_id_fkey postgres
+3536; 2606 16606 FK CONSTRAINT quota event_links event_links_project_environment_event_id_fkey postgres
