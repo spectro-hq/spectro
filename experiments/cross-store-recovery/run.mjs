@@ -35,6 +35,12 @@ const CASE_NAMES = [
   'hold_state_tampered',
   'missing_old_key_version',
 ];
+const OBSERVATION_NAMES = [
+  'expired_single',
+  'mixed_old_new',
+  'unexpired_duplicate',
+  'missing_identity',
+];
 const DEFAULT_CASE_ARTIFACTS = {
   postgres: 'postgres.dump',
   clickhouse: 'events.native',
@@ -514,7 +520,7 @@ function pgRestore(pgContainer, dumpBuffer) {
   );
 }
 
-function runDriver({ network, env, args, label }) {
+function runDriver({ network, env, args, label, script = 'driver.mjs' }) {
   const driverArgs = [
     'run',
     '--rm',
@@ -551,12 +557,7 @@ function runDriver({ network, env, args, label }) {
   for (const [key, value] of Object.entries(env)) {
     driverArgs.push('-e', `${key}=${value}`);
   }
-  driverArgs.push(
-    IMAGES.node,
-    'node',
-    '/repo/experiments/cross-store-recovery/driver.mjs',
-    ...args,
-  );
+  driverArgs.push(IMAGES.node, 'node', `/repo/experiments/cross-store-recovery/${script}`, ...args);
   const result = spawnSync('docker', driverArgs, {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -811,6 +812,75 @@ async function runCase(caseName, checkpoint) {
   }
 }
 
+async function runObservation(observationName) {
+  currentPhase = `observation ${observationName}`;
+  const passwords = {
+    pg: randomBytes(24).toString('hex'),
+    ch: randomBytes(24).toString('hex'),
+  };
+  const net = createInternalNetwork(`o-${observationName.replaceAll('_', '-')}`);
+  let store;
+  try {
+    store = startStores({
+      tag: `o-${observationName}`,
+      network: net.name,
+      prefix: net.prefix,
+      passwords,
+    });
+    await waitStoresReady(store, passwords);
+    currentPhase = `apply synthetic database schemas for observation ${observationName}`;
+    applyMigrations(store.names.pg);
+    applyPrototypeSchema(store.names.pg);
+    applyClickHouseInit(store.names.ch, passwords.ch);
+    currentPhase = `run driver observation for ${observationName}`;
+    const driverResult = runDriver({
+      network: net.name,
+      env: driverEnv({ store, passwords }),
+      args: ['observe', '--scenario', observationName],
+      label: `observe ${observationName}`,
+      script: 'observe.mjs',
+    });
+    const parsed = requireDriverPass(driverResult, `observation-${observationName}`);
+    const isolation = inspectIsolation({
+      store,
+      network: net.name,
+      label: `observation ${observationName}`,
+      driverEvidence: parsed.evidence?.isolation ?? null,
+    });
+    const summary = {
+      scenario: observationName,
+      status: parsed.status,
+      assertions: parsed.assertions?.length ?? 0,
+      versions: parsed.evidence?.versions,
+      driverIsolation: parsed.evidence?.isolation,
+      isolation,
+    };
+    writeReport(`cases/observation-${observationName}-summary.json`, summary);
+    return summary;
+  } catch (error) {
+    try {
+      const logs = {};
+      for (const container of Object.values(store.names)) {
+        try {
+          logs[container] = dockerText(['logs', '--tail', '40', container]);
+        } catch {
+          // Container may already be absent.
+        }
+      }
+      writeReport(`cases/observation-${observationName}-failure-logs.json`, logs);
+    } catch {
+      // Diagnostics must never mask the primary failure.
+    }
+    throw error;
+  } finally {
+    if (store) {
+      removeStoreResources(store, net.name);
+    } else {
+      removeNames(networks, [net.name], 'network');
+    }
+  }
+}
+
 function cleanupAll() {
   removeNames(containers, [...containers], 'container');
   removeNames(volumes, [...volumes], 'volume');
@@ -858,14 +928,18 @@ const result = {
   commands: ['bash experiments/cross-store-recovery/run.sh'],
   imageIDs: {},
   cases: [],
+  observations: [],
   limitations: [
     'Offline synthetic PostgreSQL-only quota prototype combined with real JetStream, real ClickHouse events_v1, real processor writer/class code, and real alert delivery gateway/worker classes; production ingestion/processor/API do not yet implement the proposed quota/retention integration.',
     'Old replay invokes the real EventProcessor after the prototype skipped its projection; production processor has no pre-write expiry/admission-index gate, so expired replay still writes a ClickHouse version hidden only by the candidate query predicate and recovery floor. ADR-067 per-event processor admission resolution is not implemented or verified.',
     'Closed-scope and retired ClickHouse read denial is enforced by the driver-level scope-open gate and prototype visible_count, not by ClickHouse or the production Product API; raw ClickHouse retention queries still return unexpired rows for closed scopes, and AlertDeliveryWorker has no quota scope-aware outbound closure.',
     'Missing-old-key control restricts the restore keyring to digest key version 2 and verifies known-answer/broker/key-dependency failures without v1 material; public deterministic fixture keys remain in synthetic fixture input for digest generation, and no managed KMS, key service, rotation, or independent custody failure is tested.',
-    'Broker messages are single-event envelopes; mixed old-plus-new multi-event rebatch through real JetStream/processor, ADR-059 symbolication/artifact replay, and ADR-062 occurrence/issue-lifecycle/regression/alert-rule evaluation are not exercised.',
+    'Checkpoint restore cases use single-event envelopes; the separate observation scenarios cover an old-plus-new two-event envelope through real JetStream/EventProcessor, but 100-item envelopes, ADR-059 symbolication/artifact replay, and ADR-062 occurrence/issue-lifecycle/regression/alert-rule evaluation are not exercised.',
     'Three genuine differing-cut pairs from two quiesced cut points are tested; arbitrary cut skew, mid-transaction/crash cuts, forged-store/unsigned-manifest tampering, and independent host failure domains are not covered.',
     'Visibility is evaluated with an explicit candidate ClickHouse retention predicate and recovery-floor gate; current production Product API has no logical-expiry predicate (ADR-067 remains proposed).',
+    'Observational scenarios run the real JetStreamAdmissionSource, ProcessorWorker, EventProcessor, and ClickHouseProcessedEventWriter with injected deterministic clocks and instrumented call-recording wrappers; the prototype processor_apply/visible_count controls are separate experiment calls, not production ingestion/processor/API behavior. The driver candidate predicate, driver scope gate, and driver identity-anchored visibility helper are experiment-only and are not production read-path protection.',
+    'Observation scenarios record the actual limitations of the current production path: expired single-event replays and expired mixed-envelope events are still written to ClickHouse and ACKed, fresh envelope headers renew ClickHouse admitted_at_ms, unexpired duplicates processed through a new envelope replace admitted_at_ms, and missing-identity events are written and ACKed; no admission port or logical expiry gate exists in production to prevent these outcomes.',
+    'Observation exact-envelope duplicate checks rely on the real JetStream 120-second duplicate window and occur within seconds of the first publish; broker duplicate behaviour beyond that window, physical TTL/deletion/merge reclamation, and background merge timing are not exercised. ClickHouse versions report observed non-FINAL counts that background merges may later collapse.',
     'All containers share one Docker host (OrbStack) on separate fresh internal networks and volumes; this is not a separate host or independent failure domain.',
     'Checkpoint manifest is a synthetic externally compared file, not a cryptographically signed custody artifact or historical coverage proof.',
     'No real customer data, production/staging resources, online shadow, deployment, deletion, registration, or production schema changes were used.',
@@ -1137,6 +1211,11 @@ try {
     result.cases.push(summary);
     result.cases.at(-1).ok = true;
   }
+  for (const observationName of OBSERVATION_NAMES) {
+    const summary = await runObservation(observationName);
+    result.observations.push(summary);
+    result.observations.at(-1).ok = true;
+  }
   result.status = 'PASS';
   result.phase = 'complete';
 } catch (error) {
@@ -1183,11 +1262,15 @@ try {
 
 if (result.status === 'PASS') {
   console.log(
-    `PASS - ${result.cases.length} offline synthetic cross-store cases passed; report: ${reportDir}`,
+    `PASS - ${result.cases.length} offline synthetic cross-store cases and ` +
+      `${result.observations.length} observation scenarios passed; report: ${reportDir}`,
   );
   console.log(`checkpoint manifest sha256: ${result.checkpoint?.manifestSHA256 ?? 'unavailable'}`);
   for (const item of result.cases) {
     console.log(`ok - case ${item.case}: ${item.assertions} assertions`);
+  }
+  for (const item of result.observations) {
+    console.log(`ok - observation ${item.scenario}: ${item.assertions} assertions`);
   }
   console.log(
     `cleanup: ${result.cleanup.removedContainers.length} containers, ` +
