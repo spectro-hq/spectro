@@ -75,6 +75,9 @@ EXCEPTION WHEN raise_exception THEN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION quota.admit_fixture(text, text, timestamptz, integer, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION quota.processor_fixture(text, bigint) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION quota.fixture_event_id(p_name text, p_index integer DEFAULT 0)
 RETURNS uuid
 LANGUAGE sql

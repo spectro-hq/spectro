@@ -17,6 +17,16 @@ AS $$
       SELECT coalesce(jsonb_agg(to_jsonb(b) ORDER BY scope_type, scope_id, resource), '[]'::jsonb)
       FROM quota.rate_buckets b
     ),
+    'write_keys', (
+      SELECT coalesce(jsonb_agg(to_jsonb(k) ORDER BY key_id), '[]'::jsonb)
+      FROM quota.write_keys k
+      WHERE project IN ('prj_mapping_alpha', 'prj_mapping_beta')
+    ),
+    'policies', (
+      SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY project), '[]'::jsonb)
+      FROM quota.policies p
+      WHERE project IN ('prj_mapping_alpha', 'prj_mapping_beta')
+    ),
     'submissions', (
       SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY project, environment, submission_id), '[]'::jsonb)
       FROM quota.submissions s
@@ -165,14 +175,16 @@ CREATE OR REPLACE FUNCTION quota.assert_scope_denied(
   p_project text,
   p_environment text,
   p_fixture text,
-  p_key text
+  p_key text,
+  p_admission_status text DEFAULT 'recovery_closed'
 ) RETURNS text
 LANGUAGE plpgsql
 AS $$
 DECLARE
   before jsonb := quota.mapping_snapshot();
 BEGIN
-  PERFORM quota.assert_equal(p_label || ' denies admission', '"recovery_closed"'::jsonb,
+  PERFORM quota.assert_equal(p_label || ' denies admission',
+    to_jsonb(p_admission_status),
     quota.admit_fixture(p_fixture, p_key, '2026-01-10 01:00:00+00') -> 'status');
   PERFORM quota.assert_equal(p_label || ' denies processing/replay', '"recovery_closed"'::jsonb,
     quota.processor_fixture(p_fixture, 1769817605000) -> 'status');
@@ -184,12 +196,17 @@ BEGIN
 END;
 $$;
 
--- Trusted per-scope checkpoint digests captured before any corruption. These
--- are synthetic external expectations, not authenticated historical coverage.
+-- Caller-supplied per-scope checkpoint digests captured before any corruption.
+-- These are synthetic external expectations, not authenticated custody or
+-- trusted external material in this prototype.
 CREATE TEMP TABLE mapping_expected AS
 SELECT project, environment, quota.scope_checkpoint_digest(project, environment) AS manifest
 FROM quota.scope_recovery
 WHERE project IN ('prj_mapping_alpha', 'prj_mapping_beta');
+
+CREATE TEMP TABLE mapping_manifest_expected AS
+SELECT md5(string_agg(line, E'\n' ORDER BY line)) AS manifest
+FROM quota.manifest_rows('complete') line;
 
 \echo --- clean scopes and legitimate shared UUID across tenants
 BEGIN;
@@ -791,4 +808,222 @@ SELECT quota.assert_scope_denied('remapped usage beta production',
   'prj_mapping_beta', 'production', 'mapping_beta_prod', 'key_map_beta_prod');
 SELECT quota.assert_scope_denied('remapped usage beta test',
   'prj_mapping_beta', 'test', 'mapping_beta_test', 'key_map_beta_test');
+ROLLBACK;
+
+\echo --- missing_write_key
+BEGIN;
+DELETE FROM quota.write_keys
+WHERE key_id = 'key_map_alpha_prod';
+SELECT quota.assert_scope_fault('missing write key reports empty key scope',
+  'prj_mapping_alpha', 'production', 'scope_write_key_missing');
+SELECT quota.assert_equal('missing write key changes alpha checkpoint digest', 'true'::jsonb,
+  to_jsonb((SELECT quota.scope_checkpoint_digest('prj_mapping_alpha', 'production') <> manifest
+            FROM mapping_expected
+            WHERE project = 'prj_mapping_alpha' AND environment = 'production')));
+SELECT quota.assert_equal('missing write key changes global manifest', 'true'::jsonb,
+  to_jsonb((
+    SELECT md5(string_agg(line, E'\n' ORDER BY line))
+    FROM quota.manifest_rows('complete') line
+  ) <> (SELECT manifest FROM mapping_manifest_expected)));
+SELECT quota.assert_scope_quarantined('missing write key alpha production',
+  'prj_mapping_alpha', 'production');
+SELECT quota.assert_scope_denied('missing write key alpha production',
+  'prj_mapping_alpha', 'production', 'mapping_alpha_prod', 'key_map_alpha_prod',
+  'permission_denied');
+SELECT quota.assert_scope_open_clean('missing write key alpha test unaffected',
+  'prj_mapping_alpha', 'test');
+SELECT quota.assert_scope_open_clean('missing write key beta production unaffected',
+  'prj_mapping_beta', 'production');
+SELECT quota.assert_scope_open_clean('missing write key beta test unaffected',
+  'prj_mapping_beta', 'test');
+ROLLBACK;
+
+\echo --- cross_project_write_key_remap
+BEGIN;
+UPDATE quota.write_keys
+SET project = 'prj_mapping_beta', environment = 'production'
+WHERE key_id = 'key_map_alpha_prod';
+SELECT quota.assert_scope_fault('cross-project write key remap leaves alpha production without a key',
+  'prj_mapping_alpha', 'production', 'scope_write_key_missing');
+SELECT quota.assert_equal('cross-project write key remap changes alpha checkpoint digest', 'true'::jsonb,
+  to_jsonb((SELECT quota.scope_checkpoint_digest('prj_mapping_alpha', 'production') <> manifest
+            FROM mapping_expected
+            WHERE project = 'prj_mapping_alpha' AND environment = 'production')));
+SELECT quota.assert_equal('cross-project write key remap changes beta checkpoint digest', 'true'::jsonb,
+  to_jsonb((SELECT quota.scope_checkpoint_digest('prj_mapping_beta', 'production') <> manifest
+            FROM mapping_expected
+            WHERE project = 'prj_mapping_beta' AND environment = 'production')));
+SELECT quota.assert_equal('cross-project write key remap changes global manifest', 'true'::jsonb,
+  to_jsonb((
+    SELECT md5(string_agg(line, E'\n' ORDER BY line))
+    FROM quota.manifest_rows('complete') line
+  ) <> (SELECT manifest FROM mapping_manifest_expected)));
+-- Source scope has an observable missing-key fault and quarantines without a
+-- supplied expected manifest. Destination scope retains a valid-looking extra
+-- key; only a supplied expected checkpoint digest detects that remap here.
+SELECT quota.assert_scope_quarantined('cross-project write key remap alpha production',
+  'prj_mapping_alpha', 'production');
+SELECT quota.assert_scope_quarantined('cross-project write key remap beta production with expected manifest',
+  'prj_mapping_beta', 'production',
+  (SELECT manifest FROM mapping_expected
+   WHERE project = 'prj_mapping_beta' AND environment = 'production'));
+SELECT quota.assert_scope_denied('cross-project write key remap alpha production',
+  'prj_mapping_alpha', 'production', 'mapping_alpha_prod', 'key_map_alpha_prod',
+  'permission_denied');
+SELECT quota.assert_scope_denied('cross-project write key remap beta production',
+  'prj_mapping_beta', 'production', 'mapping_beta_prod', 'key_map_beta_prod');
+SELECT quota.assert_scope_open_clean('cross-project write key remap alpha test unaffected',
+  'prj_mapping_alpha', 'test');
+SELECT quota.assert_scope_open_clean('cross-project write key remap beta test unaffected',
+  'prj_mapping_beta', 'test');
+ROLLBACK;
+
+\echo --- missing_policy
+BEGIN;
+DELETE FROM quota.policies WHERE project = 'prj_mapping_alpha';
+SELECT quota.assert_scope_fault('missing policy reports scope policy gap',
+  'prj_mapping_alpha', 'production', 'scope_policy_missing');
+SELECT quota.assert_scope_fault('missing policy reports key policy gap',
+  'prj_mapping_alpha', 'production', 'write_key_policy_missing');
+SELECT quota.assert_project_fault('missing policy reports project policy gap',
+  'prj_mapping_alpha', 'missing_project_policy');
+SELECT quota.assert_equal('missing policy changes alpha production checkpoint digest', 'true'::jsonb,
+  to_jsonb((SELECT quota.scope_checkpoint_digest('prj_mapping_alpha', 'production') <> manifest
+            FROM mapping_expected
+            WHERE project = 'prj_mapping_alpha' AND environment = 'production')));
+SELECT quota.assert_equal('missing policy changes global manifest', 'true'::jsonb,
+  to_jsonb((
+    SELECT md5(string_agg(line, E'\n' ORDER BY line))
+    FROM quota.manifest_rows('complete') line
+  ) <> (SELECT manifest FROM mapping_manifest_expected)));
+SELECT quota.assert_scope_quarantined('missing policy alpha production',
+  'prj_mapping_alpha', 'production');
+SELECT quota.assert_scope_quarantined('missing policy alpha test shares project policy gap',
+  'prj_mapping_alpha', 'test');
+SELECT quota.assert_scope_denied('missing policy alpha production',
+  'prj_mapping_alpha', 'production', 'mapping_alpha_prod', 'key_map_alpha_prod',
+  'permission_denied');
+SELECT quota.assert_scope_denied('missing policy alpha test',
+  'prj_mapping_alpha', 'test', 'mapping_alpha_test', 'key_map_alpha_test',
+  'permission_denied');
+SELECT quota.assert_scope_open_clean('missing policy beta production unaffected',
+  'prj_mapping_beta', 'production');
+SELECT quota.assert_scope_open_clean('missing policy beta test unaffected',
+  'prj_mapping_beta', 'test');
+ROLLBACK;
+
+\echo --- missing_attempt
+BEGIN;
+DELETE FROM quota.attempts a USING quota.cycles c
+WHERE a.cycle_id = c.cycle_id
+  AND c.project = 'prj_mapping_alpha' AND c.environment = 'production';
+SELECT quota.assert_scope_fault('missing attempt reports missing latest attempt',
+  'prj_mapping_alpha', 'production', 'cycle_attempt_missing');
+SELECT quota.assert_scope_fault('missing attempt reports attempt history mismatch',
+  'prj_mapping_alpha', 'production', 'cycle_attempt_history_mismatch');
+SELECT quota.assert_equal('missing attempt changes alpha checkpoint digest', 'true'::jsonb,
+  to_jsonb((SELECT quota.scope_checkpoint_digest('prj_mapping_alpha', 'production') <> manifest
+            FROM mapping_expected
+            WHERE project = 'prj_mapping_alpha' AND environment = 'production')));
+SELECT quota.assert_equal('missing attempt changes global manifest', 'true'::jsonb,
+  to_jsonb((
+    SELECT md5(string_agg(line, E'\n' ORDER BY line))
+    FROM quota.manifest_rows('complete') line
+  ) <> (SELECT manifest FROM mapping_manifest_expected)));
+SELECT quota.assert_scope_quarantined('missing attempt alpha production',
+  'prj_mapping_alpha', 'production');
+SELECT quota.assert_scope_denied('missing attempt alpha production',
+  'prj_mapping_alpha', 'production', 'mapping_alpha_prod', 'key_map_alpha_prod');
+SELECT quota.assert_scope_open_clean('missing attempt alpha test unaffected',
+  'prj_mapping_alpha', 'test');
+SELECT quota.assert_scope_open_clean('missing attempt beta production unaffected',
+  'prj_mapping_beta', 'production');
+SELECT quota.assert_scope_open_clean('missing attempt beta test unaffected',
+  'prj_mapping_beta', 'test');
+ROLLBACK;
+
+\echo --- duplicate_attempt_fence_set
+BEGIN;
+-- QA regression: dropping attempts_pkey allows {1,1,3} with cycles.fence = 3;
+-- count(*) = 3 and every fence is in 1..3, so a count/range-only check missed
+-- the missing fence 2 and duplicate fence 1. The structural checks must catch
+-- duplicate and non-contiguous history without requiring an expected digest.
+ALTER TABLE quota.attempts DROP CONSTRAINT attempts_pkey;
+UPDATE quota.cycles SET fence = 3
+WHERE project = 'prj_mapping_alpha' AND environment = 'production';
+INSERT INTO quota.attempts(cycle_id, fence, attempt_token, outcome, positive_evidence, updated_at)
+SELECT cycle_id, 1, repeat('1', 32), 'ack', true, now()
+FROM quota.cycles
+WHERE project = 'prj_mapping_alpha' AND environment = 'production';
+INSERT INTO quota.attempts(cycle_id, fence, attempt_token, outcome, positive_evidence, updated_at)
+SELECT cycle_id, 3, repeat('3', 32), 'ack', true, now()
+FROM quota.cycles
+WHERE project = 'prj_mapping_alpha' AND environment = 'production';
+SELECT quota.assert_scope_fault('duplicate fence set reports duplicate attempts',
+  'prj_mapping_alpha', 'production', 'cycle_attempt_duplicate');
+SELECT quota.assert_scope_fault('duplicate fence set reports non-contiguous attempts',
+  'prj_mapping_alpha', 'production', 'cycle_attempt_gap');
+SELECT quota.assert_scope_fault('duplicate fence set reports attempt history mismatch',
+  'prj_mapping_alpha', 'production', 'cycle_attempt_history_mismatch');
+SELECT quota.assert_equal('duplicate fence set has latest fence 3 so latest-missing alone would miss it',
+  'false'::jsonb,
+  to_jsonb('cycle_attempt_missing' = ANY(quota.mapping_faults('prj_mapping_alpha', 'production'))));
+SELECT quota.assert_equal('duplicate fence set changes alpha checkpoint digest', 'true'::jsonb,
+  to_jsonb((SELECT quota.scope_checkpoint_digest('prj_mapping_alpha', 'production') <> manifest
+            FROM mapping_expected
+            WHERE project = 'prj_mapping_alpha' AND environment = 'production')));
+SELECT quota.assert_equal('duplicate fence set changes global manifest', 'true'::jsonb,
+  to_jsonb((
+    SELECT md5(string_agg(line, E'\n' ORDER BY line))
+    FROM quota.manifest_rows('complete') line
+  ) <> (SELECT manifest FROM mapping_manifest_expected)));
+SELECT quota.assert_scope_quarantined('duplicate attempt fence set alpha production',
+  'prj_mapping_alpha', 'production');
+SELECT quota.assert_scope_denied('duplicate attempt fence set alpha production',
+  'prj_mapping_alpha', 'production', 'mapping_alpha_prod', 'key_map_alpha_prod');
+SELECT quota.assert_scope_open_clean('duplicate attempt fence set alpha test unaffected',
+  'prj_mapping_alpha', 'test');
+SELECT quota.assert_scope_open_clean('duplicate attempt fence set beta production unaffected',
+  'prj_mapping_beta', 'production');
+SELECT quota.assert_scope_open_clean('duplicate attempt fence set beta test unaffected',
+  'prj_mapping_beta', 'test');
+ROLLBACK;
+
+\echo --- noncontiguous_attempt_fence_set
+BEGIN;
+UPDATE quota.cycles SET fence = 3
+WHERE project = 'prj_mapping_alpha' AND environment = 'production';
+INSERT INTO quota.attempts(cycle_id, fence, attempt_token, outcome, positive_evidence, updated_at)
+SELECT cycle_id, 3, repeat('3', 32), 'ack', true, now()
+FROM quota.cycles
+WHERE project = 'prj_mapping_alpha' AND environment = 'production';
+SELECT quota.assert_scope_fault('non-contiguous fence set reports a gap',
+  'prj_mapping_alpha', 'production', 'cycle_attempt_gap');
+SELECT quota.assert_scope_fault('non-contiguous fence set reports history mismatch',
+  'prj_mapping_alpha', 'production', 'cycle_attempt_history_mismatch');
+SELECT quota.assert_equal('non-contiguous fence set has no duplicate fences',
+  'false'::jsonb,
+  to_jsonb('cycle_attempt_duplicate' = ANY(quota.mapping_faults('prj_mapping_alpha', 'production'))));
+SELECT quota.assert_equal('non-contiguous fence set has latest fence 3',
+  'false'::jsonb,
+  to_jsonb('cycle_attempt_missing' = ANY(quota.mapping_faults('prj_mapping_alpha', 'production'))));
+SELECT quota.assert_equal('non-contiguous fence set changes alpha checkpoint digest', 'true'::jsonb,
+  to_jsonb((SELECT quota.scope_checkpoint_digest('prj_mapping_alpha', 'production') <> manifest
+            FROM mapping_expected
+            WHERE project = 'prj_mapping_alpha' AND environment = 'production')));
+SELECT quota.assert_equal('non-contiguous fence set changes global manifest', 'true'::jsonb,
+  to_jsonb((
+    SELECT md5(string_agg(line, E'\n' ORDER BY line))
+    FROM quota.manifest_rows('complete') line
+  ) <> (SELECT manifest FROM mapping_manifest_expected)));
+SELECT quota.assert_scope_quarantined('non-contiguous attempt fence set alpha production',
+  'prj_mapping_alpha', 'production');
+SELECT quota.assert_scope_denied('non-contiguous attempt fence set alpha production',
+  'prj_mapping_alpha', 'production', 'mapping_alpha_prod', 'key_map_alpha_prod');
+SELECT quota.assert_scope_open_clean('non-contiguous attempt fence set alpha test unaffected',
+  'prj_mapping_alpha', 'test');
+SELECT quota.assert_scope_open_clean('non-contiguous attempt fence set beta production unaffected',
+  'prj_mapping_beta', 'production');
+SELECT quota.assert_scope_open_clean('non-contiguous attempt fence set beta test unaffected',
+  'prj_mapping_beta', 'test');
 ROLLBACK;
