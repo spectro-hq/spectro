@@ -85,6 +85,15 @@ BEGIN
     OR jsonb_typeof(p_batch_digests) <> 'object' THEN
     RAISE EXCEPTION 'invalid_fixture';
   END IF;
+  -- A single envelope must name each event at most once. Repeated IDs would
+  -- otherwise collide with the event-link key after the cycle is reserved;
+  -- reject deterministically before any reservation or usage mutation.
+  IF EXISTS (
+    SELECT 1 FROM unnest(p_event_ids) AS ids(event_id)
+    GROUP BY event_id HAVING count(*) > 1
+  ) THEN
+    RAISE EXCEPTION 'duplicate_event_id';
+  END IF;
 
   SELECT * INTO v_key FROM quota.write_keys WHERE key_id = p_key_id FOR UPDATE;
   IF NOT FOUND OR NOT v_key.active OR v_key.project <> p_project OR v_key.environment <> p_environment THEN
@@ -192,7 +201,11 @@ BEGIN
     v_policy.key_byte_refill, p_now
   );
 
-  v_reset := greatest(1, ceil(extract(epoch FROM ((v_period + interval '1 month') - p_now)))::integer);
+  -- Compute the next UTC month boundary without session-timezone conversion;
+  -- timestamptz + interval '1 month' shifts with the session TimeZone/DST.
+  v_reset := greatest(1, ceil(extract(epoch FROM (
+    ((v_period AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'
+  ) - p_now))::integer);
   IF v_used_events + v_event_count > v_policy.monthly_events THEN
     v_retry := v_reset;
     v_scope := 'project'; v_window := 'monthly'; v_resource := 'events';
@@ -317,7 +330,7 @@ EXCEPTION
     END IF;
     IF v_message IN (
       'invalid_fixture', 'permission_denied', 'scope_retired', 'recovery_closed',
-      'key_unavailable', 'admission_conflict'
+      'key_unavailable', 'admission_conflict', 'duplicate_event_id'
     ) THEN
       RETURN jsonb_build_object('status', v_message);
     END IF;

@@ -18,7 +18,7 @@ node "$prototype/generate-fixtures.mjs" >"$work/fixtures.json"
 tar -cf - \
   -C "$prototype" \
   schema.sql admission.sql recovery.sql fixtures.sql seed.sql \
-  test_basic.sql test_advanced.sql test_callbacks.sql test_restore.sql test_source_retirement.sql \
+  test_basic.sql test_admission_regressions.sql test_advanced.sql test_callbacks.sql test_restore.sql test_source_retirement.sql \
   test_stale_policy.sql test_tampered_policy.sql \
   mapping_seed.sql test_mapping_setup.sql test_mapping_recovery.sql test_caller.sql test_restore_permissions.sql verify.sh \
   -C "$work" fixtures.json |

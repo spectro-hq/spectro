@@ -255,6 +255,30 @@ assert.equal(
   4,
   'mapping fixtures must have distinct second event UUIDs',
 );
+
+// Protocol-valid envelopes that repeat one event UUID inside one batch. The
+// envelope schema bounds item count and size but does not require unique IDs;
+// the isolated quota prototype rejects repeated IDs deterministically.
+const duplicateEvent = makeEvent('duplicate_identical', 0, 'prj_shared', 'production');
+const duplicateIdentical = describeFixture('duplicate_identical', 'prj_shared', 'production', [
+  duplicateEvent,
+  structuredClone(duplicateEvent),
+]);
+assert.equal(duplicateIdentical.events[0].id, duplicateIdentical.events[1].id);
+assert.deepEqual(duplicateIdentical.events[0].digests, duplicateIdentical.events[1].digests);
+assert(validateEnvelope(duplicateIdentical.envelope).success);
+fixtures.push(duplicateIdentical);
+const duplicateConflictEvent = makeEvent('duplicate_conflict', 0, 'prj_shared', 'test');
+const duplicateConflictVariant = structuredClone(duplicateConflictEvent);
+duplicateConflictVariant.payload.properties.case = 'duplicate_conflict_variant';
+const duplicateConflict = describeFixture('duplicate_conflict', 'prj_shared', 'test', [
+  duplicateConflictEvent,
+  duplicateConflictVariant,
+]);
+assert.equal(duplicateConflict.events[0].id, duplicateConflict.events[1].id);
+assert.notDeepEqual(duplicateConflict.events[0].digests, duplicateConflict.events[1].digests);
+assert(validateEnvelope(duplicateConflict.envelope).success);
+fixtures.push(duplicateConflict);
 fixtures.push(maximumFixture('max_full', 'prj_max_full'));
 fixtures.push(maximumFixture('max_refill', 'prj_max_refill'));
 

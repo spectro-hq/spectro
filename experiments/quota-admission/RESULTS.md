@@ -313,6 +313,91 @@ ok - schema-usage-only role denied invoker open_restored_scope by table ACL
 
 Limits: this is implementation self-verification in the synthetic PostgreSQL prototype, without independent review or reproduction. Raw `pg_restore` preserves open scopes; the manual harness closure is not an automatic fail-closed restore mechanism. The fresh-cluster control is a second `initdb` cluster inside the same disposable container (separate catalogs/socket), not an independent container, host, or failure domain. The `PUBLIC` execute exposure on the other 28 functions, including SECURITY DEFINER functions, is recorded only; no ACL hardening or permission expansion was added in this pass. `quota_caller` is cluster-global and must be provisioned before an atomic restore into a fresh cluster. No production code, service, migration, deployment, online shadow, or external data was touched; cross-store PostgreSQL/ClickHouse/JetStream checkpoint recovery remains unverified.
 
+## Duplicate-UUID rejection and timezone-independent monthly retry_after
+
+- Date: 2026-12-26
+- Baseline: `caf573b8024352e8a7359f93a96440e56ad0a991`
+- Command: `./experiments/quota-admission/run.sh`
+- Database: PostgreSQL 18.6 from local `postgres:18-alpine` (`sha256:6def1cb8d5ffa3443c527419cc13f395ab328c27bf90fcb1e80831aae4103bc3`)
+- Docker server: 29.8.2; Node.js v24.24.0; pnpm 12.3.4
+- Host: OrbStack on macOS Darwin 27.4.0 arm64; fresh container limited to 2 CPUs and 1 GiB with `--network none`, read-only root, no host mounts, and no credentials.
+
+Independent QA at this baseline reported two defects:
+
+1. A protocol-valid single envelope repeating one event UUID with identical content raised `unique_violation` (`23505`) on `event_links_pkey`, rolling back instead of returning a deterministic prototype rejection.
+2. Monthly `retry_after` used `timestamptz + interval '1 month'`, which depends on the session `TimeZone`. At `2026-03-15 00:00:00+00`, an `America/New_York` session returned `1206000` while UTC returned the correct `1468800`.
+
+### Pre-fix reproduction
+
+`validateEnvelope` on a synthetic two-item envelope with one repeated UUID and identical content (protocol schema unchanged):
+
+```json
+{
+  "eventValid": true,
+  "envelopeValid": true,
+  "issues": [],
+  "itemCount": 2,
+  "sameId": true,
+  "sameContent": true,
+  "eventBytes": 311,
+  "envelopeBytes": 724,
+  "maxEventBytes": 65536
+}
+```
+
+A fresh disposable-container probe over the pre-fix `admission.sql` reported:
+
+```text
+duplicate probe raised: sqlstate=23505 message=duplicate key value violates unique constraint "event_links_pkey"
+{"cycles": 0, "attempts": 0, "event_index": 0, "event_links": 0, "submissions": 0, "rate_buckets": 0, "project_usage": 0}
+```
+
+The caught subtransaction rolled back with zero state; an uncaught call raises `23505` and rolls back the transaction instead of returning a stable rejection. Monthly timezone probe results:
+
+```text
+session_tz       | now_utc                | retry_after
+UTC              | 2026-03-15 00:00:00+00 | 1468800
+America/New_York | 2026-03-15 00:00:00+00 | 1206000
+Europe/Berlin    | 2026-03-15 00:00:00+00 | 1465200
+America/New_York | 2026-03-31 12:00:00+00 | 1       (UTC expected 43200)
+America/New_York | 2026-11-15 00:00:00+00 | 1386000 (UTC expected 1382400)
+America/New_York | 2026-07-01 00:00:00+00 | 2592000 (UTC expected 2678400)
+```
+
+### Fix and regression controls
+
+- `admission.sql` rejects repeated event IDs within one batch (`GROUP BY event_id HAVING count(*) > 1`) immediately after fixture-shape validation and before any key/policy/scope lock, reservation, usage, bucket, or identity write, returning stable status `duplicate_event_id` through the existing exception-to-JSON mapping. Repeated identical and differing-content UUIDs both reject; the Event Protocol schema is unchanged.
+- `admission.sql` computes the next month boundary as `((v_period AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'` before subtracting `p_now`, removing session `TimeZone`/DST dependence. `period_for` was already UTC-month based and is now covered by timezone assertions.
+- `generate-fixtures.mjs` adds protocol-validated `duplicate_identical` (same UUID, identical content) and `duplicate_conflict` (same UUID, differing content), both passing `validateEvent`/`validateEnvelope`; fixture count is 33 non-mapping envelopes plus 4 mapping fixtures.
+- `test_admission_regressions.sql` (run by `verify.sh` after `test_basic.sql`) adds 26 SQL assertions: repeated-UUID fixture shape; `duplicate_identical` first call and retry, `duplicate_conflict`, and `quota_caller` call all returning `duplicate_event_id`; before/after snapshots of `prj_shared` usage, rate buckets, submissions, cycles, attempts, identities, links, and store remaining equal with only the two prior shared-project rows; `retry_after` matching exact UTC deltas across UTC, `America/New_York`, `Europe/Berlin`, and `Asia/Tokyo` including DST transitions, 28/30/31-day months, and millisecond month boundaries; and rejected timezone controls leaving `prj_limits` usage, buckets, submissions, cycles, attempts, identities, links, and store unchanged and empty.
+
+### Post-fix run
+
+The complete command exited **0** with `PASS - all isolated synthetic quota admission and recovery checks passed` and 434 SQL `ok -` assertion lines plus 25 harness `ok -` lines (459 visible `ok -` occurrences; previous 433 plus 26 new). Fixture database summary remained unchanged:
+
+```text
+ identities | links | cycles | attempts | uncertain_cycles | identity_bytes | link_bytes
+------------+-------+--------+----------+------------------+----------------+------------
+        220 |   223 |     23 |       26 |                1 |         147456 |      90112
+```
+
+Observed mapping/fixture restore output (mapping manifest and ACL snapshot remain identical to earlier documented values; fixture archive bytes and hashes vary with concurrent race winners):
+
+```text
+pg_dump mapping archive bytes: 100252
+ok - mapping manifest survives real pg_dump/pg_restore with all scopes closed: d595189a454bf2fb040e29fcc537b2d694dfb82e8dfedabec3fa256fc3938501
+ok - mapping schema, function, table and default ACLs survive dump/restore: e72cfb0d18b1e6616657ea5c68524e225d1f788d3a016de3f76ae170d417aec6
+pg_dump archive bytes: 107952
+ok - deterministic database manifest survives real pg_dump/pg_restore: 80e1ff2731843c997a631b15900ad53bc60837552f7ba0864edb3c0cda5438d7
+ok - recovery projection detects missing_link: ca259b0e78d93135b6bb423d6d7ba9e201b9dfe7d59c5a1a015dc92378d84078
+ok - recovery projection detects missing_identity: 18d85be07c252ba6f908ba2649307d11fc9a1c9f00fd636dbbcd14f98d09661d
+ok - recovery projection detects lost_uncertainty: e2f93555629b3b0f35946c33e136fa7be57e5fd1eb967294e0b8113cb53c5ddc
+ok - recovery projection detects renewed_anchor: 800e5d7a81a31f38c22d56fa38f3d640315d10f7fdc378d265b3d25bd8ba8f94
+ok - raw pg_restore preserves 20 open scopes without automatic closure
+```
+
+Limits: implementation self-verification in the synthetic PostgreSQL prototype only, without independent review or reproduction. The Event Protocol schema still permits repeated item UUIDs and was not changed; rejection is a prototype admission contract only and production ingestion/processor behavior remains undecided. Direct `processor_apply` calls with repeated IDs were not tested. Timezone coverage is limited to `retry_after` month-end arithmetic and `period_for` in synthetic sessions. No production code, service, migration, deployment, online shadow, enforcement, or external data was touched; cross-store PostgreSQL/ClickHouse/JetStream checkpoint recovery remains unverified.
+
 ## Failed development runs retained
 
 These failures occurred before the passing run; none was counted as evidence of correct behavior.
