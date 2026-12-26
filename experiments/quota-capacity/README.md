@@ -16,6 +16,17 @@ are recorded in [RESULTS.md](RESULTS.md) and
 decision-oriented summary is in the
 [capacity probe document](../../docs/architecture/QUOTA_CAPACITY_PROBE_2026-12.md).
 
+Independent QA reproduced the committed capacity evidence at `ea247cc`: the full profile passed,
+guard tests passed `21/21`, smoke runs passed `5/5`, concurrency regressions passed `3/3`, and
+both sampler early-exit phases retained partial evidence. This is single-host, isolated synthetic
+prototype evidence, not production evidence and not a coordinator self-verification run. Independent
+QA at `6eb3b77` verified the three metering fixes (combined WAL interval rate recomputation,
+after-load/after-lookup storage snapshot ordering, and `event_store` breakdown completeness); the
+original intermittent flake was not uniquely root-caused. C0 owner acceptance, intended-host C1,
+cross-domain/cross-store C3 recovery, managed-key custody/service, and owner-approved budgets/RPO/
+RTO remain open. Later local follow-up added a 22nd guard test for failure terminal diagnostics;
+the `21/21` result above is the independent QA count at `ea247cc`.
+
 ## What is measured
 
 - **Synthetic workload** generated from deterministic protocol-valid events (validated with
@@ -188,8 +199,10 @@ measure or establish:
   recovery (C3), or production RPO/RTO; source and target share one container/host;
 - identity retention or deletion policy: the 30-day model is payload visibility only and the
   twelve-month arithmetic assumes no identity/link deletion;
-- C0 completion, owner budget acceptance, independent review/reproduction, PR2, online shadow,
-  enforcement, retention activation, deployment, or registration.
+- C0 owner acceptance/completion, owner budget acceptance, intended-host C1, cross-domain
+  cross-store C3 recovery, managed-key custody/service, PR2, online shadow, enforcement, retention
+  activation, deployment, or registration. (Independent QA reproduced the offline synthetic
+  capacity evidence at `ea247cc`; that does not satisfy these remaining gates.)
 
 Latency numbers are local Unix-socket measurements under one synthetic wide-burst profile and one
 concurrency level; they are not production capacity or latency forecasts. `pgbench` records

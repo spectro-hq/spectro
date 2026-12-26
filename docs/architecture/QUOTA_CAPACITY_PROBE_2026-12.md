@@ -12,17 +12,22 @@ and `evidence/2026-12-27-sampler-stability`) ·
 [evidence provenance](../../experiments/quota-capacity/evidence/README.md) ·
 [ADR-067 (Proposed)](../adr/ADR-067_PROJECT_QUOTAS_AND_CLICKHOUSE_TTL.md)
 
-**Status: implementation self-verification and raw offline measurements only.** One full
-sampler-lifecycle synthetic rerun passed all state, churn, backup, restore and cleanup assertions,
-with non-empty persistent sampler observations, validated sampler lifecycle/exit status/stderr in
-both measured phases, and a deterministic early-exit failure regression.
-Independent review, reproduction, owner budget acceptance, intended-host C1 testing and cross-store
-C3 recovery remain open. No numeric production ceiling is selected, and no PR2, retention, online
-shadow, enforcement, deployment, registration, or production capacity claim is made. Independent
-QA at `3ee144d` reported three issues in the earlier evidence and QA at `6eb3b77` observed one
-intermittent guard-run model failure with empty terminal output; the QA follow-up and sampler
-stability sections below record the fixes, and earlier evidence directories remain untouched rather
-than being relabeled.
+**Status: offline synthetic prototype capacity evidence independently reproduced for the C0
+capacity/probe scope; C0 owner acceptance and later gates remain open.** One full sampler-lifecycle
+synthetic rerun passed all state, churn, backup, restore and cleanup assertions, with non-empty
+persistent sampler observations, validated sampler lifecycle/exit status/stderr in both measured
+phases, and a deterministic early-exit failure regression. That implementation run was
+self-verification, not independent QA. Independent QA at `ea247cc` separately reproduced the
+committed capacity evidence: full profile passed, guard suite `21/21`, smoke `5/5`, concurrency
+regressions `3/3`, and both sampler early-exit phases retained partial evidence. Independent QA at
+`6eb3b77` independently verified the three metering fixes (combined WAL interval rate
+recomputation, after-load/after-lookup storage snapshot ordering, and `event_store` breakdown
+completeness). The original intermittent flake was not uniquely root-caused. This reproduction is
+single-host, isolated synthetic evidence, not production evidence; C0 owner acceptance, intended-host
+C1 testing, cross-domain/cross-store C3 recovery, managed-key custody/service, and owner-approved
+budgets/RPO/RTO remain open. No numeric production ceiling is selected, and no PR2, retention,
+online shadow, enforcement, deployment, registration, or production capacity claim is made.
+Earlier evidence directories remain untouched rather than being relabeled.
 
 ## What was measured
 
@@ -134,10 +139,11 @@ before analyze/lookup with a dedicated `storage_after_load_inspection` WAL inter
 (`wal-after-load-storage.json`) and assert snapshot ordering plus equal quota table/index/row
 shapes; and include `event_store` in all scenario breakdowns with exact breakdown-to-ledger sum
 assertions (arithmetic ledger sums rounded components). Targeted guard regressions cover all
-three fixes and the zero-microsecond limitation.
+three fixes and the zero-microsecond limitation. Independent QA at `6eb3b77` verified these three
+metering fixes.
 
-A second QA pass re-verified those fixes and requested two accuracy improvements: the `after-load`
-upper bound now checks `wal-after-load-storage` (the pre-ANALYZE boundary) rather than only
+A subsequent QA follow-up requested two accuracy improvements: the `after-load` upper bound now
+checks `wal-after-load-storage` (the pre-ANALYZE boundary) rather than only
 `before-lookup-warmup`, with an exported negative test that tampers `after-load` into the ANALYZE
 window; and `per_row_bytes`/summary now explicitly list fixed empty `event_store` 16,384 B
 (`event_store_fixed`) alongside policy state 204,800 B. The duplicate summary blank line was also
@@ -240,18 +246,21 @@ terminal visibility of the failure reason and absence of unrelated log content. 
   `raw/` reserved immediately), and non-empty paths are rejected before any work. Guard regressions cover success→failure and failure→success reuse attempts, arbitrary
   user files, and real concurrent same-path runs (exactly one writer, explicit exit-2 refusal for
   the loser, winner evidence unchanged and no mixed `PASS`/`FAILURE`/summary/model files).
-- This run is **C0 offline prototype evidence** for the selected text-scope identities, explicit
-  links, reservation ledger, WAL, protected synthetic backup and local parallel restore. It is
-  not independent reproduction: an independent reviewer must still challenge the workload
-  coverage, latency distributions, WAL accounting and arithmetic calculations before C0 can be
-  accepted.
+- This is **single-host, isolated C0 offline prototype evidence** for the selected text-scope
+  identities, explicit links, reservation ledger, WAL, protected synthetic backup and local
+  parallel restore. Independent QA reproduced the committed capacity evidence at `ea247cc` (full
+  profile pass, `21/21` guards, `5/5` smoke, `3/3` concurrency regressions, both early-exit phases
+  retaining partial evidence) and verified the three metering fixes at `6eb3b77`; the original
+  intermittent flake was not uniquely root-caused. That reproduction does not complete C0 owner
+  acceptance or establish production capacity; the owner must still accept the evidence, and
+  workload/latency/WAL/arithmetic limits remain applicable.
 - **C1 (intended host class)** remains unmeasured: different hardware, storage/filesystem,
   network latency, multi-replica contention, longer load, representative event mix, JetStream and
   ClickHouse active/merge storage, and month-rollover behavior are outside this container run.
 - **C3 (cross-store recovery)** remains unverified: there is no JetStream, ClickHouse, non-empty
   broker, outbound suppression, independent failure domain, or production RPO/RTO evidence here;
   source and restore target share one container and host.
-- Identity retention/erasure, managed-key custody, privacy review, least-privilege production
-  roles, historical replay coverage and numeric production budgets remain owner/reviewer
-  decisions. No numeric production ceiling is selected, and PR2/activation remains blocked under
-  the Proposed ADR.
+- Identity retention/erasure, managed-key custody/service, privacy review, least-privilege
+  production roles, historical replay coverage and numeric production budgets remain
+  owner/reviewer decisions. No numeric production ceiling is selected, and PR2/activation remains
+  blocked under the Proposed ADR.

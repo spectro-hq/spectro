@@ -553,6 +553,20 @@ diagnostic files remain on disk, no `PASS` or success artifacts are created, and
    existing full-run measurement evidence (from the sampler-lifecycle rerun) remains valid and
    unchanged.
 
+## Independent QA reproduction and metering verification
+
+Independent QA reproduced the committed offline capacity evidence at `ea247cc`: the full profile
+passed, guard tests passed `21/21`, smoke runs passed `5/5`, concurrency regressions passed `3/3`,
+and both sampler early-exit phases retained partial evidence. Independent QA at `6eb3b77`
+independently verified the three metering fixes: combined WAL interval rate recomputation,
+after-load/after-lookup storage snapshot ordering, and `event_store` breakdown completeness. The
+original intermittent flake was not uniquely root-caused. This reproduction is single-host,
+isolated synthetic prototype evidence, non-production; it was independent QA, not a coordinator
+self-verification run. It does not satisfy C0 owner acceptance, intended-host C1, cross-domain/
+cross-store C3 recovery, managed-key custody/service, or owner-approved budgets/RPO/RTO. The current
+local guard suite has `22/22` tests after the terminal diagnostics follow-up; the independent QA
+count at `ea247cc` was `21/21`.
+
 ## Failed development runs retained
 
 These failures occurred during tool development or measurement-quality review; none is counted as
@@ -584,9 +598,14 @@ All limits in the experiment [README.md](README.md#boundaries-and-non-claims) ap
 PostgreSQL prototype only, one host/container, four clients, one concurrency level, wide synthetic
 burst profile, empty `event_store`, no ClickHouse/JetStream/KMS/custody/production behavior, no
 intended-host C1, no cross-store C3 or independent failure-domain RPO/RTO, no identity deletion
-policy, and no independent review or reproduction yet. Sampler observations are best-effort
-wall-clock snapshots from a persistent `psql` session; early sampler exit is rejected via lifecycle,
+policy. Independent QA reproduced the committed capacity evidence at `ea247cc` (full pass,
+`21/21` guards, `5/5` smoke, `3/3` concurrency regressions, both early-exit phases retaining partial
+evidence; single-host isolated, non-production) and verified the three metering fixes at `6eb3b77`;
+the original intermittent flake was not uniquely root-caused. That reproduction does not satisfy
+C0 owner acceptance, intended-host C1, cross-domain/cross-store C3 recovery, managed-key custody/
+service, or owner-approved budgets/RPO/RTO. Sampler observations are best-effort wall-clock
+snapshots from a persistent `psql` session; early sampler exit is rejected via lifecycle,
 exit-status and stderr checks with raw evidence retained, and model failures are surfaced with
-diagnostics rather than hidden or filled with synthetic rows. The owner must separately
-accept evidence and budgets before any persistent implementation or activation; no numeric
-production ceiling is selected by this run.
+diagnostics rather than hidden or filled with synthetic rows. The owner must separately accept
+evidence and budgets before any persistent implementation or activation; no numeric production
+ceiling is selected by this run.
