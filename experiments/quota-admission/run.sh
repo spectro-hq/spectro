@@ -20,7 +20,7 @@ tar -cf - \
   schema.sql admission.sql recovery.sql fixtures.sql seed.sql \
   test_basic.sql test_advanced.sql test_callbacks.sql test_restore.sql test_source_retirement.sql \
   test_stale_policy.sql test_tampered_policy.sql \
-  mapping_seed.sql test_mapping_setup.sql test_mapping_recovery.sql verify.sh \
+  mapping_seed.sql test_mapping_setup.sql test_mapping_recovery.sql test_caller.sql verify.sh \
   -C "$work" fixtures.json |
   docker run --rm -i --network none --read-only \
     --tmpfs /tmp:rw,noexec,nosuid,size=1g \
