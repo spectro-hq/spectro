@@ -1,0 +1,55 @@
+{
+  "sourceRevision": "2bd9d65433e72bd8f0d2352be1f2b197b6981944",
+  "worktreeDirty": true,
+  "worktreeStatus": [
+    " M docs/architecture/PROJECT_QUOTAS_AND_RETENTION_PLAN_2026-12.md",
+    " M docs/architecture/QUOTA_C0_DECISIONS_2026-12.md",
+    " M docs/architecture/QUOTA_CAPACITY_METHOD_2026-12.md",
+    " M experiments/quota-admission/README.md",
+    "?? docs/architecture/QUOTA_CAPACITY_PROBE_2026-12.md",
+    "?? experiments/quota-capacity/",
+    "?? tests/operations/quota-capacity-guards.test.mjs"
+  ],
+  "schemaDigests": {
+    "quota-admission/schema.sql": "eb667ad6469a60b4152f2cf6b13dd4b94de349030842f75324f48350f36ec780",
+    "quota-admission/admission.sql": "a58e76da67b7ca424272fc6b919d20ccb0b42f7bab8418310d20eec985ffaf1d",
+    "quota-admission/recovery.sql": "ad8216bc257862e47c0488244561648bf4aa0991cbaaed5707d3c9454448a45a",
+    "quota-capacity/capacity_setup.sql": "13bf59d207f06cf5e03705517068a1b5f656d15713fece4218c4e813162d74a5",
+    "quota-capacity/verify-capacity.sh": "9bee1fc61ec025f4b4bacd7c6f0e0237a4ae999ccb870d754978da912d7d7ab7"
+  },
+  "profile": "full",
+  "seed": 20261226,
+  "command": "QUOTA_CAPACITY_PROFILE=full QUOTA_CAPACITY_SEED=20261226 ./experiments/quota-capacity/run.sh",
+  "startedAtUtc": "2026-12-26T14:34:50Z",
+  "host": {
+    "platform": "Darwin",
+    "release": "27.4.0",
+    "arch": "arm64",
+    "cpus": 10,
+    "memoryBytes": 34359738368
+  },
+  "tools": {
+    "node": "v24.24.0",
+    "pnpm": "12.3.4",
+    "dockerServer": "29.8.2",
+    "dockerClient": "29.8.2"
+  },
+  "image": {
+    "reference": "postgres:18-alpine",
+    "id": "sha256:6def1cb8d5ffa3443c527419cc13f395ab328c27bf90fcb1e80831aae4103bc3",
+    "repoDigests": [
+      "postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2"
+    ]
+  },
+  "container": {
+    "cpus": 2,
+    "memory": "4g",
+    "pidsLimit": 256,
+    "network": "none",
+    "readOnlyRoot": true,
+    "tmpfs": "/tmp:rw,noexec,nosuid,size=6g",
+    "capDrop": "ALL",
+    "noNewPrivileges": true,
+    "user": "postgres"
+  }
+}

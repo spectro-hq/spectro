@@ -1,6 +1,6 @@
 # Proposed offline quota capacity measurement
 
-Related to #22 and the C0 acceptance matrix in [the implementation plan](./PROJECT_QUOTAS_AND_RETENTION_PLAN_2026-12.md). This is a proposed measurement method, not a result, production budget, authorization for PR2, or a change to ADR-067.
+Related to #22 and the C0 acceptance matrix in [the implementation plan](./PROJECT_QUOTAS_AND_RETENTION_PLAN_2026-12.md). This is a proposed measurement method, not a result, production budget, authorization for PR2, or a change to ADR-067. An offline implementation and one synthetic full run are recorded in the [capacity probe](./QUOTA_CAPACITY_PROBE_2026-12.md) and [`experiments/quota-capacity`](../../experiments/quota-capacity/README.md); that remains synthetic prototype self-verification, not independent acceptance or a production ceiling.
 
 ## Purpose and boundary
 
@@ -18,3 +18,16 @@ Measure the cost of the selected text-scope identity and explicit-link prototype
 ## Acceptance
 
 Publish raw synthetic observations, failed runs, resource cleanup evidence and reproducible commands; have an independent reviewer challenge workload coverage and calculations. Separate C0 evidence from later intended-host C1 and cross-store C3 requirements. No numeric production ceiling is selected by this method; the owner must accept evidence and budgets separately before persistent implementation or activation.
+
+## Offline implementation observed
+
+The method is implemented by [`experiments/quota-capacity`](../../experiments/quota-capacity/README.md)
+using the unchanged quota-admission prototype files in a fresh `--network none --read-only`
+PostgreSQL 18.6 container and synthetic protocol-validated events. The full run exited 0 with all
+verification assertions passing; raw observations, failed development runs, cleanup evidence and
+reproducible commands are retained in [`RESULTS.md`](../../experiments/quota-capacity/RESULTS.md)
+and [`evidence/2026-12-26-full`](../../experiments/quota-capacity/evidence/2026-12-26-full).
+See the [capacity probe](./QUOTA_CAPACITY_PROBE_2026-12.md) for observed ledger/identity/link,
+WAL, backup/parallel-restore, latency and arithmetic-scenario figures and their boundaries. This
+implements the method only for C0 offline synthetic prototype evidence; independent review,
+intended-host C1, cross-store C3 and every owner budget/activation decision remain open.
