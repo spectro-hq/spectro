@@ -367,7 +367,7 @@ its own labeled resources (verified no leftover labels):
 The hardened pass itself had no failed execution; two lint findings (unused
 `alertsBefore`, unnecessary spread fallback) were fixed before the final run.
 
-## Limits
+### Limits (baseline 3b3c0e6)
 
 This is implementation self-verification in a disposable offline fixture, not
 independent review, reproduction, C0/C3 completion, or production acceptance.
