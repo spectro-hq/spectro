@@ -54,5 +54,16 @@ test('cross-store recovery driver keeps the offline synthetic boundary', () => {
   assert.match(driver, /broker_digest_conflict/);
   assert.match(driver, /manifest_ch_mismatch/);
   assert.match(driver, /private_address/);
+  assert.match(driver, /C3_AVAILABLE_KEY_VERSIONS/);
+  assert.match(driver, /key_version_unavailable/);
+  assert.match(driver, /broker_key_unavailable/);
+  assert.match(driver, /production pre-write skip not implemented/);
+  assert.match(driver, /raw ClickHouse retention predicate still returns unexpired rows/);
+  assert.match(driver, /alert worker has no quota scope-aware outbound closure/);
+  assert.match(driver, /mismatched_cut_old_pg_new_ch_broker/);
+  assert.match(driver, /mismatched_cut_old_broker/);
+  assert.match(source, /mismatched_cut_old_pg_new_ch_broker/);
+  assert.match(source, /mismatched_cut_old_broker/);
+  assert.match(source, /trust: \{/);
   assert.doesNotMatch(driver, /spectrohq\.com|roshanca\.com|auth0\.com|hooks\.slack\.com/);
 });

@@ -29,6 +29,27 @@ const SCOPE_LIST = Object.values(fixtures.scopes).map((scope) => ({
 }));
 const SCOPE_KEYS = SCOPE_LIST.map((scope) => scope.key);
 
+// Restore-side keyring supplied externally per case. A missing-key case receives
+// only the versions provisioned for that restore; no other key material is used
+// by verification checks or broker digest validation.
+const RESTORE_KEY_VERSIONS = (() => {
+  const parsed = JSON.parse(env.C3_AVAILABLE_KEY_VERSIONS ?? '[1,2]');
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length === 0 ||
+    parsed.some((version) => !Number.isInteger(version) || version < 1) ||
+    new Set(parsed).size !== parsed.length
+  ) {
+    throw new Error('C3_AVAILABLE_KEY_VERSIONS must be a nonempty unique integer array');
+  }
+  return parsed;
+})();
+const RESTORE_KEYRING = new Map();
+for (const version of RESTORE_KEY_VERSIONS) {
+  const material = fixtures.publicDummyKeys.digest[String(version)];
+  if (typeof material === 'string') RESTORE_KEYRING.set(version, material);
+}
+
 const assertions = [];
 const evidence = {};
 
@@ -384,6 +405,118 @@ async function pgAlertsSnapshot(pg) {
     last_error_code: row.last_error_code ?? null,
     delivered_at_ms: toMs(row.delivered_at),
   }));
+}
+
+async function runAlertWorkerCheck(pg, ch, label) {
+  const before = await pgAlertsSnapshot(pg);
+  let gatewayCalls = 0;
+  let resolverCalls = 0;
+  let transportCalls = 0;
+  const gatewayDestinations = [];
+  const realGateway = new pipeline.NotificationDeliveryGateway({
+    publicOrigin: 'https://localhost',
+    resolver: async () => {
+      resolverCalls += 1;
+      throw new Error('resolution must not run for synthetic private IP destinations');
+    },
+    transport: async () => {
+      transportCalls += 1;
+      throw new Error('transport must not run during suppressed offline drill');
+    },
+  });
+  const countingGateway = {
+    deliver: (secret, payload) => {
+      gatewayCalls += 1;
+      gatewayDestinations.push(secret.url ?? secret.type);
+      return realGateway.deliver(secret, payload);
+    },
+  };
+  const alertWorker = new processor.AlertDeliveryWorker({
+    sql: pg,
+    clickhouse: ch,
+    gateway: countingGateway,
+    secrets: new pipeline.NotificationSecretBox(
+      fixtures.alerts.secretKeyHex,
+      fixtures.alerts.keyVersion,
+    ),
+    clock: () => Date.parse('2026-12-26T00:00:00.000Z'),
+    leaseMs: 60_000,
+  });
+  const workerResult = await alertWorker.runOnce();
+  check(
+    `${label} alert worker result`,
+    { claimed: 1, delivered: 0, retrying: 0, failed: 1, evaluated: 0, evaluationErrors: 0 },
+    workerResult,
+  );
+  check(`${label} only the enabled private-address channel reaches the gateway`, 1, gatewayCalls);
+  check(
+    `${label} disabled destination never reaches the gateway`,
+    ['https://10.20.30.40/hook'],
+    gatewayDestinations,
+  );
+  check(`${label} private destination never invokes DNS resolver`, 0, resolverCalls);
+  check(`${label} outbound transport never invoked`, 0, transportCalls);
+  const after = await pgAlertsSnapshot(pg);
+  const beforeMap = new Map(before.map((row) => [row.id, row]));
+  const afterMap = new Map(after.map((row) => [row.id, row]));
+  check(
+    `${label} queued disabled alert suppressed with audit`,
+    {
+      state: 'suppressed',
+      attempt_count: 0,
+      last_error_code: 'destination_disabled',
+      delivered_at_ms: null,
+    },
+    (({ state, attempt_count, last_error_code, delivered_at_ms }) => ({
+      state,
+      attempt_count,
+      last_error_code,
+      delivered_at_ms,
+    }))(afterMap.get('dlv_c3_disabled_queued')),
+  );
+  check(
+    `${label} queued private-address alert fails before transport`,
+    {
+      state: 'failed',
+      attempt_count: 1,
+      last_error_code: 'private_address',
+      delivered_at_ms: null,
+    },
+    (({ state, attempt_count, last_error_code, delivered_at_ms }) => ({
+      state,
+      attempt_count,
+      last_error_code,
+      delivered_at_ms,
+    }))(afterMap.get('dlv_c3_private_queued')),
+  );
+  check(
+    `${label} historical delivered alert unchanged`,
+    beforeMap.get('dlv_c3_delivered_history'),
+    afterMap.get('dlv_c3_delivered_history'),
+  );
+  check(
+    `${label} historical suppressed alert unchanged`,
+    beforeMap.get('dlv_c3_suppressed_history'),
+    afterMap.get('dlv_c3_suppressed_history'),
+  );
+  check(
+    `${label} operator delivery rollback switch disables external delivery`,
+    { enabled: true, projectionEnabled: true, deliveryEnabled: false },
+    (({ enabled, projectionEnabled, deliveryEnabled }) => ({
+      enabled,
+      projectionEnabled,
+      deliveryEnabled,
+    }))(processor.resolveProcessorAlertingConfig({ SPECTRO_ALERT_DELIVERY_MODE: 'disabled' })),
+  );
+  return {
+    alertsBeforeCount: before.length,
+    alertsAfter: after,
+    workerResult,
+    gatewayCalls,
+    gatewayDestinations,
+    resolverCalls,
+    transportCalls,
+  };
 }
 
 async function pgRecoveryStateSnapshot(pg) {
@@ -1335,10 +1468,16 @@ async function sourceSnapshot(pg, ch, nc) {
 
 async function restoreCase(pg, ch, nc, caseName) {
   const manifest = JSON.parse(readFileSync(`${CHECKPOINT_DIR}/manifest.json`, 'utf8'));
-  const snapshotArchive = readFileSync(`${CHECKPOINT_DIR}/jetstream.snapshot`);
+  const snapshotFile = env.C3_JETSTREAM_SNAPSHOT_FILE ?? 'jetstream.snapshot';
+  const snapshotArchive = readFileSync(`${CHECKPOINT_DIR}/${snapshotFile}`);
+  const snapshotMeta = env.C3_JETSTREAM_META_FILE
+    ? JSON.parse(readFileSync(`${CHECKPOINT_DIR}/${env.C3_JETSTREAM_META_FILE}`, 'utf8'))
+    : manifest.stores.jetstream.snapshotMeta;
   const actualArtifacts = JSON.parse(env.C3_ACTUAL_ARTIFACTS ?? '{}');
 
-  await restoreStream(nc, snapshotArchive, manifest.stores.jetstream.snapshotMeta);
+  await restoreStream(nc, snapshotArchive, snapshotMeta);
+  check('synthetic manifest explicitly records unsigned trust', false, manifest.trust?.signed);
+  check('synthetic manifest has no signature field', undefined, manifest.signature);
 
   const [pgVersionRow] = await pg`SELECT current_setting('server_version') AS version`;
   const [chVersionRow] = await chQuery(ch, 'SELECT version() AS version');
@@ -1380,15 +1519,56 @@ async function restoreCase(pg, ch, nc, caseName) {
   }
 
   // Independent policy and key checks before opening any restored scope.
+  // Only key material provisioned in RESTORE_KEYRING is used here.
   const answers = new Map(fixtures.knownAnswers.map((answer) => [answer.version, answer]));
-  for (const version of [1, 2]) {
+  for (const version of RESTORE_KEY_VERSIONS) {
     const answer = answers.get(version);
+    const keyMaterial = RESTORE_KEYRING.get(version);
+    check(
+      `restore keyring provides digest key version ${version}`,
+      true,
+      keyMaterial !== undefined,
+    );
     const [okRow] = await pg`
       SELECT quota.check_known_answer(
-        ${version}::integer, ${answer.input}, ${answer.tag},
-        ${fixtures.publicDummyKeys.digest[String(version)]}
+        ${version}::integer, ${answer.input}, ${answer.tag}, ${keyMaterial}
       ) AS ok`;
-    check(`known answer passes for digest key version ${version}`, true, okRow.ok);
+    check(`known answer passes for available digest key version ${version}`, true, okRow.ok);
+  }
+  for (const version of [1, 2]) {
+    if (RESTORE_KEY_VERSIONS.includes(version)) continue;
+    const answer = answers.get(version);
+    check(
+      `missing digest key version ${version} is absent from restore keyring`,
+      false,
+      RESTORE_KEYRING.has(version),
+    );
+    const [nullAnswer] = await pg`
+      SELECT quota.check_known_answer(
+        ${version}::integer, ${answer.input}, ${answer.tag}, NULL
+      ) AS ok`;
+    check(
+      `missing digest key version ${version} fails known answer with NULL key`,
+      false,
+      nullAnswer.ok,
+    );
+    const [wrongAnswer] = await pg`
+      SELECT quota.check_known_answer(
+        ${version}::integer, ${answer.input}, ${answer.tag}, 'public-wrong-dummy'
+      ) AS ok`;
+    check(`missing digest key version ${version} rejects wrong key`, false, wrongAnswer.ok);
+    const latestKey = RESTORE_KEYRING.get(Math.max(...RESTORE_KEY_VERSIONS));
+    if (latestKey !== undefined) {
+      const [fallbackAnswer] = await pg`
+        SELECT quota.check_known_answer(
+          ${version}::integer, ${answer.input}, ${answer.tag}, ${latestKey}
+        ) AS ok`;
+      check(
+        `missing digest key version ${version} rejects latest-key fallback`,
+        false,
+        fallbackAnswer.ok,
+      );
+    }
   }
   const [wrongAnswer] = await pg`
     SELECT quota.check_known_answer(
@@ -1587,6 +1767,7 @@ async function restoreCase(pg, ch, nc, caseName) {
   }
 
   const scopeFaults = Object.fromEntries(SCOPE_KEYS.map((key) => [key, []]));
+  const scopeKeyFaults = Object.fromEntries(SCOPE_KEYS.map((key) => [key, []]));
   const chCanonicalByScope = {};
   const restoredState = {
     scopes: {},
@@ -1598,6 +1779,7 @@ async function restoreCase(pg, ch, nc, caseName) {
   for (const scope of SCOPE_LIST) {
     const key = scope.key;
     const faults = scopeFaults[key];
+    const keyFaults = scopeKeyFaults[key];
     const record = scopeRecords[key];
     const expected = manifest.scopes[key];
     restoredState.scopes[key] = record;
@@ -1608,6 +1790,18 @@ async function restoreCase(pg, ch, nc, caseName) {
     for (const fault of record.faults) faults.push(`pg_scope_fault:${fault}`);
     for (const fault of record.projectFaults) faults.push(`pg_project_fault:${fault}`);
     if (record.signature !== expected.pgSignature) faults.push('manifest_pg_mismatch');
+    const dependencyVersions = await pg`
+      SELECT DISTINCT version FROM (
+        SELECT digest_key_version AS version FROM quota.event_index
+        WHERE project = ${scope.project} AND environment = ${scope.environment}
+        UNION
+        SELECT digest_key_version AS version FROM quota.submissions
+        WHERE project = ${scope.project} AND environment = ${scope.environment}
+      ) AS versions ORDER BY version`;
+    for (const row of dependencyVersions) {
+      const version = Number(row.version);
+      if (!RESTORE_KEYRING.has(version)) keyFaults.push(`key_version_unavailable:${version}`);
+    }
 
     const chCanonical = await chCanonicalHash(ch, columns, scope.project, scope.environment);
     chCanonicalByScope[key] = chCanonical;
@@ -1697,9 +1891,9 @@ async function restoreCase(pg, ch, nc, caseName) {
           faults.push(`broker_released_replay:${event.id}`);
           continue;
         }
-        const keyMaterial = fixtures.publicDummyKeys.digest[String(identity.digest_key_version)];
+        const keyMaterial = RESTORE_KEYRING.get(identity.digest_key_version);
         if (keyMaterial === undefined) {
-          faults.push(`broker_key_unavailable:${identity.digest_key_version}`);
+          keyFaults.push(`broker_key_unavailable:${identity.digest_key_version}`);
           continue;
         }
         const digest = hmacHex(keyMaterial, Buffer.from(canonicalize(event), 'utf8'));
@@ -1714,46 +1908,71 @@ async function restoreCase(pg, ch, nc, caseName) {
   }
   for (const key of SCOPE_KEYS) {
     scopeFaults[key] = [...new Set(scopeFaults[key])].toSorted();
+    scopeKeyFaults[key] = [...new Set(scopeKeyFaults[key])].toSorted();
   }
   globalFaults.splice(0, globalFaults.length, ...[...new Set(globalFaults)].toSorted());
 
-  const availableVersions = caseName === 'missing_old_key_version' ? [2] : [1, 2];
   const opening = {};
   for (const scope of SCOPE_LIST) {
     const key = scope.key;
     const expected = manifest.scopes[key];
-    const allFaults = [...globalFaults, ...scopeFaults[key]];
-    const manifestMatches = allFaults.length === 0;
-    const status = await openRestoredScope(
+    const contentFaults = [...globalFaults, ...scopeFaults[key]];
+    const keyFaults = scopeKeyFaults[key];
+    const manifestMatches = contentFaults.length === 0;
+    const initialStatus = await openRestoredScope(
       pg,
       scope.project,
       scope.environment,
-      availableVersions,
+      RESTORE_KEY_VERSIONS,
       manifestMatches,
       expected?.pgDigest ?? null,
     );
+    let status = initialStatus;
+    let guardClosed = false;
+    if (status === 'open' && keyFaults.length > 0) {
+      // Safety net: a scope with unavailable verification key material must
+      // never remain open. Record whether the prototype dependency check
+      // itself caught it or this driver guard had to close it.
+      status = await openRestoredScope(
+        pg,
+        scope.project,
+        scope.environment,
+        RESTORE_KEY_VERSIONS,
+        false,
+        expected?.pgDigest ?? null,
+      );
+      guardClosed = true;
+    }
     const afterOpen = await pgScopeRecord(pg, scope.project, scope.environment);
     opening[key] = {
       status,
+      initialStatus,
+      guardClosed,
       isOpen: afterOpen.scopeRows.some((row) => row.is_open),
-      faults: allFaults,
+      faults: [...contentFaults, ...keyFaults],
+      contentFaults,
+      keyFaults,
     };
   }
   evidence.preflight = {
     actualArtifacts,
+    keyringVersions: [...RESTORE_KEY_VERSIONS],
     globalFaults,
     scopeFaults,
+    scopeKeyFaults,
     opening,
     chCanonicalByScope,
   };
 
-  const alertsBefore = await pgAlertsSnapshot(pg);
-
   if (caseName === 'complete') {
     // --- Complete checkpoint assertions ---
     check('complete checkpoint has no global faults', [], globalFaults);
+    check('complete restore keyring versions', [1, 2], [...RESTORE_KEY_VERSIONS]);
+    check('complete restore keyring provides version 1 material', true, RESTORE_KEYRING.has(1));
+    check('complete restore keyring provides version 2 material', true, RESTORE_KEYRING.has(2));
     for (const key of SCOPE_KEYS) {
       check(`complete checkpoint ${key} has no scope faults`, [], scopeFaults[key]);
+      check(`complete checkpoint ${key} has no restore keyring faults`, [], scopeKeyFaults[key]);
     }
     check('complete AP opens', 'open', opening[SCOPE_LIST[0].key].status);
     check('complete BP opens', 'open', opening[SCOPE_LIST[1].key].status);
@@ -1963,6 +2182,21 @@ async function restoreCase(pg, ch, nc, caseName) {
     // Visibility before replay: expired data stays physically present yet invisible.
     const effectiveNow = Math.max(C.nowMs, retention.recovery_floor_ms);
     check('effective trusted now equals recovery floor', C.nowMs, effectiveNow);
+    const rawStaleUnflooredVisible = await chVisibleEventIds(
+      ch,
+      'prj_c3_alpha',
+      'production',
+      C.nowMs - 1,
+    );
+    check(
+      'negative control: raw ClickHouse retention query with stale unfloored clock exposes expired rows (floor is external)',
+      [
+        fixtures.events.ap_old_v1.eventId,
+        fixtures.events.ap_legacy.eventId,
+        fixtures.events.ap_new_existing_v2.eventId,
+      ].toSorted(),
+      rawStaleUnflooredVisible,
+    );
     const alphaVisibleIds = await chVisibleEventIds(ch, 'prj_c3_alpha', 'production', effectiveNow);
     check(
       'expired and legacy alpha rows invisible in ClickHouse at deadline',
@@ -2002,6 +2236,17 @@ async function restoreCase(pg, ch, nc, caseName) {
       `${fixtures.events.rt_event_v2.project}:${fixtures.events.rt_event_v2.environment}:${fixtures.events.rt_event_v2.eventId}`,
     );
     checkTrue('retired scope row remains physically present', retiredPhysical !== undefined);
+    const retiredRawVisible = await chVisibleEventIds(
+      ch,
+      'prj_c3_retired',
+      'production',
+      effectiveNow,
+    );
+    check(
+      'negative control: raw ClickHouse retention query would expose retired unexpired row without external scope gate',
+      [fixtures.events.rt_event_v2.eventId],
+      retiredRawVisible,
+    );
     check(
       'retired scope has no visible projection',
       0,
@@ -2009,6 +2254,14 @@ async function restoreCase(pg, ch, nc, caseName) {
     );
     check('expired rows remain physically present in ClickHouse FINAL', 6, chRows.length);
     checkTrue('restored ClickHouse physical count covers all logical rows', chPhysical >= 6);
+    const preReplayOldRow = rowsById.get(
+      `${fixtures.events.ap_old_v1.project}:${fixtures.events.ap_old_v1.environment}:${fixtures.events.ap_old_v1.eventId}`,
+    );
+    check(
+      'pre-replay expired alpha row processed time',
+      C.baseMs + 1_000,
+      preReplayOldRow.processed_at_ms,
+    );
 
     // Drain the restored non-empty broker with the real pipeline classes.
     const source = await pipeline.JetStreamAdmissionSource.create(nc);
@@ -2110,6 +2363,15 @@ async function restoreCase(pg, ch, nc, caseName) {
       'old replay refreshes processed_at_ms only',
       C.nowMs + 1_000,
       oldReplayRow.processed_at_ms,
+    );
+    check(
+      'negative control: real processor rewrites expired replay version in ClickHouse (production pre-write skip not implemented)',
+      { before: C.baseMs + 1_000, after: C.nowMs + 1_000, anchor: C.baseMs },
+      {
+        before: preReplayOldRow.processed_at_ms,
+        after: oldReplayRow.processed_at_ms,
+        anchor: oldReplayRow.admitted_at_ms,
+      },
     );
     const newPendingRow = postById.get(
       `${fixtures.events.ap_new_pending_v2.project}:${fixtures.events.ap_new_pending_v2.environment}:${fixtures.events.ap_new_pending_v2.eventId}`,
@@ -2285,110 +2547,12 @@ async function restoreCase(pg, ch, nc, caseName) {
     check('retired scope rejects processing', { status: 'scope_retired' }, retiredProcess);
 
     // Outbound suppression using the real AlertDeliveryWorker + gateway.
-    const alertBeforeWorker = await pgAlertsSnapshot(pg);
-    let gatewayCalls = 0;
-    let resolverCalls = 0;
-    let transportCalls = 0;
-    const gatewayDestinations = [];
-    const realGateway = new pipeline.NotificationDeliveryGateway({
-      publicOrigin: 'https://localhost',
-      resolver: async () => {
-        resolverCalls += 1;
-        throw new Error('resolution must not run for synthetic private IP destinations');
-      },
-      transport: async () => {
-        transportCalls += 1;
-        throw new Error('transport must not run during suppressed offline drill');
-      },
-    });
-    const countingGateway = {
-      deliver: (secret, payload) => {
-        gatewayCalls += 1;
-        gatewayDestinations.push(secret.url ?? secret.type);
-        return realGateway.deliver(secret, payload);
-      },
-    };
-    const alertWorker = new processor.AlertDeliveryWorker({
-      sql: pg,
-      clickhouse: ch,
-      gateway: countingGateway,
-      secrets: new pipeline.NotificationSecretBox(
-        fixtures.alerts.secretKeyHex,
-        fixtures.alerts.keyVersion,
-      ),
-      clock: () => Date.parse('2026-12-26T00:00:00.000Z'),
-      leaseMs: 60_000,
-    });
-    const workerResult = await alertWorker.runOnce();
-    check(
-      'alert worker result',
-      { claimed: 1, delivered: 0, retrying: 0, failed: 1, evaluated: 0, evaluationErrors: 0 },
-      workerResult,
-    );
-    check('only the enabled private-address channel reaches the gateway', 1, gatewayCalls);
-    check(
-      'disabled destination never reaches the gateway',
-      ['https://10.20.30.40/hook'],
-      gatewayDestinations,
-    );
-    check('private destination never invokes DNS resolver', 0, resolverCalls);
-    check('outbound transport never invoked', 0, transportCalls);
-    const alertAfterWorker = await pgAlertsSnapshot(pg);
-    const alertBeforeMap = new Map(alertBeforeWorker.map((row) => [row.id, row]));
-    const alertAfterMap = new Map(alertAfterWorker.map((row) => [row.id, row]));
-    check(
-      'queued disabled alert suppressed with audit',
-      {
-        state: 'suppressed',
-        attempt_count: 0,
-        last_error_code: 'destination_disabled',
-        delivered_at_ms: null,
-      },
-      (({ state, attempt_count, last_error_code, delivered_at_ms }) => ({
-        state,
-        attempt_count,
-        last_error_code,
-        delivered_at_ms,
-      }))(alertAfterMap.get('dlv_c3_disabled_queued')),
-    );
-    check(
-      'queued private-address alert fails before transport',
-      {
-        state: 'failed',
-        attempt_count: 1,
-        last_error_code: 'private_address',
-        delivered_at_ms: null,
-      },
-      (({ state, attempt_count, last_error_code, delivered_at_ms }) => ({
-        state,
-        attempt_count,
-        last_error_code,
-        delivered_at_ms,
-      }))(alertAfterMap.get('dlv_c3_private_queued')),
-    );
-    check(
-      'historical delivered alert unchanged',
-      alertBeforeMap.get('dlv_c3_delivered_history'),
-      alertAfterMap.get('dlv_c3_delivered_history'),
-    );
-    check(
-      'historical suppressed alert unchanged',
-      alertBeforeMap.get('dlv_c3_suppressed_history'),
-      alertAfterMap.get('dlv_c3_suppressed_history'),
-    );
-    check(
-      'operator delivery rollback switch disables external delivery',
-      { enabled: true, projectionEnabled: true, deliveryEnabled: false },
-      (({ enabled, projectionEnabled, deliveryEnabled }) => ({
-        enabled,
-        projectionEnabled,
-        deliveryEnabled,
-      }))(processor.resolveProcessorAlertingConfig({ SPECTRO_ALERT_DELIVERY_MODE: 'disabled' })),
-    );
+    const outbound = await runAlertWorkerCheck(pg, ch, 'complete');
+    const probeImport = await import('node:dns');
     // Outbound/network probes executed inside the isolated network.
     let dnsResult;
     try {
-      await (await import('node:dns')).promises.lookup('example.invalid');
+      await probeImport.promises.lookup('example.invalid');
       dnsResult = 'unexpected-success';
     } catch (error) {
       dnsResult = error?.code ?? 'dns_failed';
@@ -2421,27 +2585,63 @@ async function restoreCase(pg, ch, nc, caseName) {
     evidence.isolation = {
       dnsResult,
       testNetConnection,
-      resolverCalls,
-      transportCalls,
-      gatewayCalls,
-      gatewayDestinations,
-      alertWorkerResult: workerResult,
+      resolverCalls: outbound.resolverCalls,
+      transportCalls: outbound.transportCalls,
+      gatewayCalls: outbound.gatewayCalls,
+      gatewayDestinations: outbound.gatewayDestinations,
+      alertWorkerResult: outbound.workerResult,
     };
     evidence.complete = {
       versions: evidence.versions,
       preflight: evidence.preflight,
-      alertsBefore: alertsBefore.length,
-      alertsAfter: alertAfterWorker,
+      alertsBefore: outbound.alertsBeforeCount,
+      alertsAfter: outbound.alertsAfter,
       postAlphaVisible,
       postBetaVisible,
       drainedDeliveries,
       drainedBroker: brokerStateSummary(drained),
+      oldReplayRewrite: {
+        prototypeSkipped: true,
+        clickHouseProcessedAtBefore: C.baseMs + 1_000,
+        clickHouseProcessedAtAfter: C.nowMs + 1_000,
+        clickHouseAdmittedAtAfter: C.baseMs,
+        productionPreWriteSkipCovered: false,
+      },
     };
     return;
   }
 
   // ------------------ Inconsistent checkpoint variants ------------------
   const expectations = {
+    mismatched_cut_old_pg_new_ch_broker: {
+      globalFault: 'artifact_hash_mismatch:postgres',
+      scopeFaults: {
+        'prj_c3_alpha:production': [
+          'manifest_pg_mismatch',
+          'ch_event_without_identity',
+          'ch_store_extra',
+          'broker_event_without_identity',
+        ],
+      },
+      open: {
+        'prj_c3_alpha:production': 'quarantined',
+        'prj_c3_beta:production': 'quarantined',
+        'prj_c3_retired:production': 'retired',
+      },
+      cleanScopes: [],
+    },
+    mismatched_cut_old_broker: {
+      globalFault: 'artifact_hash_mismatch:jetstream',
+      scopeFaults: {
+        'prj_c3_alpha:production': ['manifest_broker_messages_mismatch'],
+      },
+      open: {
+        'prj_c3_alpha:production': 'quarantined',
+        'prj_c3_beta:production': 'quarantined',
+        'prj_c3_retired:production': 'retired',
+      },
+      cleanScopes: [],
+    },
     manifest_mismatch_missing_ch_cut: {
       globalFault: 'artifact_hash_mismatch:clickhouse',
       scopeFaults: {
@@ -2552,6 +2752,10 @@ async function restoreCase(pg, ch, nc, caseName) {
     }
   }
   for (const key of SCOPE_KEYS) {
+    if (caseName === 'missing_old_key_version' && key === 'prj_c3_alpha:production') continue;
+    check(`${caseName} ${key} has no restore keyring faults`, [], scopeKeyFaults[key]);
+  }
+  for (const key of SCOPE_KEYS) {
     const expectedStatus = expectedCase.open[key];
     check(`${caseName} ${key} open status`, expectedStatus, opening[key].status);
     check(`${caseName} ${key} is_open`, expectedStatus === 'open', opening[key].isOpen);
@@ -2567,6 +2771,36 @@ async function restoreCase(pg, ch, nc, caseName) {
       opening['prj_c3_alpha:production'].faults,
       'manifest_ch_mismatch',
     );
+  }
+  if (caseName === 'mismatched_cut_old_pg_new_ch_broker') {
+    checkContains(
+      'old-PG/new-stores cut reports CH event without identity',
+      scopeFaults['prj_c3_alpha:production'],
+      `ch_event_without_identity:${fixtures.events.ap_new_existing_v2.eventId}`,
+    );
+    checkContains(
+      'old-PG/new-stores cut reports extra CH store row',
+      scopeFaults['prj_c3_alpha:production'],
+      `ch_store_extra:${fixtures.events.ap_new_existing_v2.eventId}`,
+    );
+    checkContains(
+      'old-PG/new-stores cut reports pending new control event without identity',
+      scopeFaults['prj_c3_alpha:production'],
+      `broker_event_without_identity:${fixtures.events.ap_new_pending_v2.eventId}`,
+    );
+    checkContains(
+      'old-PG/new-stores cut reports uncertain broker event without identity',
+      scopeFaults['prj_c3_alpha:production'],
+      `broker_event_without_identity:${fixtures.events.ap_hold_uncertain_broker.eventId}`,
+    );
+  }
+  if (caseName === 'mismatched_cut_old_broker') {
+    checkContains(
+      'old-broker cut reports missing checkpoint broker messages',
+      scopeFaults['prj_c3_alpha:production'],
+      'manifest_broker_messages_mismatch',
+    );
+    check('old-broker cut restores empty broker', 0, broker.messages.length);
   }
   if (caseName === 'ch_anchor_mismatch') {
     checkContains(
@@ -2597,15 +2831,46 @@ async function restoreCase(pg, ch, nc, caseName) {
     );
   }
   if (caseName === 'missing_old_key_version') {
-    const [oldAnswer] = await pg`
-      SELECT quota.check_known_answer(
-        1::integer, ${answers.get(1).input}, ${answers.get(1).tag},
-        ${fixtures.publicDummyKeys.digest['1']}
-      ) AS ok`;
+    const alphaKey = 'prj_c3_alpha:production';
     check(
-      'old key independently available even without version-one dependency',
+      'missing-key case restore keyring contains only provisioned version 2',
+      [2],
+      RESTORE_KEY_VERSIONS,
+    );
+    check(
+      'missing-key case restore keyring has no version 1 material',
+      false,
+      RESTORE_KEYRING.has(1),
+    );
+    check(
+      'missing-key case restore keyring provides version 2 material',
       true,
-      oldAnswer.ok,
+      RESTORE_KEYRING.has(2),
+    );
+    checkContains(
+      'missing-key case records unavailable alpha key dependency',
+      scopeKeyFaults[alphaKey],
+      'key_version_unavailable:1',
+    );
+    checkContains(
+      'missing-key case records unverifiable broker digest key',
+      scopeKeyFaults[alphaKey],
+      'broker_key_unavailable:1',
+    );
+    check(
+      'missing-key case alpha quarantine comes from prototype key dependency check',
+      'quarantined',
+      opening[alphaKey].initialStatus,
+    );
+    check(
+      'missing-key case driver key safety guard was not needed',
+      false,
+      opening[alphaKey].guardClosed,
+    );
+    check(
+      'missing-key case clean beta scope opens with only version 2',
+      'open',
+      opening['prj_c3_beta:production'].status,
     );
   }
 
@@ -2640,14 +2905,41 @@ async function restoreCase(pg, ch, nc, caseName) {
     0,
     await visibleCount(pg, 'prj_c3_alpha', 'production', C.nowMs),
   );
-  const alphaScopes = beforeDeny.scopes['prj_c3_alpha:production'];
-  check(
-    `${caseName} alpha ClickHouse gate returns no visible rows`,
-    [],
-    alphaScopes.scopeRows.some((row) => row.is_open)
-      ? await chVisibleEventIds(ch, 'prj_c3_alpha', 'production', C.nowMs)
-      : [],
+  const closedKeys = SCOPE_KEYS.filter((key) => opening[key].status !== 'open');
+  const rawChVisibleByScope = {};
+  for (const scope of SCOPE_LIST) {
+    rawChVisibleByScope[scope.key] = await chVisibleEventIds(
+      ch,
+      scope.project,
+      scope.environment,
+      C.nowMs,
+    );
+  }
+  const rawVisibleInClosedScopes = closedKeys.filter((key) => rawChVisibleByScope[key].length > 0);
+  checkTrue(
+    `${caseName} negative control: raw ClickHouse retention predicate still returns unexpired rows for closed scopes`,
+    rawVisibleInClosedScopes.length > 0,
   );
+  const alphaScopes = beforeDeny.scopes['prj_c3_alpha:production'];
+  const alphaGated =
+    alphaScopes.scopeRows.length === 1 &&
+    alphaScopes.scopeRows[0].is_open &&
+    alphaScopes.retired.length === 0
+      ? rawChVisibleByScope['prj_c3_alpha:production']
+      : [];
+  check(
+    `${caseName} closed alpha external driver scope gate returns no visible rows`,
+    [],
+    alphaGated,
+  );
+  for (const key of closedKeys) {
+    const scope = SCOPE_LIST.find((entry) => entry.key === key);
+    check(
+      `${caseName} closed ${key} prototype visible_count zero`,
+      0,
+      await visibleCount(pg, scope.project, scope.environment, C.nowMs),
+    );
+  }
   for (const cleanKey of expectedCase.cleanScopes) {
     const scope = SCOPE_LIST.find((entry) => entry.key === cleanKey);
     const visible = await chVisibleEventIds(ch, scope.project, scope.environment, C.nowMs);
@@ -2713,15 +3005,27 @@ async function restoreCase(pg, ch, nc, caseName) {
   );
   check(`${caseName} alert deliveries unchanged`, beforeDeny.alerts, afterDeny.alerts);
 
+  const variantOutbound = await runAlertWorkerCheck(pg, ch, caseName);
+  check(
+    `${caseName} negative control: alert worker has no quota scope-aware outbound closure and still claims delivery for closed AP`,
+    1,
+    variantOutbound.workerResult.claimed,
+  );
+
   evidence.variant = {
     case: caseName,
     globalFaults,
     scopeFaults,
+    scopeKeyFaults,
+    keyringVersions: [...RESTORE_KEY_VERSIONS],
     opening,
     mutations,
     cleanScopes: expectedCase.cleanScopes,
     chCanonicalByScope,
-    alertsUnchanged: true,
+    rawChVisibleByScope,
+    rawVisibleInClosedScopes,
+    alertsUnchangedBeforeWorker: true,
+    outbound: variantOutbound,
     brokerMessagesAfter: afterDeny.broker.messages.length,
   };
 }
@@ -2773,6 +3077,25 @@ async function runCommand() {
       if (nc) await nc.close().catch(() => {});
       await ch.close().catch(() => {});
       await pg.end({ timeout: 5 }).catch(() => {});
+    }
+  }
+
+  if (command === 'broker-snapshot') {
+    let nc;
+    try {
+      nc = await connectNats();
+      const snapshot = await snapshotStream(nc);
+      return {
+        status: 'PASS',
+        command,
+        assertions: [...assertions],
+        archiveBase64: snapshot.archiveBase64,
+        bytes: snapshot.bytes,
+        sha256: snapshot.sha256,
+        meta: { config: snapshot.config, state: snapshot.state },
+      };
+    } finally {
+      if (nc) await nc.close().catch(() => {});
     }
   }
 

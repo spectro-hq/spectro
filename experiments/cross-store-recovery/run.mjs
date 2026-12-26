@@ -26,6 +26,8 @@ const IMAGES = {
 const CASE_NAMES = [
   'complete',
   'manifest_mismatch_missing_ch_cut',
+  'mismatched_cut_old_pg_new_ch_broker',
+  'mismatched_cut_old_broker',
   'ch_anchor_mismatch',
   'incomplete_index_missing_identity',
   'broker_unknown_event',
@@ -33,6 +35,25 @@ const CASE_NAMES = [
   'hold_state_tampered',
   'missing_old_key_version',
 ];
+const DEFAULT_CASE_ARTIFACTS = {
+  postgres: 'postgres.dump',
+  clickhouse: 'events.native',
+  jetstream: 'jetstream.snapshot',
+};
+const CASE_ARTIFACT_OVERRIDES = {
+  manifest_mismatch_missing_ch_cut: { clickhouse: 'early-events.native' },
+  mismatched_cut_old_pg_new_ch_broker: { postgres: 'early-postgres.dump' },
+  mismatched_cut_old_broker: {
+    jetstream: 'early-jetstream.snapshot',
+    jetstreamMeta: 'early-jetstream-meta.json',
+  },
+};
+function artifactsForCase(caseName) {
+  return { ...DEFAULT_CASE_ARTIFACTS, ...CASE_ARTIFACT_OVERRIDES[caseName] };
+}
+function keyVersionsForCase(caseName) {
+  return caseName === 'missing_old_key_version' ? [2] : [1, 2];
+}
 
 const containers = [];
 const volumes = [];
@@ -704,7 +725,9 @@ async function runCase(caseName, checkpoint) {
     });
     await waitStoresReady(store, passwords);
     currentPhase = `restore PostgreSQL for ${caseName}`;
-    pgRestore(store.names.pg, checkpoint.postgresDump);
+    const artifacts = artifactsForCase(caseName);
+    const postgresDumpBuffer = readFileSync(join(checkpointDir, artifacts.postgres));
+    pgRestore(store.names.pg, postgresDumpBuffer);
     currentPhase = `restore ClickHouse schema and rows for ${caseName}`;
     const schemaSQL = readFileSync(join(checkpointDir, 'events-schema.sql'), 'utf8').trim();
     chExec(
@@ -713,22 +736,25 @@ async function runCase(caseName, checkpoint) {
       `CREATE DATABASE IF NOT EXISTS spectro;\n${schemaSQL};\n`,
       { multiquery: true, label: 'restore ClickHouse schema' },
     );
-    const nativeFile =
-      caseName === 'manifest_mismatch_missing_ch_cut'
-        ? checkpoint.earlyNative
-        : checkpoint.finalNative;
-    chInsertNative(store.names.ch, passwords.ch, checkpoint.columns, nativeFile);
+    const nativeFileBuffer = readFileSync(join(checkpointDir, artifacts.clickhouse));
+    const snapshotBuffer = readFileSync(join(checkpointDir, artifacts.jetstream));
+    chInsertNative(store.names.ch, passwords.ch, checkpoint.columns, nativeFileBuffer);
     const actualArtifacts = {
-      postgres: sha256(checkpoint.postgresDump),
-      clickhouse: sha256(nativeFile),
+      postgres: sha256(postgresDumpBuffer),
+      clickhouse: sha256(nativeFileBuffer),
       clickhouseSchema: checkpoint.schemaSHA256,
-      jetstream: sha256(checkpoint.snapshotArchive),
+      jetstream: sha256(snapshotBuffer),
     };
     currentPhase = `run driver restore for ${caseName}`;
     const env = {
       ...driverEnv({ store, passwords }),
       C3_CASE: caseName,
       C3_ACTUAL_ARTIFACTS: JSON.stringify(actualArtifacts),
+      C3_AVAILABLE_KEY_VERSIONS: JSON.stringify(keyVersionsForCase(caseName)),
+      C3_JETSTREAM_SNAPSHOT_FILE: artifacts.jetstream,
+      ...(artifacts.jetstreamMeta === undefined
+        ? {}
+        : { C3_JETSTREAM_META_FILE: artifacts.jetstreamMeta }),
     };
     const driverResult = runDriver({
       network: net.name,
@@ -747,6 +773,8 @@ async function runCase(caseName, checkpoint) {
       case: caseName,
       status: parsed.status,
       assertions: parsed.assertions?.length ?? 0,
+      keyVersions: keyVersionsForCase(caseName),
+      artifacts: { ...artifacts },
       preflight: parsed.evidence?.preflight
         ? {
             globalFaults: parsed.evidence.preflight.globalFaults,
@@ -832,6 +860,11 @@ const result = {
   cases: [],
   limitations: [
     'Offline synthetic PostgreSQL-only quota prototype combined with real JetStream, real ClickHouse events_v1, real processor writer/class code, and real alert delivery gateway/worker classes; production ingestion/processor/API do not yet implement the proposed quota/retention integration.',
+    'Old replay invokes the real EventProcessor after the prototype skipped its projection; production processor has no pre-write expiry/admission-index gate, so expired replay still writes a ClickHouse version hidden only by the candidate query predicate and recovery floor. ADR-067 per-event processor admission resolution is not implemented or verified.',
+    'Closed-scope and retired ClickHouse read denial is enforced by the driver-level scope-open gate and prototype visible_count, not by ClickHouse or the production Product API; raw ClickHouse retention queries still return unexpired rows for closed scopes, and AlertDeliveryWorker has no quota scope-aware outbound closure.',
+    'Missing-old-key control restricts the restore keyring to digest key version 2 and verifies known-answer/broker/key-dependency failures without v1 material; public deterministic fixture keys remain in synthetic fixture input for digest generation, and no managed KMS, key service, rotation, or independent custody failure is tested.',
+    'Broker messages are single-event envelopes; mixed old-plus-new multi-event rebatch through real JetStream/processor, ADR-059 symbolication/artifact replay, and ADR-062 occurrence/issue-lifecycle/regression/alert-rule evaluation are not exercised.',
+    'Three genuine differing-cut pairs from two quiesced cut points are tested; arbitrary cut skew, mid-transaction/crash cuts, forged-store/unsigned-manifest tampering, and independent host failure domains are not covered.',
     'Visibility is evaluated with an explicit candidate ClickHouse retention predicate and recovery-floor gate; current production Product API has no logical-expiry predicate (ADR-067 remains proposed).',
     'All containers share one Docker host (OrbStack) on separate fresh internal networks and volumes; this is not a separate host or independent failure domain.',
     'Checkpoint manifest is a synthetic externally compared file, not a cryptographically signed custody artifact or historical coverage proof.',
@@ -925,6 +958,33 @@ try {
   const earlyNative = exportChNative(sourceStore.names.ch, sourcePasswords.ch, columns);
   writeFileSync(join(checkpointDir, 'early-events.native'), earlyNative, { mode: 0o600 });
 
+  currentPhase = 'export early PostgreSQL checkpoint artifact';
+  const earlyPostgresDump = pgDump(sourceStore.names.pg);
+  writeFileSync(join(checkpointDir, 'early-postgres.dump'), earlyPostgresDump, { mode: 0o600 });
+
+  currentPhase = 'export early JetStream checkpoint artifact';
+  const earlyBrokerResult = runDriver({
+    network: sourceNet.name,
+    env: driverEnv({ store: sourceStore, passwords: sourcePasswords }),
+    args: ['broker-snapshot'],
+    label: 'early broker snapshot capture',
+  });
+  const earlyBrokerParsed = requireDriverPass(earlyBrokerResult, 'snapshot-early-broker');
+  const earlySnapshotArchive = Buffer.from(earlyBrokerParsed.archiveBase64, 'base64');
+  assert.equal(
+    sha256(earlySnapshotArchive),
+    earlyBrokerParsed.sha256,
+    'Early JetStream snapshot archive hash mismatch',
+  );
+  writeFileSync(join(checkpointDir, 'early-jetstream.snapshot'), earlySnapshotArchive, {
+    mode: 0o600,
+  });
+  writeFileSync(
+    join(checkpointDir, 'early-jetstream-meta.json'),
+    `${JSON.stringify(earlyBrokerParsed.meta, null, 2)}\n`,
+    { mode: 0o600 },
+  );
+
   currentPhase = 'source fixture final phase';
   const finalResult = runDriver({
     network: sourceNet.name,
@@ -962,6 +1022,10 @@ try {
     format: 1,
     kind: 'spectro-offline-c3-checkpoint',
     sourceRevision,
+    trust: {
+      signed: false,
+      note: 'Unsigned synthetic manifest compared by content only; no signature, authenticated custody, or anti-tamper proof exists.',
+    },
     fixture: {
       constants: fixtures.constants,
       policy: {
@@ -989,6 +1053,8 @@ try {
         archive: 'postgres.dump',
         sha256: sha256(postgresDump),
         bytes: postgresDump.length,
+        earlyArchive: 'early-postgres.dump',
+        earlySHA256: sha256(earlyPostgresDump),
         migrations: snapshotState.postgres.migrations,
         quotaFunctions: snapshotState.postgres.quotaFunctions,
         quotaTables: snapshotState.postgres.quotaTables,
@@ -1010,6 +1076,9 @@ try {
         archive: 'jetstream.snapshot',
         sha256: snapshotState.snapshot.sha256,
         bytes: snapshotState.snapshot.bytes,
+        earlyArchive: 'early-jetstream.snapshot',
+        earlySHA256: sha256(earlySnapshotArchive),
+        earlyMetaArchive: 'early-jetstream-meta.json',
         snapshotMeta: snapshotState.snapshot.meta,
         streamState: snapshotState.broker.streamState,
         consumerState: snapshotState.broker.consumerState,
@@ -1028,10 +1097,15 @@ try {
     manifestSHA256,
     artifacts: {
       postgres: { bytes: postgresDump.length, sha256: sha256(postgresDump) },
+      postgresEarly: { bytes: earlyPostgresDump.length, sha256: sha256(earlyPostgresDump) },
       clickhouse: { bytes: finalNative.length, sha256: sha256(finalNative) },
       clickhouseEarly: { bytes: earlyNative.length, sha256: sha256(earlyNative) },
       clickhouseSchemaSHA256: schemaSHA256,
       jetstream: { bytes: snapshotArchive.length, sha256: sha256(snapshotArchive) },
+      jetstreamEarly: {
+        bytes: earlySnapshotArchive.length,
+        sha256: sha256(earlySnapshotArchive),
+      },
     },
     versions: snapshotState.toolVersions,
     storeCounts: {
