@@ -29,6 +29,7 @@ psql -X -d fixture -f recovery.sql
 psql -X -d fixture -f fixtures.sql
 psql -X -d fixture -f seed.sql
 psql -X -d fixture -f test_basic.sql
+psql -X -d fixture -f test_admission_regressions.sql
 
 # Dedicated isolated database with four scopes across two projects and two
 # environments for scope-mapping and cross-tenant recovery controls.
