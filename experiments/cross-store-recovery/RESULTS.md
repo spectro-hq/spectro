@@ -1,8 +1,9 @@
 # Observed verification record
 
 - Date: 2026-12-26
-- Repository baseline: `3b3c0e6a4e723a72a1937e06c323e2b3b328fbb1`
-  (`t3/offline-recovery-validation`)
+- Repository baseline for the real-path observation extension:
+  `826547d2cd6f832c9c0b87ae906f142bc5535eb7` (`t3/offline-recovery-experiment`,
+  extending the prior hardening at `3b3c0e6a4e723a72a1937e06c323e2b3b328fbb1`)
 - Prior revision: local commit `751cc43` (8 cases / 508 assertions, reproduced
   by independent QA; QA raised the boundaries addressed in this revision)
 - Command: `./experiments/cross-store-recovery/run.sh` from the repository root
@@ -15,12 +16,158 @@
   - `node:24.22.3-bookworm-slim` — `sha256:8400c2d5d72e1cb9efd5ac46761a9d4622d5f92e81b620db71d4042ebaf68665`
 - Store versions observed in containers: PostgreSQL 18.6, ClickHouse 26.3.33.24,
   NATS 2.14.6
-- Fixture: synthetic protocol-valid single-event custom envelopes and public
-  deterministic dummy digest/policy/alert keys only. No customer data,
-  production/staging connections, external network, online shadow, deployment,
-  physical deletion, or registration.
+- Fixture: synthetic protocol-valid custom envelopes (restore single-event set
+  plus separate observation single-event/two-event set) and public deterministic
+  dummy digest/policy/alert keys only. No customer data, production/staging
+  connections, external network, online shadow, deployment, physical deletion,
+  or registration.
 
-## Hardened final run
+## Real-path observation extension (baseline 826547d)
+
+The full command exited **0** after 116.6 seconds, report directory
+`.local/cross-store-recovery-668f5bd4` (ignored; synthetic data only):
+
+```text
+PASS - 10 offline synthetic cross-store cases and 4 observation scenarios passed; report: .local/cross-store-recovery-668f5bd4
+checkpoint manifest sha256: 59d66d8eb50248f2c07ba4d2d6847840997a6067f1129274556098bcad117006
+ok - case complete: 189 assertions
+ok - case manifest_mismatch_missing_ch_cut: 69 assertions
+ok - case mismatched_cut_old_pg_new_ch_broker: 73 assertions
+ok - case mismatched_cut_old_broker: 68 assertions
+ok - case ch_anchor_mismatch: 71 assertions
+ok - case incomplete_index_missing_identity: 70 assertions
+ok - case broker_unknown_event: 69 assertions
+ok - case broker_digest_conflict: 69 assertions
+ok - case hold_state_tampered: 67 assertions
+ok - case missing_old_key_version: 74 assertions
+ok - observation expired_single: 94 assertions
+ok - observation mixed_old_new: 71 assertions
+ok - observation unexpired_duplicate: 75 assertions
+ok - observation missing_identity: 44 assertions
+cleanup: 45 containers, 45 volumes, 15 networks removed; no self-created leftovers
+```
+
+Total visible assertions: 819 restore + 284 observation = 1103. All 10 restore
+cases retained their previous assertion counts; the observation fixtures added
+to `fixtures.json` changed the fixture hash to
+`4964f79273bed339a029fc54a66dd2d46f2e72ca547de0408aa6a5864c62e4ac`.
+Checkpoint artifacts observed in this run: `postgres.dump` 188282 bytes
+`2251c7974f75163657902ea100238eb4ac80cc6f3f38a686f2b520d2b9bca26c`;
+`early-postgres.dump` 187038 bytes
+`d2ca455924e39dcb04a45e2446d025f736e2a8157302bbc98c7d463334cd2826`;
+`events.native` 2616 bytes
+`2a0e8a6ef9d7f1843a8198d3c38f10cd9e36b29d7085e15affd51718fedcba6e`;
+`early-events.native` 4138 bytes
+`eff880d5a4a8e4c8d43654d5d5862c73c18f1b3eb90400c5e1fee4c9f162e357`;
+`events-schema.sql` DDL `c81e49606680f8b954f67c40f0501a72e56f379bbefc9eb2e36246023defe987`;
+`jetstream.snapshot` 2267 bytes
+`b66ca8e2246f47950f4cc891d9231f6e74335ede121e8ff14580663a1a05720a`;
+`early-jetstream.snapshot` 1491 bytes
+`12b1c1063ebf54bbea0c8c546e50148d9e3b157f73b2d31af9518f446ce0678e`.
+PostgreSQL dump/signature/manifest/JetStream snapshot hashes vary with random
+attempt tokens, UUIDs, and timestamps as before; the observation evidence values
+below were identical in the preceding passing run with the same behavior
+(`.local/cross-store-recovery-45be7644`).
+
+### Observation scenarios: real writes, ACK, anchors, visibility
+
+All observation scenarios ran on fresh internal networks and fresh stores with
+PostgreSQL 18.6, ClickHouse 26.3.33.24, and NATS 2.14.6. The real
+`JetStreamAdmissionSink`, `JetStreamAdmissionSource`, `ProcessorWorker`,
+`EventProcessor`, and `ClickHouseProcessedEventWriter` executed every
+publish/delivery/write; deterministic clocks were injected and thin wrappers
+recorded call ordering/batches. Prototype `processor_apply`/`visible_count`
+calls were separate controls; visibility was recorded through the candidate
+ClickHouse predicate (stored `admitted_at_ms` + recovery floor), prototype
+`visible_count`, and a driver-only identity-anchored helper. None of those
+visibility helpers is production read-path protection.
+
+| Scenario              | Real write / ACK / anchor / visibility evidence (observed values)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `expired_single`      | **Old-header probe:** pending `obs_expired_original` (`...0191`, header `admittedAt=1767225600000`) delivered to the real worker, processed 1, one writer append, ACKed (delivered/ack floor 2 after prior lifecycle step); ClickHouse FINAL row admitted `1767225600000`, processed `1769817601000`, physical versions 1. Prototype skipped `{processed:0, skipped:1}`; `event_store` has only the replay lifecycle row admitted `1767225600000` processed `1767225601000`; prototype visible count 0. Candidate predicate at effective now `1769817602000` hides `...0191`; stale unfloored clock `1769817599999` exposes it (negative control: floor external). **Fresh-header replay probe:** initial lifecycle wrote `obs_expired_replay` (`...0192`) admitted `1767225600000` processed `1767225601000` (ACK floor 1; prototype processed 1). Replay envelope `7b2732f3577dcf8e0587665e9c01174e` (new sentAt/header `1769817599000`, distinct from initial `8f434a1229783d166bab01659a7d2bf1`) delivered; real worker processed 1, writer append admitted `1769817599000` processed `1769817602000`, ACK floor 3; ClickHouse FINAL admitted `1769817599000` processed `1769817602000`, physical versions 2 with admitted min `1767225600000`/max `1769817599000`. Prototype skipped `{0,1}`, `event_store` unchanged, visible count 0; candidate predicate at floor exposes `...0192` (renewed anchor), identity-anchored driver helper returns `[]` (identity `first_ms=1767225600000` expired). |
+| `mixed_old_new`       | Prototype batch admission preserved old `first_ms=1767225600000` and assigned new `first_ms=1769817599000`; both confirmed. Old initial lifecycle wrote admitted `1767225600000` processed `1767225601000` (ACK floor 1; prototype processed 1). Mixed envelope `8e1a2129cbf2461534da7fca7fca7162` delivered with header `1769817599000`; real worker returned `processed:2`, one writer batch of 2 rows, ACK floor 2. ClickHouse FINAL old `...019b` admitted `1769817599000` processed `1769817603000` (physical versions 2, admitted min `1767225600000`/max `1769817599000`); new `...019c` admitted `1769817599000` processed `1769817603000` (physical 1). Prototype `processor_apply` `{processed:1, skipped:1}`; `event_store` old admitted `1767225600000` processed `1767225601000`, new admitted `1769817599000` processed `1769817603000`; visible count 1. Candidate predicate at effective now `1769817603000` exposes both (`...019b`, `...019c`); identity-anchored driver helper exposes only `...019c`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `unexpired_duplicate` | First envelope `620c70b7c9d5c25353376b7494063340` (header `1769817590000`) processed 1, writer admitted `1769817590000` processed `1769817601000`, ACK floor 1; prototype processed 1 and stored admitted `1769817590000` processed `1769817601000`. Exact-envelope retry via real sink: stored 0/pending 0/ack-pending 0, delivered/ack floor 1/1 unchanged; real worker idle poll returned `{status:'idle'}` with no delivery/append; raw JetStream publish probe returned `{stream:'SPECTRO_ADMITTED', seq:1, duplicate:true}` and no extra stored message. New envelope `aa4c1358b2c1d4889e4f26ef3c56a1bd` (same event, header `1769817599000`) delivered/processed 1/ACK floor 2; ClickHouse FINAL 1 row admitted `1769817599000` processed `1769817602000` (physical versions 2: admitted min `1769817590000`/max `1769817599000`, processed min `1769817601000`/max `1769817602000`). Prototype processed 1 but `event_store` kept admitted `1769817590000` with processed `1769817602000`; identity `first_ms` stayed `1769817590000`; candidate/identity/prototype visible sets each `[...01a5]` (count 1).                                                                                                                                                                                                                                                                                                                                                                                    |
+| `missing_identity`    | Control identity `...01b0` confirmed `first_ms=1769817590000`; AP open with no scope/project faults. Envelope `011f07bbf4ccde052f9f8c50d99e7084` (missing event `...01af`, header `1769817599000`) delivered/processed 1/ACK floor 1; ClickHouse FINAL 1 row admitted `1769817599000` processed `1769817601000`, physical 1. Prototype `processor_apply` returned `{status:'index_unavailable'}`; `event_store` empty; prototype visible count 0. Candidate predicate at effective now `1769817601000` with open driver scope gate exposes `...01af`; identity-anchored driver helper returns `[]` (identity absent); `...01af` absent from prototype `event_index`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+
+**Limits surfaced (not repaired here):** current production ingestion/processor
+has no admission port, no per-event first-admission lookup, no logical-expiry
+gate, and no pre-write skip. Expired single events and expired mixed-envelope
+items are still written to ClickHouse and ACKed; a fresh envelope header renews
+ClickHouse `admitted_at_ms` and can make an expired event pass the candidate
+expiry predicate; a new envelope for an unexpired duplicate replaces
+`admitted_at_ms`; missing-identity events are written and ACKed. Only separate
+prototype functions and driver-only visibility helpers showed the proposed
+skip/quarantine behavior; none is wired into production or the Product API.
+
+### Observation isolation, outbound suppression, and cleanup
+
+- Each of the four observation runs used its own fresh `--internal` network
+  (`spectro-c3-668f5bd4-o-{expired-single,mixed-old-new,unexpired-duplicate,missing-identity}-internal`),
+  fresh PostgreSQL/ClickHouse/NATS containers, and fresh named volumes. The
+  orchestrator attested `Internal=true`, only the 3 store containers attached,
+  zero published ports, no host bind mounts, no IPv4 default route, no
+  non-loopback IPv6 interface, and only the scenario's own named volume mounts.
+- Each observation driver container ran read-only with `--cap-drop ALL`,
+  `no-new-privileges`, loopback-only `/etc/resolv.conf`
+  (`nameserver 127.0.0.1`, `options timeout:1 attempts:1`), and read-only
+  repository/fixture mounts. Driver probes recorded DNS lookup `EAI_AGAIN` and
+  TCP `192.0.2.1:443` `ENETUNREACH` in every scenario; no alert worker or
+  external provider was invoked (`alertWorkerInvoked:false`,
+  `externalProviderCalls:0`), and no outbound capability exists in the driver.
+- Cleanup removed only tracked labeled resources: **45 containers, 45 volumes,
+  15 networks** (1 source + 10 restore + 4 observation networks; 3 store
+  containers/volumes per case/scenario). Filtered leftover checks for
+  `spectro.run=668f5bd4` returned no containers, volumes, or networks;
+  pre-existing containers, volumes, networks, images, and OrbStack were not
+  modified or stopped.
+
+### Failed development run retained
+
+| Phase                                            | Actual diagnostic                                                       | Cause and correction                                                                                                           | Cleanup check                                                                                                                                                                                   |
+| ------------------------------------------------ | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run driver observation for unexpired_duplicate` | `observe unexpired_duplicate failed: 'expires' must be at least 1000ms` | Idle worker poll passed a 400 ms consumer expiry; the NATS client requires at least 1000 ms. Changed the idle poll to 1000 ms. | 42 containers, 42 volumes, 14 networks removed; leftovers `{containers:"", volumes:"", networks:""}`; 10 restore cases and 2 observations had passed before the failure (not passing evidence). |
+
+### Verification commands (final revision)
+
+- `./experiments/cross-store-recovery/run.sh` — **PASS**: 10 restore cases
+  (819 assertions) + 4 observation scenarios (284 assertions); report
+  `.local/cross-store-recovery-668f5bd4`.
+- `pnpm lint` — **PASS** (`oxlint .`, no findings).
+- `pnpm format:check` — **PASS** (`oxfmt --check .`, 560 files).
+- `node --test tests/operations/cross-store-recovery-guards.test.mjs` — **PASS**
+  (6 tests, including 2 new observation guard tests).
+- `bash -c 'node --test $(ls tests/operations/*.test.mjs | grep -v pipeline-status.test.mjs)'`
+  — **41 pass, 3 skipped, 0 fail**.
+- `pnpm test:ops` — observed 3 pre-existing environment-dependent failures in
+  `tests/operations/pipeline-status.test.mjs` (it expects live local default
+  NATS/ClickHouse endpoints and is unrelated to this experiment; no such
+  services were started or connected to). All cross-store recovery guard tests
+  pass in that run.
+
+### Observation limits and not-verified scope
+
+- Not production enforcement, C0/C3 completion, or acceptance of ADR-067:
+  production ingestion/processor/API still lack the admission port, per-event
+  anchor resolution, logical-expiry predicate, and scope-recovery read gate.
+  Prototype `processor_apply`/`visible_count`, driver candidate predicate,
+  open-scope gate, and identity-anchored visibility helper are experiment-only
+  controls and are not production protection.
+- Observation scenarios cover one synthetic scope (AP), a two-event mixed
+  envelope, single-event expired probes, one exact-envelope duplicate within
+  the real 120-second JetStream duplicate window, and one missing-identity
+  event. 100-item/maximum envelopes, arbitrary rebatch shapes, duplicate
+  behaviour beyond the 120-second window, concurrency/multiple consumers,
+  mid-consume crashes, `nak` retries after writer failure, max-deliver
+  exhaustion, server clock skew, and real ingestion wiring are not exercised.
+- Deterministic clocks are injected into the sink/processor; recording wrappers
+  surround the real source and writer; non-FINAL ClickHouse version counts are
+  observed snapshots subject to background merges; no physical TTL, deletion,
+  merge lag, disk reclamation, backup/restore of observation state, symbolication
+  (ADR-059), occurrence/issue-lifecycle/regression/alerting (ADR-062), alert
+  outbound delivery, or independent failure-domain/RPO/RTO evidence is
+  produced. All containers share the single OrbStack Docker host.
+
+## Hardened final run (prior baseline 3b3c0e6)
 
 The complete command exited **0** after 86.7 seconds:
 
@@ -220,7 +367,7 @@ its own labeled resources (verified no leftover labels):
 The hardened pass itself had no failed execution; two lint findings (unused
 `alertsBefore`, unnecessary spread fallback) were fixed before the final run.
 
-## Limits
+### Limits (baseline 3b3c0e6)
 
 This is implementation self-verification in a disposable offline fixture, not
 independent review, reproduction, C0/C3 completion, or production acceptance.

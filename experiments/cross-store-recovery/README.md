@@ -1,4 +1,4 @@
-# Offline synthetic cross-store checkpoint validation (Issue #22 C3)
+# Offline synthetic cross-store checkpoint validation and real-path observation (Issue #22 C3)
 
 This directory is an **isolated, non-deployed offline experiment** for the C3
 cross-store recovery checks in
@@ -6,7 +6,9 @@ cross-store recovery checks in
 and [ADR-067 (Proposed)](../../docs/adr/ADR-067_PROJECT_QUOTAS_AND_CLICKHOUSE_TTL.md).
 It was introduced at baseline
 `3b3c0e6a4e723a72a1937e06c323e2b3b328fbb1`; the hardened negative controls and
-cut-mismatch cases are on top of local commit `751cc43`.
+cut-mismatch cases are on top of local commit `751cc43`. The real-path
+observation scenarios (`observe.mjs`) were added on baseline
+`826547d2cd6f832c9c0b87ae906f142bc5535eb7`.
 
 **Status: implementation self-verification only.** Independent QA reproduced
 the previous revision (`751cc43`, 8 cases / 508 assertions) and raised coverage
@@ -14,7 +16,10 @@ boundaries that are addressed below with explicit tests and disclosures. That
 does not constitute approval of this revision; independent review and
 reproduction remain pending. This is not production behavior, C0/C3 completion,
 capacity evidence, independent failure-domain proof, or activation of quotas,
-retention, online shadow, deployment, or registration.
+retention, online shadow, deployment, or registration. The observation
+scenarios deliberately record the **current** production-path limitations
+(no admission port, no logical expiry gate, no per-event anchor resolution in
+the processor) rather than claiming proposed ADR-067 behavior is implemented.
 
 ## Run
 
@@ -38,10 +43,11 @@ From the repository root:
 The command builds only the existing `@spectro/protocol`, `@spectro/artifacts`,
 `@spectro/pipeline`, and `@spectro/processor` packages, generates deterministic
 synthetic fixtures, captures early and final quiesced cut artifacts, runs every
-restore case in fresh disposable stores, and removes only its own labeled
-resources. Reports are written under ignored `.local/cross-store-recovery-<id>/`.
+restore case in fresh disposable stores, runs the four real-path observation
+scenarios each in their own fresh disposable stores, and removes only its own
+labeled resources. Reports are written under ignored `.local/cross-store-recovery-<id>/`.
 See [RESULTS.md](RESULTS.md) for observed versions, hashes, commands, outcomes,
-QA follow-up, and failed development runs.
+QA follow-up, failed development runs, and observation evidence.
 
 ## Isolation and outbound suppression
 
@@ -76,18 +82,29 @@ QA follow-up, and failed development runs.
   suppression and the private-address transport block are exercised.
 - Cleanup removes only resources tracked by this run (`spectro.run=<runId>`) and
   verifies no labeled leftovers remain. It never runs a prune or stops OrbStack.
+- The four observation scenarios each start a fresh labeled internal network
+  and fresh PostgreSQL, ClickHouse, and NATS containers/volumes, apply the same
+  migrations/prototype schema/events DDL, and run `observe.mjs` in the same
+  read-only, capability-dropped, `no-new-privileges` driver container with
+  read-only mounts and loopback-only `/etc/resolv.conf`. Each scenario repeats
+  the DNS (`EAI_AGAIN`) and documentation-range TCP (`ENETUNREACH`) probes,
+  records that no alert worker or external provider is invoked, and has its
+  network/port/bind/route/IPv6 isolation attested by the orchestrator after the
+  driver exits. Observation runs add no outbound capability and perform no
+  physical deletion, TTL, `OPTIMIZE`, or production/schema change.
 
 ## Real components versus synthetic prototype
 
-| Layer             | What runs here                                                                                                                                                                                                        | Boundary                                                                                                                                                                                                                                                                  |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Protocol fixtures | `@spectro/protocol` `validateEvent` / `validateEnvelope` and byte limits                                                                                                                                              | Synthetic deterministic single-event envelopes only; public dummy HMAC/policy keys in fixture input, not credentials; broker uses single-event envelopes                                                                                                                  |
-| PostgreSQL        | Fresh PostgreSQL 18.6; all 11 repository control-plane migrations (`apps/api/migrations`) and real alert tables; existing `experiments/quota-admission` prototype SQL (`schema.sql`, `admission.sql`, `recovery.sql`) | Quota/identity/retention ledger is the synthetic PostgreSQL-only prototype, not production schema; experiment helpers live in schema `c3`                                                                                                                                 |
-| JetStream         | Fresh NATS 2.14.6 with real `@spectro/pipeline` `ensureJetStreamPipeline`, `JetStreamAdmissionSink`, `JetStreamAdmissionSource`, `readAdmissionPipelineSnapshot`, and the NATS stream snapshot/restore API            | No production credentials, live broker, or external routing; single-event envelopes only                                                                                                                                                                                  |
-| ClickHouse        | Fresh ClickHouse 26.3.33.24 with the repository `events_v1` DDL; real `EventProcessor` and `ClickHouseProcessedEventWriter` via `@clickhouse/client`                                                                  | No pre-write expiry skip; visibility uses a driver-evaluated candidate retention predicate, recovery floor, and recovered scope-open gate. Production Product API has **no** logical-expiry or recovery-scope gate; ClickHouse itself does not filter closed/expired rows |
-| Quota bridge      | Driver calls prototype `quota.admit`, `finish_attempt`, `processor_apply`, `open_restored_scope`, `visible_count`, `apply_recovery_policy`, `check_known_answer`                                                      | Production ingestion/processor do not yet call these quota/index/recovery functions; bridging is explicit experiment code, not production behavior                                                                                                                        |
-| Alerts            | Real alert schema, encryption format, `AlertDeliveryWorker`, `NotificationDeliveryGateway`, `NotificationSecretBox`                                                                                                   | Delivery attempts are offline suppressed/blocked before transport; no real Slack/webhook/SMTP provider is contacted; no quota scope-aware closure                                                                                                                         |
-| Checkpoint        | Quiesced `pg_dump -Fc`, ClickHouse DDL + Native stored-column export, NATS stream snapshot archive, and manifest with counts/hashes/anchors                                                                           | Independent snapshots are not a distributed transaction; the manifest is an unsigned external file (`trust.signed: false`, no signature field), not authenticated custody or historical coverage proof                                                                    |
+| Layer             | What runs here                                                                                                                                                                                                                                           | Boundary                                                                                                                                                                                                                                                                                                                                                  |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Protocol fixtures | `@spectro/protocol` `validateEvent` / `validateEnvelope` and byte limits                                                                                                                                                                                 | Synthetic deterministic single-event envelopes only; public dummy HMAC/policy keys in fixture input, not credentials; broker uses single-event envelopes                                                                                                                                                                                                  |
+| PostgreSQL        | Fresh PostgreSQL 18.6; all 11 repository control-plane migrations (`apps/api/migrations`) and real alert tables; existing `experiments/quota-admission` prototype SQL (`schema.sql`, `admission.sql`, `recovery.sql`)                                    | Quota/identity/retention ledger is the synthetic PostgreSQL-only prototype, not production schema; experiment helpers live in schema `c3`                                                                                                                                                                                                                 |
+| JetStream         | Fresh NATS 2.14.6 with real `@spectro/pipeline` `ensureJetStreamPipeline`, `JetStreamAdmissionSink`, `JetStreamAdmissionSource`, `ProcessorWorker`, `readAdmissionPipelineSnapshot`, and the NATS stream snapshot/restore API                            | No production credentials, live broker, or external routing; restore-case broker messages are single-event envelopes; observation scenarios add one validated two-event old+new envelope and an exact-envelope duplicate probe within the 120-second broker duplicate window                                                                              |
+| ClickHouse        | Fresh ClickHouse 26.3.33.24 with the repository `events_v1` DDL; real `EventProcessor` and `ClickHouseProcessedEventWriter` via `@clickhouse/client`                                                                                                     | No pre-write expiry skip or per-event admission lookup. Observation visibility compares the stored ClickHouse `admitted_at_ms` candidate predicate, prototype `visible_count`, and a driver-only identity-anchored helper. Production Product API has **no** logical-expiry or recovery-scope gate; ClickHouse itself does not filter closed/expired rows |
+| Quota bridge      | Driver calls prototype `quota.admit`, `finish_attempt`, `processor_apply`, `open_restored_scope`, `visible_count`, `apply_recovery_policy`, `check_known_answer`                                                                                         | Production ingestion/processor do not yet call these quota/index/recovery functions; bridging is explicit experiment code, not production behavior                                                                                                                                                                                                        |
+| Observation path  | `observe.mjs` runs the real `JetStreamAdmissionSink`, `JetStreamAdmissionSource`, `ProcessorWorker`, `EventProcessor`, and `ClickHouseProcessedEventWriter` with injected deterministic clocks and call-recording wrappers around the real source/writer | Wrappers only record calls/order; writes, ACKs, broker state, and ClickHouse rows are real. Prototype `processor_apply`/`visible_count` controls are separate experiment calls, not production behavior. Driver candidate-predicate, scope-open, and identity-anchored visibility helpers are experiment-only, not production read-path protection        |
+| Alerts            | Real alert schema, encryption format, `AlertDeliveryWorker`, `NotificationDeliveryGateway`, `NotificationSecretBox`                                                                                                                                      | Delivery attempts are offline suppressed/blocked before transport; no real Slack/webhook/SMTP provider is contacted; no quota scope-aware closure                                                                                                                                                                                                         |
+| Checkpoint        | Quiesced `pg_dump -Fc`, ClickHouse DDL + Native stored-column export, NATS stream snapshot archive, and manifest with counts/hashes/anchors                                                                                                              | Independent snapshots are not a distributed transaction; the manifest is an unsigned external file (`trust.signed: false`, no signature field), not authenticated custody or historical coverage proof                                                                                                                                                    |
 
 `quota.event_store` is the prototype's PostgreSQL projection used by
 `visible_count` and integrity functions; it is **not** ClickHouse. The driver
@@ -109,7 +126,7 @@ Two active projects/scopes and one retired scope are created:
 Modeled time: base `2026-01-01T00:00:00Z`, 30-day candidate interval, deadline /
 recovery floor `2026-01-31T00:00:00Z`, legacy cutover `2026-01-01T00:00:00Z`.
 
-Events (each broker message is a single-event envelope):
+Events (each restore-case broker message is a single-event envelope):
 
 - `ap_old_v1` (digest v1, admitted at base, confirmed, processed) — expired at
   the modeled deadline; physically present in ClickHouse and PostgreSQL.
@@ -136,6 +153,33 @@ Events (each broker message is a single-event envelope):
 - Probe/conflict fixtures (`ap_probe_new`, `rt_probe_new`, `ap_unknown_event`,
   `ap_conflict_event`) are used only for closed-scope denial and broker
   inconsistency controls.
+
+Additional observation fixtures (`fixtures.observations`) are separate from the
+restore set, also protocol-validated by `validateEvent`/`validateEnvelope` and
+byte-bounded, and use only scope AP (`prj_c3_alpha` / `production`):
+
+- `obs_expired_original` (id `...0191`) — admitted/confirmed at `baseMs`; its
+  original single-event envelope with the old `baseMs` admission header stays
+  pending in the broker until the modeled deadline.
+- `obs_expired_replay` (id `...0192`) — admitted/confirmed at `baseMs`, initially
+  processed at `baseMs + 1000`, then replayed at the deadline through a new
+  envelope (`sentAt` and admission header `nowMs - 1000`, same event ID).
+- `obs_mixed_old` (id `...019b`, expired at the deadline) and `obs_mixed_new`
+  (id `...019c`, fresh at the deadline) — the two-event mixed envelope `sentAt
+nowMs - 1000` is admitted as one prototype submission at `nowMs - 1000`,
+  preserving `obs_mixed_old.first_ms = baseMs` and assigning `obs_mixed_new`
+  `first_ms = nowMs - 1000`.
+- `obs_duplicate` (id `...01a5`, admitted/confirmed at `nowMs - 10_000`) — first
+  envelope `sentAt nowMs - 10_000`, exact-envelope retry at the same `sentAt`
+  (same envelope ID/msgID), then a new envelope `sentAt nowMs - 1000` carrying
+  the same event ID.
+- `obs_missing_identity` (id `...01af`, header `nowMs - 1000`) — never inserted
+  into `quota.event_index`; `obs_missing_identity_control` (id `...01b0`,
+  admitted/confirmed at `nowMs - 10_000`) seeds one clean identity so the fresh
+  scope can open and remain fault-free while the missing-identity event is
+  processed.
+- Modeled deadlines, `baseMs`, `nowMs`, floor, and payload/context contents are
+  recorded in `fixtures.json` / observation evidence.
 
 Quiesced non-empty broker at the final cut (real `SPECTRO_ADMITTED` work-queue
 stream and `spectro-processor-v1` durable consumer): 3 stored messages
@@ -215,6 +259,49 @@ rows, broker messages, and alerts remain unchanged by the denial probes.
 ClickHouse raw retention query results and scope-gate behavior are recorded as
 negative controls.
 
+## Real-path observation scenarios
+
+Each of the four observation scenarios starts a fresh internal network and fresh
+PostgreSQL/ClickHouse/NATS stores, applies the repository migrations plus the
+existing quota prototype SQL and ClickHouse DDL, seeds only synthetic scope AP
+state through the prototype functions, applies the signed recovery policy at
+floor `nowMs`, opens AP through `open_restored_scope`, and drives the real path:
+the real `JetStreamAdmissionSink` publishes protocol-valid envelopes, the real
+`JetStreamAdmissionSource` + `ProcessorWorker` + `EventProcessor` consume and
+process them, and the real `ClickHouseProcessedEventWriter` inserts into
+`spectro.events_v1`. Deterministic clocks are injected for `sentAt`, admission
+headers, and processing time; thin wrappers record calls/ordering around the
+real source and writer without replacing them. The real broker and ClickHouse
+are always used.
+
+"Visibility" below is recorded with three distinct experiment views, **none of
+which is production read-path protection**:
+
+1. **Candidate predicate on real ClickHouse rows** — a driver-issued
+   `SELECT ... FROM events_v1 FINAL` using the stored ClickHouse
+   `admitted_at_ms` anchor plus the recovery floor; it is a candidate SQL
+   predicate, not a production API query.
+2. **Prototype `visible_count`** — the PostgreSQL prototype's provisional
+   projection/identity/scope gate, called separately as a control.
+3. **Driver identity-anchored helper** — a driver-only check that joins real
+   ClickHouse rows with prototype `event_index.first_ms` and the open-scope gate
+   to illustrate proposed per-event anchor behavior; it is not wired into
+   production, ClickHouse, or the Product API.
+
+All visibility views use the effective trusted time
+`max(observed processing time, recovery floor)`; stale-clock observations use
+`floor - 1 ms` solely as an external-floor negative control. The current
+production `EventProcessor` has **no admission port, no per-event first-admission
+lookup, no logical-expiry predicate, and no pre-write skip**; the observed real
+behavior therefore intentionally demonstrates these gaps.
+
+| Scenario              | Real-path observation (observed in the recorded run; timings are modeled ms)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Expected limitation / negative control (not a production guarantee)                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `expired_single`      | Two single-event probes. **Old header:** `obs_expired_original` message sits pending with `admittedAt = baseMs`; at the deadline the real worker processes 1 event, the writer inserts 1 ClickHouse version (`admitted_at_ms = baseMs`, `processed_at_ms = nowMs + 1000`), and the delivery is ACKed (ack floor advances). ClickHouse FINAL retains the expired row; the candidate predicate at the floor hides it, while the stale unfloored clock (`floor - 1`) exposes it. Prototype `processor_apply` returns `{processed:0, skipped:1}`, `event_store` stays empty, `visible_count = 0`. **Fresh header replay:** `obs_expired_replay` was processed once at `baseMs + 1000` (anchor `baseMs`, prototype `event_store` admitted `baseMs`); its deadline replay has a new envelope/header `admittedAt = nowMs - 1000`. The real worker processes 1 event and ACKs; the writer inserts a second ClickHouse version (non-FINAL observed 2 versions: min admitted `baseMs`, max admitted `nowMs - 1000`), FINAL row `admitted_at_ms = nowMs - 1000`, `processed_at_ms = nowMs + 2000`. The candidate predicate now shows the replayed event as unexpired; the driver identity helper and prototype still treat `first_ms = baseMs` as expired (`visible_count = 0`, prototype skip `{0,1}`, `event_store` unchanged). | The real path writes expired events and ACKs them; no pre-write skip exists. A fresh replay header renews ClickHouse `admitted_at_ms`, so even the candidate expiry predicate exposes the expired replay. Only the prototype/driver-only checks hide it; the driver identity-anchored helper and candidate predicate are not production read paths. The stale unfloored clock exposes the old-header row, showing the recovery floor is an external policy input, not ClickHouse TTL. |
+| `mixed_old_new`       | The prototype admits the two-event envelope `[obs_mixed_old, obs_mixed_new]` as one submission at `nowMs - 1000`: `obs_mixed_old` keeps `first_ms = baseMs`; `obs_mixed_new` gets `first_ms = nowMs - 1000`, confirmed. The old event was initially processed at `baseMs + 1000` (ClickHouse row admitted `baseMs`, prototype `event_store` admitted `baseMs`). At the deadline the real consumer delivers the mixed envelope (header `admittedAt = nowMs - 1000`); `ProcessorWorker.runOnce` returns `processed: 2` in one call and one writer append of 2 rows, then ACKs (ack floor advances 2). ClickHouse FINAL rows: old event admitted `nowMs - 1000` (renewed; observed 2 non-FINAL versions) processed `nowMs + 3000`; new event admitted `nowMs - 1000` processed `nowMs + 3000`. Candidate predicate shows both; driver identity helper shows only the new event; prototype `processor_apply` returns `{processed:1, skipped:1}`, `event_store` keeps old admitted `baseMs` and stores new admitted `nowMs - 1000`, `visible_count = 1`.                                                                                                                                                                                                                                                                    | The real processor has no per-event admission resolution and copies the envelope header admitted time onto every item, renewing the expired old event in ClickHouse. The new event is retained, but its ClickHouse anchor is the envelope admission time rather than a looked-up per-event time (equal here by setup). Prototype per-event skip/anchor behavior is not wired into production; all visibility helpers are experiment-only.                                             |
+| `unexpired_duplicate` | `obs_duplicate` identity/confirmed `first_ms = nowMs - 10_000`. First envelope (`sentAt = nowMs - 10_000`, header same) is consumed by the real worker, writes one ClickHouse row (admitted `nowMs - 10_000`, processed `nowMs + 1000`), ACKs (floor 1); prototype `processor_apply` processes 1 and stores admitted `nowMs - 10_000`. An exact-envelope retry (same `sentAt`/envelope ID/msgID, wall-clock within seconds) is accepted by the real sink without storing another message: stored/pending/ack-pending stay 0/0/0, delivered/ack floor stay 1/1; a real worker poll is `idle` with no delivery/append; a raw JetStream publish probe returns `duplicate: true`, `seq: 1`, `stream: SPECTRO_ADMITTED` and no extra stored message. A second envelope with the same event ID but `sentAt = nowMs - 1000` gets a distinct envelope ID, is stored/delivered, processed (1) and ACKed (floor 2): ClickHouse converges to 1 FINAL row with `admitted_at_ms = nowMs - 1000`, `processed_at_ms = nowMs + 2000` (observed 2 non-FINAL versions, admitted min `nowMs - 10_000`/max `nowMs - 1000`). Prototype `processor_apply` processes the unexpired duplicate but `event_store.admitted_at_ms` stays `nowMs - 10_000` while `processed_at_ms` updates to `nowMs + 2000`; `visible_count = 1`.                  | Exact-envelope deduplication comes from the real JetStream 120-second duplicate window only. A new envelope carrying the same unexpired event is processed again; the real ClickHouse row's `admitted_at_ms` changes to the new header time, so the proposed "unchanged admitted_at_ms" convergence is not met by production and holds only in the prototype projection. Duplicate behaviour beyond the broker window, merge timing, and TTL are not observed.                        |
+| `missing_identity`    | A clean control identity (`obs_missing_identity_control`, `first_ms = nowMs - 10_000`) makes AP open and fault-free. `obs_missing_identity` has no `quota.event_index` row and is published with header `admittedAt = nowMs - 1000`. The real worker processes 1 event and ACKs (floor 1); real ClickHouse has 1 FINAL/physical row admitted `nowMs - 1000`, processed `nowMs + 1000`. Prototype `processor_apply` fails closed with `index_unavailable`; `event_store` stays empty and prototype `visible_count = 0`. Candidate predicate with the open driver scope gate shows the missing-identity event; the driver identity-anchored helper excludes it because the identity is absent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Production has no admission port to resolve identity before writing: the missing-identity event is written and ACKed. The scope-open gate alone does not detect missing identity because the scope itself is clean; only a separate driver identity helper and the prototype control exclude it, and neither is production read-path protection.                                                                                                                                      |
+
 ## What the complete case verifies (and explicitly does not claim)
 
 - Restored store versions and ClickHouse schema DDL hash match the checkpoint;
@@ -273,9 +360,31 @@ from passing cases:
   Current production `EventProcessor` accepts only one `admittedAt` per envelope
   and has no admission-index or expiry pre-write gate (ADR-067 §4.2 is proposed,
   not implemented). Expired replay still writes a ClickHouse version in this
-  experiment and is hidden only by the candidate read predicate/floor. Mixed
-  old-plus-new multi-event envelopes and real broker/processor rebatch are not
-  exercised because broker messages are single-event envelopes.
+  experiment and is hidden only by the candidate read predicate/floor. The
+  observation scenarios explicitly reproduce this on the real consumer/processor
+  path (expired single event, two-event old+new envelope, unexpired duplicate,
+  missing identity); restore-case broker messages remain single-event envelopes.
+  One two-event mixed envelope is exercised in observation; 100-item/maximum
+  envelopes, other rebatch shapes, and real ingestion/admission wiring are not
+  exercised.
+- **Observation visibility and gating are not production protection.** The
+  candidate ClickHouse expiry predicate, recovery floor, open-scope gate, and
+  identity-anchored visibility helper in `observe.mjs` are experiment-only
+  driver evaluations; prototype `processor_apply`/`visible_count` are separate
+  prototype calls not wired into production ingestion, processor, or Product
+  API. The recorded observation "expected limitations" (renewed anchors,
+  duplicate anchor shift, missing-identity writes/ACKs) are observations of the
+  current production path, not accepted behavior or a claim that a gate exists.
+- **Observation timing, wrappers, and scope breadth.** Observation scenarios use
+  injected deterministic clocks for `sentAt`, admission headers, and processing
+  time, call-recording wrappers around the real source/writer, and only one
+  synthetic scope (AP). Exact-envelope duplicate suppression relies on real
+  NATS wall-clock duplicate window (observed within seconds of first publish;
+  behavior beyond 120 seconds is untested). Non-FINAL ClickHouse version counts
+  are observed snapshot values and may be collapsed by background merges.
+  Mid-consume crashes/restarts, `nak` redelivery after processing failure,
+  max-deliver exhaustion, concurrent consumers, server clock skew, physical
+  TTL/deletion/merge lag, and disk reclamation are not exercised.
 - **Production closed-scope read/outbound gating.** The Product API has no
   logical-expiry predicate, recovery floor, or scope-recovery gate; ClickHouse
   itself returns unexpired rows for closed/retired scopes under the raw
@@ -319,16 +428,24 @@ from passing cases:
 ## Files
 
 - `generate-fixtures.mjs` — protocol-validated deterministic synthetic fixture
-  generator (public dummy test keys, deterministic alert secret vectors).
+  generator (public dummy test keys, deterministic alert secret vectors, and
+  separate validated observation envelopes including the mixed two-event
+  envelope).
 - `lib.mjs` — shared canonicalization, digest, and fixture ID helpers.
 - `experiment.sql` — JSON-parameter adapters for the existing quota prototype
   functions (`c3` schema; disposable experiment only).
 - `driver.mjs` — in-container fixture setup, early/final snapshot capture,
   restore verification, keyring isolation, negative controls, and fail-closed
-  consistency checks.
+  consistency checks for the restore cases.
+- `observe.mjs` — in-container observational driver for the four real-path
+  scenarios: seeds prototype state, publishes protocol-valid envelopes with the
+  real `JetStreamAdmissionSink`, consumes with the real `JetStreamAdmissionSource`
+  / `ProcessorWorker` / `EventProcessor` / `ClickHouseProcessedEventWriter`,
+  records broker/consumer ACK state, ClickHouse writes, anchors, visibility
+  views, and isolation probes; performs no deletion or outbound calls.
 - `run.mjs` — host Docker orchestrator for fresh networks/volumes/stores,
-  early/final checkpoint extraction, all restore cases, isolation inspection,
-  and tracked cleanup.
+  early/final checkpoint extraction, all restore cases, all observation
+  scenarios, isolation inspection, and tracked cleanup.
 - `run.sh` — offline build and entrypoint.
 - `RESULTS.md` — recorded observed runs, versions, hashes, QA follow-up, failed
-  development runs, and limits.
+  development runs, observation evidence, and limits.

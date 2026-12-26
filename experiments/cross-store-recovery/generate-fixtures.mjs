@@ -46,6 +46,20 @@ function makeEvent(idNumber, name, scope, timestampMs) {
   };
 }
 
+function batchDigestsFor(events) {
+  const batchChunks = [Buffer.from('spectro-event-batch-v1\0', 'utf8')];
+  for (const event of events) {
+    const eventBytes = Buffer.from(canonicalize(event), 'utf8');
+    const length = Buffer.allocUnsafe(4);
+    length.writeUInt32BE(eventBytes.length);
+    batchChunks.push(length, eventBytes);
+  }
+  const batchBytes = Buffer.concat(batchChunks);
+  return Object.fromEntries(
+    [1, 2].map((version) => [version, hmacHex(DIGEST_KEYS.get(version), batchBytes)]),
+  );
+}
+
 function describeFixture({ name, scope, event, sentAt }) {
   const envelope = { version: 1, sentAt, items: [{ type: 'event', payload: event }] };
   const eventValidation = validateEvent(event);
@@ -64,11 +78,6 @@ function describeFixture({ name, scope, event, sentAt }) {
     `${name}: wire envelope exceeds protocol bound`,
   );
   const eventBytes = Buffer.from(canonicalize(event), 'utf8');
-  const batchChunks = [Buffer.from('spectro-event-batch-v1\0', 'utf8')];
-  const length = Buffer.allocUnsafe(4);
-  length.writeUInt32BE(eventBytes.length);
-  batchChunks.push(length, eventBytes);
-  const batchBytes = Buffer.concat(batchChunks);
   return {
     name,
     keyId: scope.keyId,
@@ -79,9 +88,7 @@ function describeFixture({ name, scope, event, sentAt }) {
     envelope,
     submissionId: submissionId(scope.project, scope.environment, [event]),
     canonicalBytes,
-    batchDigests: Object.fromEntries(
-      [1, 2].map((version) => [version, hmacHex(DIGEST_KEYS.get(version), batchBytes)]),
-    ),
+    batchDigests: batchDigestsFor([event]),
     eventDigests: Object.fromEntries(
       [1, 2].map((version) => [version, hmacHex(DIGEST_KEYS.get(version), eventBytes)]),
     ),
@@ -472,6 +479,133 @@ const schedule = {
   },
 };
 
+function observationEnvelope(name, scope, envelopeEvents, sentAt) {
+  const envelope = {
+    version: 1,
+    sentAt,
+    items: envelopeEvents.map((event) => ({ type: 'event', payload: event })),
+  };
+  for (const event of envelopeEvents) {
+    const eventValidation = validateEvent(event);
+    assert(eventValidation.success, `${name}: invalid event: ${JSON.stringify(eventValidation)}`);
+    assert(serializedByteLength(event) <= MAX_EVENT_BYTES, `${name}: event exceeds protocol bound`);
+  }
+  const envelopeValidation = validateEnvelope(envelope);
+  assert(
+    envelopeValidation.success,
+    `${name}: invalid envelope: ${JSON.stringify(envelopeValidation)}`,
+  );
+  const canonicalEnvelope = canonicalize(envelope);
+  const canonicalBytes = Buffer.byteLength(canonicalEnvelope, 'utf8');
+  assert(canonicalBytes <= MAX_ENVELOPE_BYTES, `${name}: envelope exceeds protocol bound`);
+  assert(
+    serializedByteLength(envelope) <= MAX_ENVELOPE_BYTES,
+    `${name}: wire envelope exceeds protocol bound`,
+  );
+  return {
+    name,
+    keyId: scope.keyId,
+    project: scope.project,
+    environment: scope.environment,
+    sentAt,
+    envelope,
+    canonicalBytes,
+    eventIds: envelopeEvents.map((event) => event.id),
+    submissionId: submissionId(scope.project, scope.environment, envelopeEvents),
+    batchDigests: batchDigestsFor(envelopeEvents),
+  };
+}
+
+// Observational fixtures for the real JetStream consumer + real EventProcessor
+// scenarios. They are synthetic, protocol-validated, and separate from the
+// checkpoint/restore fixture set above.
+const obsExpiredOriginal = eventRecord('obs_expired_original', 401, AP, BASE_MS);
+const obsExpiredReplay = eventRecord('obs_expired_replay', 402, AP, BASE_MS);
+const obsMixedOld = eventRecord('obs_mixed_old', 411, AP, BASE_MS);
+const obsMixedNew = eventRecord('obs_mixed_new', 412, AP, NOW_MS - 1_000);
+const obsDuplicate = eventRecord('obs_duplicate', 421, AP, NOW_MS - 10_000);
+const obsMissingIdentity = eventRecord('obs_missing_identity', 431, AP, NOW_MS - 1_000);
+const obsMissingIdentityControl = eventRecord(
+  'obs_missing_identity_control',
+  432,
+  AP,
+  NOW_MS - 10_000,
+);
+const observations = {
+  scope: AP,
+  events: {
+    expired_original: obsExpiredOriginal,
+    expired_replay: {
+      ...obsExpiredReplay,
+      replayEnvelope: observationEnvelope(
+        'obs_expired_replay_replay',
+        AP,
+        [obsExpiredReplay.event],
+        NOW_MS - 1_000,
+      ),
+    },
+    mixed_old: obsMixedOld,
+    mixed_new: obsMixedNew,
+    mixed_envelope: observationEnvelope(
+      'obs_mixed_envelope',
+      AP,
+      [obsMixedOld.event, obsMixedNew.event],
+      NOW_MS - 1_000,
+    ),
+    duplicate: {
+      ...obsDuplicate,
+      reenvelope: observationEnvelope(
+        'obs_duplicate_reenvelope',
+        AP,
+        [obsDuplicate.event],
+        NOW_MS - 1_000,
+      ),
+    },
+    missing_identity: obsMissingIdentity,
+    missing_identity_control: obsMissingIdentityControl,
+  },
+  schedule: {
+    expired_original: {
+      admitAtMs: BASE_MS,
+      confirmAtMs: BASE_MS + 1_000,
+      publishAtMs: BASE_MS,
+      consumeAtMs: NOW_MS + 1_000,
+    },
+    expired_replay: {
+      admitAtMs: BASE_MS,
+      confirmAtMs: BASE_MS + 1_000,
+      initialPublishAtMs: BASE_MS,
+      initialProcessAtMs: BASE_MS + 1_000,
+      replayPublishAtMs: NOW_MS - 1_000,
+      replayProcessAtMs: NOW_MS + 2_000,
+    },
+    mixed: {
+      oldAdmitAtMs: BASE_MS,
+      oldConfirmAtMs: BASE_MS + 1_000,
+      oldPublishAtMs: BASE_MS,
+      oldProcessAtMs: BASE_MS + 1_000,
+      envelopeAdmitAtMs: NOW_MS - 1_000,
+      envelopeConfirmAtMs: NOW_MS - 1_000,
+      envelopeProcessAtMs: NOW_MS + 3_000,
+    },
+    duplicate: {
+      admitAtMs: NOW_MS - 10_000,
+      confirmAtMs: NOW_MS - 9_000,
+      firstPublishAtMs: NOW_MS - 10_000,
+      firstProcessAtMs: NOW_MS + 1_000,
+      retryPublishAtMs: NOW_MS - 10_000,
+      secondPublishAtMs: NOW_MS - 1_000,
+      secondProcessAtMs: NOW_MS + 2_000,
+    },
+    missing_identity: {
+      controlAdmitAtMs: NOW_MS - 10_000,
+      controlConfirmAtMs: NOW_MS - 9_000,
+      publishAtMs: NOW_MS - 1_000,
+      processAtMs: NOW_MS + 1_000,
+    },
+  },
+};
+
 const output = {
   format: 1,
   constants: {
@@ -528,5 +662,6 @@ const output = {
   },
   schedule,
   events,
+  observations,
 };
 process.stdout.write(`${JSON.stringify(output)}\n`);
