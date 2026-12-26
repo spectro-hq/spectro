@@ -1,0 +1,11 @@
+{
+  "container_name": "quota-capacity-69279-1798301679",
+  "container_removed": true,
+  "host_bind_mounts": 0,
+  "network_mode": "none",
+  "read_only_root": true,
+  "tmpfs_limit": "6g",
+  "work_dir_removed": true,
+  "evidence_retained": "/tmp/qc-sampler-full",
+  "docker_prune_or_stop_used": false
+}

@@ -1,0 +1,160 @@
+{
+  "method": {
+    "ledger_formula": "ledger_bytes = identities * B_identity + links * B_link + cycles * B_cycle + submissions * B_submission + attempts * B_attempt + fixed_policy_state + fixed_event_store_placeholder",
+    "wal_formula": "wal_bytes = identity_count * (measured admission_total LSN advance / measured identities); LSN advance includes WAL headers/padding and excludes later churn/vacuum/backup/restore WAL",
+    "backup_formula": "backup_archive_bytes = ledger_bytes * (measured archive bytes / measured quota schema bytes); assumes unchanged compression ratio",
+    "restore_formula": "restore_peak_combined = measured source fixed PGDATA overhead + ledger + measured target fixed PGDATA overhead + ledger * measured restored/source schema ratio + backup_archive + measured scratch peak; assumes fixed initdb/catalog/WAL overhead and schema scaling on same host class",
+    "caveat": "Arithmetic extrapolation only; not a capacity ceiling, production budget, or forecast. All measured inputs are single-host synthetic offline data."
+  },
+  "measured_inputs": {
+    "identities": 127100,
+    "links": 128500,
+    "cycles": 1303,
+    "attempts": 1304,
+    "submissions": 1299,
+    "charged_events": 128100,
+    "charged_bytes": 167010248,
+    "quota_schema_bytes": 58499072,
+    "quota_schema_table_bytes": 38060032,
+    "quota_schema_index_bytes": 20439040,
+    "database_size_bytes": 99743423,
+    "source_pgdata_bytes": 390676480,
+    "target_pgdata_bytes": 152657920,
+    "source_fixed_overhead_bytes": 332177408,
+    "target_fixed_overhead_bytes": 93601792,
+    "backup_archive_bytes": 6070393,
+    "restore_peak_combined_bytes": 550498304,
+    "restore_scratch_peak_bytes": 0,
+    "restore_target_quota_schema_bytes": 59056128,
+    "admission_total_wal_bytes": 156692944,
+    "admission_total_pg_stat_wal_bytes": 154954878,
+    "analyze_before_lookup_wal_bytes": 584784,
+    "churn_wal_bytes": 1649440,
+    "vacuum_analyze_wal_bytes": 2070760,
+    "vacuum_full_wal_bytes": 56315256
+  },
+  "per_row_bytes": {
+    "identities": 258.586,
+    "links": 187.683,
+    "cycles": 408.657,
+    "submissions": 365.771,
+    "attempts": 219.877,
+    "policy_state_fixed": 204800,
+    "event_store_fixed": 16384
+  },
+  "ratios": {
+    "links_per_identity": 1.011015,
+    "cycles_per_identity": 0.010252,
+    "submissions_per_identity": 0.01022,
+    "attempts_per_identity": 0.01026,
+    "archive_to_schema": 0.1038
+  },
+  "scenarios": {
+    "one_month_actual": {
+      "label": "measured_workload_month_actual",
+      "basis": "measured workload",
+      "identities": 127100,
+      "links": 128500,
+      "cycles": 1303,
+      "submissions": 1299,
+      "attempts": 1304,
+      "ledger_bytes": 58499072,
+      "breakdown_bytes": {
+        "identities": 32866304,
+        "links": 24117248,
+        "reservations": 1007616,
+        "attempts": 286720,
+        "policy_state": 204800,
+        "event_store": 16384
+      },
+      "wal_bytes": 156692944,
+      "backup_archive_bytes": 6070393,
+      "restore_target_quota_schema_bytes": 59056128,
+      "restore_peak_combined_bytes": 550498304,
+      "source_pgdata_bytes": 390676480,
+      "target_pgdata_bytes": 152657920
+    },
+    "twelve_month_x12": {
+      "label": "twelve_month_x12",
+      "basis": "arithmetic extrapolation from measured per-row rates",
+      "identities": 1525200,
+      "links": 1542000,
+      "cycles": 15636,
+      "submissions": 15588,
+      "attempts": 15648,
+      "ledger_bytes": 699555771,
+      "breakdown_bytes": {
+        "identities": 394395367,
+        "links": 289407186,
+        "reservations": 12091399,
+        "attempts": 3440635,
+        "policy_state": 204800,
+        "event_store": 16384
+      },
+      "wal_bytes": 1880315328,
+      "backup_archive_bytes": 72592236,
+      "restore_target_quota_schema_bytes": 706217274,
+      "restore_peak_combined_bytes": 1904144481,
+      "fixed_policy_state_bytes_assumption": "Policy/bucket/scope state and the empty event_store placeholder are treated as one fixed copy each; extra monthly project_usage rows are not separately measured.",
+      "restore_peak_assumption": "Source/target PGDATA retain measured fixed initdb/catalog/WAL overhead once; quota schema and archive scale with ledger bytes; scratch stays at measured peak."
+    },
+    "one_month_100k": {
+      "label": "one_month_100k",
+      "basis": "arithmetic extrapolation from measured per-row rates",
+      "identities": 100000,
+      "links": 101101,
+      "cycles": 1025,
+      "submissions": 1022,
+      "attempts": 1026,
+      "ledger_bytes": 46073008,
+      "breakdown_bytes": {
+        "identities": 25858600,
+        "links": 18974939,
+        "reservations": 792691,
+        "attempts": 225594,
+        "policy_state": 204800,
+        "event_store": 16384
+      },
+      "wal_bytes": 123283197,
+      "backup_archive_bytes": 4780952,
+      "restore_target_quota_schema_bytes": 46511737,
+      "restore_peak_combined_bytes": 523144897,
+      "fixed_policy_state_bytes_assumption": "Policy/bucket/scope state and the empty event_store placeholder are treated as one fixed copy each; extra monthly project_usage rows are not separately measured.",
+      "restore_peak_assumption": "Source/target PGDATA retain measured fixed initdb/catalog/WAL overhead once; quota schema and archive scale with ledger bytes; scratch stays at measured peak."
+    },
+    "twelve_month_100k": {
+      "label": "twelve_month_100k",
+      "basis": "arithmetic extrapolation from measured per-row rates",
+      "identities": 1200000,
+      "links": 1213218,
+      "cycles": 12302,
+      "submissions": 12264,
+      "attempts": 12312,
+      "ledger_bytes": 550445018,
+      "breakdown_bytes": {
+        "identities": 310303200,
+        "links": 227700394,
+        "reservations": 9513114,
+        "attempts": 2707126,
+        "policy_state": 204800,
+        "event_store": 16384
+      },
+      "wal_bytes": 1479398370,
+      "backup_archive_bytes": 57119155,
+      "restore_target_quota_schema_bytes": 555686617,
+      "restore_peak_combined_bytes": 1589029991,
+      "fixed_policy_state_bytes_assumption": "Policy/bucket/scope state and the empty event_store placeholder are treated as one fixed copy each; extra monthly project_usage rows are not separately measured.",
+      "restore_peak_assumption": "Source/target PGDATA retain measured fixed initdb/catalog/WAL overhead once; quota schema and archive scale with ledger bytes; scratch stays at measured peak."
+    }
+  },
+  "retention_note": "The 30-day model applies to event payload visibility only. Identity, link, reservation, attempt and tombstone rows have no approved automatic deletion horizon here; the twelve-month arithmetic assumes no deletion of them and is not an identity-retention policy.",
+  "missing_inputs": [
+    "Representative ClickHouse payload storage and merge/TTL behavior; event_store is a synthetic empty placeholder in this schema.",
+    "WAL archiving, replication, synchronous standbys, and backup-version retention copies.",
+    "Managed-key custody copies, recovery materials, and independent key-service storage.",
+    "Catalog/system-schema overhead, bloat/page density over twelve real maintenance cycles, and compression-ratio drift.",
+    "Intended-host C1 hardware/filesystem/network characteristics, multi-replica contention, and connection-pool behavior.",
+    "Cross-store PostgreSQL/ClickHouse/JetStream checkpoint recovery (C3) and independent failure-domain RPO/RTO.",
+    "Production burst profile and enforcement behavior; this measurement uses a synthetic wide-burst profile with approved monthly inputs."
+  ]
+}

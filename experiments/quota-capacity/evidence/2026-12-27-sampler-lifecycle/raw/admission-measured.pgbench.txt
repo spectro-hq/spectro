@@ -1,0 +1,13 @@
+pgbench (18.6)
+transaction type: /tmp/quota-capacity-payload.BHliCd/pgbench_admit.sql
+scaling factor: 1
+query mode: simple
+number of clients: 4
+number of threads: 2
+maximum number of tries: 1
+number of transactions per client: 657
+number of transactions actually processed: 2628/2628
+number of failed transactions: 0 (0.000%)
+latency average = 13.055 ms
+initial connection time = 3.111 ms
+tps = 306.392730 (without initial connection time)

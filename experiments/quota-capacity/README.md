@@ -9,9 +9,10 @@ shadow, deployment, or registration. ADR-067 remains **Proposed**.
 
 Observed run results, raw evidence, retained failures, cleanup evidence, and reproducible commands
 are recorded in [RESULTS.md](RESULTS.md) and
-[the committed post-QA-fix full-run evidence](evidence/2026-12-26-qa-followup/) (earlier
-pre-QA-fix and QA-fix runs are preserved at `evidence/2026-12-26-full/` and
-`evidence/2026-12-26-qa-fixes/`; see [`evidence/README.md`](evidence/README.md)). A
+[the committed sampler-lifecycle full-run evidence](evidence/2026-12-27-sampler-lifecycle/)
+(earlier pre-QA-fix, QA-fix, QA-followup and sampler-stability runs are preserved at
+`evidence/2026-12-26-full/`, `evidence/2026-12-26-qa-fixes/`, `evidence/2026-12-26-qa-followup/` and
+`evidence/2026-12-27-sampler-stability/`; see [`evidence/README.md`](evidence/README.md)). A
 decision-oriented summary is in the
 [capacity probe document](../../docs/architecture/QUOTA_CAPACITY_PROBE_2026-12.md).
 
@@ -78,10 +79,11 @@ The command builds the existing `@spectro/protocol` package, generates determini
 workload files on the host, streams them into a fresh container through stdin, runs every state,
 churn, backup, restore and cleanup assertion, models the raw observations, and writes evidence
 under a unique `.local/quota-capacity/<UTC timestamp>-XXXXXX/` directory (ignored by git). It
-prints `summary.md` and the retained evidence path. The committed follow-up evidence in
-[`evidence/2026-12-26-qa-followup`](evidence/2026-12-26-qa-followup) is a copy of one full rerun;
-the earlier `evidence/2026-12-26-full` and `evidence/2026-12-26-qa-fixes` runs remain untouched,
-with provenance in [`evidence/README.md`](evidence/README.md).
+prints `summary.md` and the retained evidence path. The committed sampler-lifecycle evidence in
+[`evidence/2026-12-27-sampler-lifecycle`](evidence/2026-12-27-sampler-lifecycle) is a copy of one
+full rerun; the earlier `evidence/2026-12-26-full`, `evidence/2026-12-26-qa-fixes`,
+`evidence/2026-12-26-qa-followup` and `evidence/2026-12-27-sampler-stability` runs remain
+untouched, with provenance in [`evidence/README.md`](evidence/README.md).
 
 `QUOTA_CAPACITY_OUT` may name a new path or an existing **empty** directory. The runner refuses a
 non-empty or non-directory output path with exit status 2 before generating workload, building,
@@ -108,6 +110,25 @@ and returns nonzero without running the success model. The test-only
 and lookup samples/snapshots have been generated; the guard test uses it to prove raw pgbench
 logs, sampler TSVs, WAL/storage snapshots, `outcomes.csv`, `raw/FAILURE` and `failure.json` remain
 on the host and the container and temporary workspace are still cleaned up.
+
+Model interpretation failures are diagnosable rather than silent: `run.sh` captures the model exit
+code, writes `failure.json` with `stage: "model"`, exit code, log names and message, prints
+`model.stderr.log` (and non-empty `model.stdout.log`) to stderr, retains raw evidence and model logs,
+and exits with the model's code. `model.mjs` still rejects empty, missing or malformed sampler TSV
+files (never synthesizing rows) with the file path, error-file path and collected error-byte count.
+Sampling uses one persistent `psql -XqAt` session per measured phase running `sampler.sql` with
+`\watch` (20 ms for admission, 2 ms for lookup) after a backend-readiness handshake; this replaces
+per-iteration `psql` process startup that could lose the race with a very short smoke lookup.
+Sampler lifecycle is checked explicitly: each phase writes `sampler-<name>.lifecycle.log`, and
+`sampler_stop` accepts only an intentional SIGTERM stop with exit status 143 and an empty stderr
+log. A sampler that exits early, exits with an unexpected status, writes stderr, cannot be
+signalled, or is stopped from an invalid lifecycle state causes `sampler-<name>.failure` and a
+nonzero exit with the original partial TSV/stderr/lifecycle evidence preserved in the failure
+archive. The test-only `QUOTA_CAPACITY_SAMPLER_FAIL_AT=admission-measured` (or
+`lookup-measured`) injection deterministically terminates the PostgreSQL sampler backend after at
+least two real sampler rows appear during pgbench, exercising this early-exit path without
+fabricating samples. Storage-snapshot ordering validation reports separate lower-bound and
+upper-bound errors.
 
 For development-only faster iteration the generator also supports `QUOTA_CAPACITY_PROFILE=smoke`;
 smoke results are not capacity evidence and are not the committed run. The full profile is the

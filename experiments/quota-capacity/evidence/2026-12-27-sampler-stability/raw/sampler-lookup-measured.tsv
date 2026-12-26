@@ -1,0 +1,117 @@
+2026-12-26 16:14:58.058529+00	quota_capacity_pgbench				1
+2026-12-26 16:14:58.061157+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.064612+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.064612+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.065906+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.065906+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.069396+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.069396+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.072246+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.075279+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.078249+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.081282+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.084267+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.087031+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.090366+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.093224+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.096277+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.09926+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.09926+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.10229+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.10229+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.105269+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.105269+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.108292+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.111229+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.114325+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.11727+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.120238+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.123282+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.126263+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.129236+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.129236+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.131933+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.131933+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.131933+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.135346+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.135346+00	quota_capacity_pgbench	idle			2
+2026-12-26 16:14:58.13826+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.13826+00	quota_capacity_pgbench	idle			2
+2026-12-26 16:14:58.141295+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.141295+00	quota_capacity_pgbench	idle	Client	ClientRead	2
+2026-12-26 16:14:58.141886+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.141886+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.141886+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.144076+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.144076+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.144076+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.145896+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.148003+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.148003+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.150848+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.154349+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.154349+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.200989+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.200989+00	quota_capacity_pgbench	active	LWLock	BufferContent	1
+2026-12-26 16:14:58.200989+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.20201+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.20201+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.20201+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.202952+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.202952+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.205262+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.205262+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.205913+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.205913+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.208274+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.208274+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.211396+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.211396+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.214394+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.214394+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.217408+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.217408+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.220386+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.220386+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.223415+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.223415+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.223916+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.223916+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.225946+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.225946+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.228147+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.228147+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.230037+00	quota_capacity_pgbench	active			4
+2026-12-26 16:14:58.233347+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.233347+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.236276+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.236276+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.236276+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.238009+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.238009+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.238009+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.240041+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.240041+00	quota_capacity_pgbench	idle	Client	ClientRead	2
+2026-12-26 16:14:58.241893+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.241893+00	quota_capacity_pgbench	idle	Client	ClientRead	2
+2026-12-26 16:14:58.245384+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.245384+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.245384+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.245879+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.245879+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.248131+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.248131+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.251322+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.251322+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.254108+00	quota_capacity_pgbench	active			3
+2026-12-26 16:14:58.254108+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.257346+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.257346+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.258177+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.258177+00	quota_capacity_pgbench	idle	Client	ClientRead	1
+2026-12-26 16:14:58.259997+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.259997+00	quota_capacity_pgbench	idle			1
+2026-12-26 16:14:58.263351+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.266136+00	quota_capacity_pgbench	active			2
+2026-12-26 16:14:58.269417+00	quota_capacity_pgbench	active			1
+2026-12-26 16:14:58.297945+00	quota_capacity_pgbench	active			1

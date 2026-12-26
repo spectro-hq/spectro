@@ -24,21 +24,27 @@ export function validateStorageSnapshotOrder({
   ]) {
     assert(Number.isFinite(value), `${label} must be a valid timestamp`);
   }
-  const afterLoadBeforeLookup = afterLoad >= afterAdmission && afterLoad <= loadBoundary;
+  const afterLoadAfterAdmission = afterLoad >= afterAdmission;
+  const afterLoadBeforeBoundary = afterLoad <= loadBoundary;
   const loadBoundaryBeforeLookup = loadBoundary <= beforeLookup;
   const afterLookupAfterMeasurement = afterLookup >= afterLookupMeasured;
   assert(
-    afterLoadBeforeLookup,
-    'after-load storage snapshot must not follow wal-after-load-storage boundary',
+    afterLoadAfterAdmission,
+    'after-load storage snapshot must not precede after-admission-measured snapshot (lower bound)',
+  );
+  assert(
+    afterLoadBeforeBoundary,
+    'after-load storage snapshot must not follow wal-after-load-storage boundary (upper bound)',
   );
   assert(
     loadBoundaryBeforeLookup,
-    'wal-after-load-storage boundary must precede before-lookup-warmup',
+    'wal-after-load-storage boundary must not follow before-lookup-warmup snapshot',
   );
   assert(
     afterLookupAfterMeasurement,
-    'after-lookup storage snapshot must follow lookup measurement',
+    'after-lookup storage snapshot must not precede after-lookup-measured snapshot (lower bound)',
   );
+  const afterLoadBeforeLookup = afterLoadAfterAdmission && afterLoadBeforeBoundary;
   return {
     after_admission_measured_captured_at: afterAdmissionMeasuredCapturedAt,
     after_load_captured_at: afterLoadCapturedAt,
@@ -50,4 +56,22 @@ export function validateStorageSnapshotOrder({
     load_boundary_before_lookup: loadBoundaryBeforeLookup,
     after_lookup_after_measurement: afterLookupAfterMeasurement,
   };
+}
+
+export function validateSamplerRows({ name, path, rows, errorPath, errorBytes }) {
+  assert(
+    rows.length > 0,
+    `empty sampler ${name}: ${path} has 0 data rows (sampler_err=${errorPath}, error_bytes=${errorBytes})`,
+  );
+  for (const [index, row] of rows.entries()) {
+    assert.equal(
+      row.length,
+      6,
+      `malformed sampler ${name} row ${index + 1} in ${path}: expected 6 columns, got ${row.length}`,
+    );
+    assert(
+      Number.isFinite(Number(row[5])),
+      `invalid sampler ${name} row count in ${path} row ${index + 1}`,
+    );
+  }
 }

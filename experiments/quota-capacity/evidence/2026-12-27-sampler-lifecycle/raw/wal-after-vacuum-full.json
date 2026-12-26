@@ -1,0 +1,68 @@
+{
+  "lsn": "0/10D36338",
+  "database": "capacity_source",
+  "captured_at": "2026-12-26T16:22:59.970152+00:00",
+  "pg_stat_wal": {
+    "wal_fpi": 8990,
+    "wal_bytes": 263539365,
+    "stats_reset": "2026-12-26T16:22:39.096848+00:00",
+    "wal_records": 1419178,
+    "wal_buffers_full": 7306
+  },
+  "lsn_offset_bytes": "282288952",
+  "pg_stat_bgwriter": [
+    {
+      "stats_reset": "2026-12-26T16:22:39.096848+00:00",
+      "buffers_alloc": 23056,
+      "buffers_clean": 1158,
+      "maxwritten_clean": 8
+    }
+  ],
+  "pg_stat_database": {
+    "datid": "16384",
+    "datname": "capacity_source",
+    "blks_hit": 16726031,
+    "sessions": 72,
+    "blks_read": 6116,
+    "conflicts": 0,
+    "deadlocks": 0,
+    "temp_bytes": 45016892,
+    "temp_files": 10,
+    "active_time": 44662.527,
+    "numbackends": 1,
+    "stats_reset": null,
+    "tup_deleted": 493,
+    "tup_fetched": 3120503,
+    "tup_updated": 154149,
+    "xact_commit": 4290,
+    "session_time": 45721.423,
+    "tup_inserted": 397799,
+    "tup_returned": 98509803,
+    "blk_read_time": 0,
+    "xact_rollback": 1,
+    "blk_write_time": 0,
+    "sessions_fatal": 0,
+    "sessions_killed": 0,
+    "checksum_failures": 0,
+    "sessions_abandoned": 0,
+    "checksum_last_failure": null,
+    "idle_in_transaction_time": 0,
+    "parallel_workers_launched": 2,
+    "parallel_workers_to_launch": 2
+  },
+  "pg_stat_checkpointer": [
+    {
+      "num_done": 0,
+      "num_timed": 0,
+      "sync_time": 0,
+      "write_time": 0,
+      "stats_reset": "2026-12-26T16:22:39.096848+00:00",
+      "slru_written": 0,
+      "num_requested": 0,
+      "buffers_written": 0,
+      "restartpoints_req": 0,
+      "restartpoints_done": 0,
+      "restartpoints_timed": 0
+    }
+  ]
+}

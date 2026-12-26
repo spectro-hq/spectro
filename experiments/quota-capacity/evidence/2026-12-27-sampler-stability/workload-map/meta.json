@@ -1,0 +1,121 @@
+{
+  "format": 1,
+  "generator": "experiments/quota-capacity/generate-workload.mjs",
+  "seed": 20261226,
+  "profile": "full",
+  "baseMs": 1767225600000,
+  "clients": 4,
+  "warmupOpsPerClient": 5,
+  "warmupLookupsPerClient": 5,
+  "tenants": {
+    "alpha": {
+      "project": "prj_capacity_alpha",
+      "environment": "production",
+      "keyId": "key_cap_alpha"
+    },
+    "beta": {
+      "project": "prj_capacity_beta",
+      "environment": "production",
+      "keyId": "key_cap_beta"
+    },
+    "gamma": {
+      "project": "prj_capacity_gamma",
+      "environment": "production",
+      "keyId": "key_cap_gamma"
+    }
+  },
+  "profileParameters": {
+    "alphaBase": 1000,
+    "betaBase": 200,
+    "betaOverlap": 20,
+    "gammaBase": 50,
+    "gammaSmall": 20,
+    "gammaPending": 2,
+    "gammaUncertain1": 1,
+    "gammaUncertain2": 1,
+    "gammaUncertain3": 1,
+    "gammaReleaseRetry": 4,
+    "duplicateAlpha": 20,
+    "duplicateBeta": 10,
+    "duplicateGamma": 10,
+    "targetBytes100": 131072,
+    "targetBytesSmall": 16384,
+    "smallItems": 10,
+    "overlapOldItems": 50,
+    "churnAlpha": 3000,
+    "churnBeta": 1500,
+    "churnGamma": 500
+  },
+  "composition": {
+    "requests": 1299,
+    "requestEvents": 128100,
+    "uniqueEventIds": 127098,
+    "categories": {
+      "base": 1250,
+      "overlap": 20,
+      "small": 20,
+      "pending": 2,
+      "uncertain1": 1,
+      "uncertain2": 1,
+      "uncertain3": 1,
+      "release_retry": 4
+    },
+    "canonicalBytesByProject": {
+      "prj_capacity_alpha": 131072000,
+      "prj_capacity_beta": 27877320,
+      "prj_capacity_gamma": 8060928
+    },
+    "maxEnvelopeBytes": 131072,
+    "minEnvelopeBytes": 16384,
+    "operations": 2648,
+    "lookups": 1300,
+    "sharedEventId": "019c0000-0000-7000-8000-000000000001"
+  },
+  "workloadColumns": {
+    "requests": [
+      "request_id",
+      "request_key",
+      "tenant",
+      "project",
+      "environment",
+      "key_id",
+      "submission_id",
+      "batch_digest_v1",
+      "batch_digest_v2",
+      "canonical_bytes",
+      "item_count",
+      "lease_ms",
+      "category"
+    ],
+    "request_events": [
+      "request_id",
+      "ordinal",
+      "event_id",
+      "digest_v1",
+      "digest_v2",
+      "event_role",
+      "source_request_id"
+    ],
+    "operations": [
+      "client_id",
+      "seq",
+      "op_kind",
+      "request_id",
+      "target_request_id",
+      "now_ms",
+      "expected_status",
+      "is_warmup",
+      "project",
+      "environment"
+    ],
+    "lookups": ["client_id", "seq", "source_request_id", "is_warmup", "project", "environment"],
+    "expectations": ["name", "value"]
+  },
+  "files": {
+    "requests.tsv": "366d897cfe5d2cc810f6a557a4f7fb669f8d552fe7f28304f3e373ff6cdc38a0",
+    "request_events.tsv": "fd2e93dd5b851985767847b6e28276a60402ae8b452b6ef601a9d4a942989716",
+    "operations.tsv": "fafb769b2e823e252e05929ce75d9b5bf8263a1ebb617f9588b18ae064db3563",
+    "lookups.tsv": "d54e8c62da7dd9e66a7bd6224535bc325ed8d6d6b58f64a15d7d03f143d7b7cf",
+    "expectations.tsv": "a1d386380f46160bce3f39645d5c0f12b83acc03ce331577de6cde0c55575412"
+  }
+}

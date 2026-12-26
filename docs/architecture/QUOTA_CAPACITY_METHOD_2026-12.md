@@ -26,8 +26,9 @@ using the unchanged quota-admission prototype files in a fresh `--network none -
 PostgreSQL 18.6 container and synthetic protocol-validated events. The full run exited 0 with all
 verification assertions passing; raw observations, failed development runs, cleanup evidence and
 reproducible commands are retained in [`RESULTS.md`](../../experiments/quota-capacity/RESULTS.md)
-and [`evidence/2026-12-26-qa-followup`](../../experiments/quota-capacity/evidence/2026-12-26-qa-followup)
-(earlier runs are preserved at `evidence/2026-12-26-full` and `evidence/2026-12-26-qa-fixes`; see
+and [`evidence/2026-12-27-sampler-lifecycle`](../../experiments/quota-capacity/evidence/2026-12-27-sampler-lifecycle)
+(earlier runs are preserved at `evidence/2026-12-26-full`, `evidence/2026-12-26-qa-fixes`,
+`evidence/2026-12-26-qa-followup` and `evidence/2026-12-27-sampler-stability`; see
 [provenance](../../experiments/quota-capacity/evidence/README.md)).
 See the [capacity probe](./QUOTA_CAPACITY_PROBE_2026-12.md) for observed ledger/identity/link,
 WAL, backup/parallel-restore, latency and arithmetic-scenario figures and their boundaries. This

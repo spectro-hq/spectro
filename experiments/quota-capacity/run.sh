@@ -249,6 +249,7 @@ tar -cf - \
   state_breakdown.sql wal_snapshot.sql verify-capacity.sh |
   docker run --rm -i --network none --read-only --name "$container_name" \
     -e QUOTA_CAPACITY_FAIL_AT \
+    -e QUOTA_CAPACITY_SAMPLER_FAIL_AT \
     --tmpfs /tmp:rw,noexec,nosuid,size=6g \
     --cpus=2 --memory=4g --pids-limit=256 \
     --cap-drop ALL --security-opt no-new-privileges \
@@ -307,11 +308,36 @@ fi
 cleanup_work
 finalize_cleanup
 
+set +e
 node "$experiment/model.mjs" \
   --evidence-dir "$evidence/raw" \
   --workload-dir "$evidence/workload-map" \
   --host-meta "$evidence/host-meta.json" \
   --cleanup "$evidence/cleanup.json" \
   --out-dir "$evidence" > "$evidence/model.stdout.log" 2> "$evidence/model.stderr.log"
+model_rc=$?
+set -e
+if [ "$model_rc" -ne 0 ]; then
+  cat > "$evidence/failure.json" <<EOF
+{
+  "status": "failed",
+  "stage": "model",
+  "model_exit_code": $model_rc,
+  "model_stderr_log": "model.stderr.log",
+  "model_stdout_log": "model.stdout.log",
+  "message": "model failed to interpret container evidence; raw evidence and model logs retained",
+  "finished_at_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+EOF
+  printf '%s\n' "model failed to interpret container evidence (exit $model_rc)" >&2
+  printf '%s\n' '--- model.stderr.log' >&2
+  cat "$evidence/model.stderr.log" >&2 || true
+  if [ -s "$evidence/model.stdout.log" ]; then
+    printf '%s\n' '--- model.stdout.log' >&2
+    cat "$evidence/model.stdout.log" >&2 || true
+  fi
+  printf 'Model failure evidence retained at: %s\n' "$evidence" >&2
+  exit "$model_rc"
+fi
 cat "$evidence/summary.md"
 printf '\nEvidence retained at: %s\n' "$evidence"
