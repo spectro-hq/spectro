@@ -418,4 +418,224 @@ describe('POST /v1/envelope', () => {
     expect(response.json()).toMatchObject({ error: { code: 'invalid_nesting' } });
     expect(store.all()).toHaveLength(0);
   });
+
+  it('handles OPTIONS preflight without key lookup, admission, or Retry-After authority', async () => {
+    const append = vi.fn<() => Promise<void>>(async () => undefined);
+    const authorize = vi.fn<IngestWriteKeyAuthorizer['authorize']>(async () => ({
+      writeKeyId: 'key_checkout_production',
+      projectId: 'prj_checkout',
+      environment: 'production',
+      allowedOrigins: ['https://app.example.com'],
+    }));
+    const app = createIngestApp({ writeKeyAuthorizer: { authorize }, store: { append } });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: 'OPTIONS',
+      url: '/v1/envelope',
+      headers: {
+        origin: 'https://app.example.com',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'content-type, x-spectro-key',
+      },
+    });
+
+    expect(response.statusCode).toBe(204);
+    expect(response.headers['access-control-allow-origin']).toBe('https://app.example.com');
+    expect(response.headers['access-control-allow-methods']).toBe('POST, OPTIONS');
+    expect(response.headers['access-control-allow-headers']).toBe('content-type, x-spectro-key');
+    expect(response.headers['access-control-expose-headers']).toBe('Retry-After');
+    expect(response.headers['retry-after']).toBeUndefined();
+    expect(authorize).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  it('exposes Retry-After on cross-origin write-key responses while enforcing origin and scope', async () => {
+    const store = new InMemoryEventStore();
+    const app = createIngestApp({
+      writeKeyAuthorizer: {
+        async authorize(key) {
+          if (key === 'spk_throw') throw new Error('db-down');
+          if (key !== 'spk_valid') return undefined;
+          return {
+            writeKeyId: 'key_checkout_production',
+            projectId: 'prj_checkout',
+            environment: 'production',
+            allowedOrigins: ['https://app.example.com'],
+          };
+        },
+      },
+      store,
+    });
+    apps.push(app);
+
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { origin: 'https://app.example.com', 'x-spectro-key': 'spk_valid' },
+      payload: writeKeyEnvelope([{ id: '01994f34-b106-79a3-9865-d835ac0347c0' }]),
+    });
+    expect(ok.statusCode).toBe(202);
+    expect(ok.headers['access-control-allow-origin']).toBe('https://app.example.com');
+    expect(ok.headers['access-control-expose-headers']).toBe('Retry-After');
+
+    const badEnvelope = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { origin: 'https://app.example.com', 'x-spectro-key': 'spk_valid' },
+      payload: { version: 1, sentAt: Date.now(), items: [] },
+    });
+    expect(badEnvelope.statusCode).toBe(400);
+    expect(badEnvelope.headers['access-control-expose-headers']).toBe('Retry-After');
+
+    const unauthorized = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { origin: 'https://app.example.com', 'x-spectro-key': 'spk_invalid' },
+      payload: writeKeyEnvelope([{ id: '01994f34-b106-79a3-9865-d835ac0347c1' }]),
+    });
+    expect(unauthorized.statusCode).toBe(401);
+    expect(unauthorized.headers['access-control-expose-headers']).toBe('Retry-After');
+
+    const deniedOrigin = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { origin: 'https://attacker.example', 'x-spectro-key': 'spk_valid' },
+      payload: writeKeyEnvelope([{ id: '01994f34-b106-79a3-9865-d835ac0347c2' }]),
+    });
+    expect(deniedOrigin.statusCode).toBe(403);
+    expect(deniedOrigin.json()).toMatchObject({ error: { code: 'origin_denied' } });
+    expect(deniedOrigin.headers['access-control-expose-headers']).toBe('Retry-After');
+
+    const scopeMismatch = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { origin: 'https://app.example.com', 'x-spectro-key': 'spk_valid' },
+      payload: writeKeyEnvelope([
+        { id: '01994f34-b106-79a3-9865-d835ac0347c3', projectId: 'prj_other' },
+      ]),
+    });
+    expect(scopeMismatch.statusCode).toBe(403);
+    expect(scopeMismatch.json()).toMatchObject({ error: { code: 'project_scope_mismatch' } });
+    expect(scopeMismatch.headers['access-control-expose-headers']).toBe('Retry-After');
+
+    const oversizedProperties = Object.fromEntries(
+      Array.from({ length: 40 }, (_, index) => [`k${index}`, 'x'.repeat(2_000)]),
+    );
+    const oversizedEvent = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { origin: 'https://app.example.com', 'x-spectro-key': 'spk_valid' },
+      payload: {
+        version: 1,
+        sentAt: Date.now(),
+        items: [
+          {
+            type: 'event',
+            payload: {
+              id: '01994f34-b106-79a3-9865-d835ac0347c4',
+              type: 'custom',
+              name: 'oversized_event',
+              version: 1,
+              timestamp: Date.now(),
+              context: {
+                sdk: { name: '@spectro/browser', version: '0.1.0' },
+                project: { id: 'prj_checkout' },
+                environment: 'production',
+              },
+              payload: { properties: oversizedProperties },
+            },
+          },
+        ],
+      },
+    });
+    expect(oversizedEvent.statusCode).toBe(413);
+    expect(oversizedEvent.json()).toMatchObject({ error: { code: 'event_too_large' } });
+    expect(oversizedEvent.headers['access-control-expose-headers']).toBe('Retry-After');
+
+    const oversizedBody = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: {
+        origin: 'https://app.example.com',
+        'x-spectro-key': 'spk_valid',
+        'content-type': 'application/json',
+      },
+      payload: JSON.stringify({ pad: 'a'.repeat(1_100_000) }),
+    });
+    expect(oversizedBody.statusCode).toBe(413);
+    expect(oversizedBody.headers['access-control-expose-headers']).toBe('Retry-After');
+
+    const authUnavailable = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { origin: 'https://app.example.com', 'x-spectro-key': 'spk_throw' },
+      payload: writeKeyEnvelope([{ id: '01994f34-b106-79a3-9865-d835ac0347c5' }]),
+    });
+    expect(authUnavailable.statusCode).toBe(503);
+    expect(authUnavailable.headers['access-control-expose-headers']).toBe('Retry-After');
+
+    const failingStoreApp = createIngestApp({
+      writeKeyAuthorizer: {
+        async authorize() {
+          return {
+            writeKeyId: 'key_checkout_production',
+            projectId: 'prj_checkout',
+            environment: 'production',
+            allowedOrigins: ['https://app.example.com'],
+          };
+        },
+      },
+      store: {
+        async append() {
+          throw new Error('broker-down');
+        },
+      },
+    });
+    apps.push(failingStoreApp);
+    const admissionUnavailable = await failingStoreApp.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { origin: 'https://app.example.com', 'x-spectro-key': 'spk_valid' },
+      payload: writeKeyEnvelope([{ id: '01994f34-b106-79a3-9865-d835ac0347c6' }]),
+    });
+    expect(admissionUnavailable.statusCode).toBe(503);
+    expect(admissionUnavailable.headers['access-control-expose-headers']).toBe('Retry-After');
+
+    expect(store.all()).toHaveLength(1);
+  });
+
+  it('exposes Retry-After only for allowed origins in fixed apiKey mode', async () => {
+    const append = vi.fn<() => Promise<void>>(async () => undefined);
+    const app = createIngestApp({
+      apiKey: 'sp_test',
+      allowedOrigins: ['https://allowed.example'],
+      store: { append },
+    });
+    apps.push(app);
+
+    const allowedPreflight = await app.inject({
+      method: 'OPTIONS',
+      url: '/v1/envelope',
+      headers: {
+        origin: 'https://allowed.example',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'content-type, x-spectro-key',
+      },
+    });
+    expect(allowedPreflight.statusCode).toBe(204);
+    expect(allowedPreflight.headers['access-control-allow-origin']).toBe('https://allowed.example');
+    expect(allowedPreflight.headers['access-control-expose-headers']).toBe('Retry-After');
+    expect(allowedPreflight.headers['retry-after']).toBeUndefined();
+    expect(append).not.toHaveBeenCalled();
+
+    const disallowed = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { origin: 'https://blocked.example', 'x-spectro-key': 'sp_test' },
+      payload: writeKeyEnvelope([{ id: '01994f34-b106-79a3-9865-d835ac0347c7' }]),
+    });
+    expect(disallowed.headers['access-control-allow-origin']).toBeUndefined();
+    expect(disallowed.headers['access-control-expose-headers']).toBeUndefined();
+  });
 });

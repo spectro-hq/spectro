@@ -26,7 +26,7 @@ import type {
 import { v7 as uuidv7 } from 'uuid';
 
 import { createEventContext } from './context.js';
-import { SpectroValidationError } from './errors.js';
+import { SpectroTransportError, SpectroValidationError } from './errors.js';
 import { normalizeProperties } from './normalize.js';
 import { EventQueue } from './queue.js';
 import { samplingCategory, shouldSample, validateSamplingOptions } from './sampling.js';
@@ -35,6 +35,9 @@ import type { Transport } from './transport.js';
 
 export interface SpectroClientRuntimeOptions {
   durableQueue?: DurableEventQueue;
+  canSend?: (options: FlushOptions) => boolean;
+  maxEventAgeMs?: number;
+  storedAt?: (eventId: string) => number | undefined;
   onImmediateEvent?: () => void;
   onBatchReady?: () => void;
   onTransportFailure?: (error: unknown, options: FlushOptions) => void;
@@ -86,7 +89,7 @@ function captureSnapshot(event: SpectroEvent): CaptureInput {
 export class SpectroClient implements SpectroClientPublic {
   readonly #options: SpectroClientOptions;
   #contextOverrides: ClientContextInput = {};
-  readonly #queue = new EventQueue();
+  readonly #queue: EventQueue;
   readonly #transport: Transport;
   readonly #runtime: SpectroClientRuntimeOptions;
   readonly #scope: EventQueueScope;
@@ -94,6 +97,7 @@ export class SpectroClient implements SpectroClientPublic {
   #persistenceWrites: Promise<void> = Promise.resolve();
   #flushInFlight: Promise<FlushResult> | undefined;
   #followUpOptions: FlushOptions | undefined;
+  #lastFlushRetryableFailure = false;
 
   constructor(
     options: SpectroClientOptions,
@@ -109,8 +113,26 @@ export class SpectroClient implements SpectroClientPublic {
     this.#options = options;
     this.#transport = transport;
     this.#runtime = runtime;
+    this.#queue = new EventQueue(runtime.maxEventAgeMs);
     this.#scope = { projectId: options.projectId, environment: options.environment };
     this.#ready = this.#restoreQueue();
+  }
+
+  get queueSize(): number {
+    return this.#queue.size;
+  }
+
+  pruneExpired(): number {
+    const expired = this.#queue.pruneExpired();
+    if (expired.dropped > 0) {
+      this.#report(new Error(`Spectro dropped ${expired.dropped} expired event(s) after 24 hours`));
+      this.#removePersisted(
+        expired.droppedRecords
+          .filter(({ priority }) => priority === 'immediate')
+          .map(({ event }) => event.id),
+      );
+    }
+    return this.#queue.size;
   }
 
   getContext(): EventContext {
@@ -229,6 +251,8 @@ export class SpectroClient implements SpectroClientPublic {
         this.#followUpOptions = undefined;
         if (followUp === undefined) return result;
         if (result.remaining === 0) return result;
+        if (this.#lastFlushRetryableFailure) return result;
+        if (this.#runtime.canSend?.(followUp) === false) return result;
         return this.flush(followUp);
       });
     }
@@ -242,8 +266,13 @@ export class SpectroClient implements SpectroClientPublic {
   }
 
   async #flushOnce(options: FlushOptions): Promise<FlushResult> {
+    this.#lastFlushRetryableFailure = false;
     await this.#ready;
     await this.#persistenceWrites;
+    this.pruneExpired();
+    if (this.#runtime.canSend?.(options) === false) {
+      return { sent: 0, remaining: this.#queue.size };
+    }
     const maximumBytes = options.keepalive ? MAX_KEEPALIVE_ENVELOPE_BYTES : undefined;
     const records = this.#queue.drain(100, maximumBytes, options.priority);
     if (records.length === 0) {
@@ -258,14 +287,29 @@ export class SpectroClient implements SpectroClientPublic {
 
     try {
       const result = await this.#transport.send(envelope, options);
+      const recordIds = records.map(({ event }) => event.id);
+      this.#queue.acknowledge(recordIds);
       await this.#runtime.durableQueue
-        ?.remove(
-          this.#scope,
-          records.map(({ event }) => event.id),
-        )
+        ?.remove(this.#scope, recordIds)
         .catch((error: unknown) => this.#report(error));
       return { sent: result.accepted, remaining: this.#queue.size };
     } catch (error) {
+      const isPermanent =
+        error instanceof SpectroTransportError && error.classification === 'permanent';
+      if (isPermanent) {
+        this.#queue.discard(records.map(({ event }) => event.id));
+        const immediateIds = records
+          .filter(({ priority }) => priority === 'immediate')
+          .map(({ event }) => event.id);
+        if (immediateIds.length > 0) {
+          await this.#runtime.durableQueue
+            ?.remove(this.#scope, immediateIds)
+            .catch((removeError: unknown) => this.#report(removeError));
+        }
+        this.#report(error);
+        return { sent: 0, remaining: this.#queue.size };
+      }
+      this.#lastFlushRetryableFailure = true;
       const failure = this.#queue.retry(records);
       if (failure.dropped > 0) {
         this.#report(
@@ -293,7 +337,7 @@ export class SpectroClient implements SpectroClientPublic {
         const result = validateEvent(event);
         return result.success && serializedByteLength(result.data) <= MAX_EVENT_BYTES;
       });
-      const restored = this.#queue.restore(valid);
+      const restored = this.#queue.restore(valid, this.#runtime.storedAt);
       if (restored < valid.length) {
         this.#report(
           new Error(`Spectro could only restore ${restored} of ${valid.length} queued event(s)`),

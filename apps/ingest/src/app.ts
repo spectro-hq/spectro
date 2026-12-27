@@ -45,6 +45,7 @@ export function createIngestApp(options: IngestAppOptions): FastifyInstance {
         : true,
     methods: ['POST', 'OPTIONS'],
     allowedHeaders: ['content-type', 'x-spectro-key'],
+    exposedHeaders: ['Retry-After'],
   });
 
   app.get('/health', async () => ({ service: 'spectro-ingest', status: 'ok' }));

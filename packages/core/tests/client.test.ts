@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Envelope } from '@spectro/protocol';
 import type {
@@ -8,7 +8,16 @@ import type {
   QueuedEventRecord,
 } from '@spectro/types';
 
-import { SpectroClient, SpectroValidationError, type Transport } from '../src/index.js';
+import {
+  SpectroClient,
+  SpectroTransportError,
+  SpectroValidationError,
+  type Transport,
+} from '../src/index.js';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 class MemoryTransport implements Transport {
   envelopes: Envelope[] = [];
@@ -293,5 +302,227 @@ describe('SpectroClient', () => {
     const events = transport.envelopes[0]?.items.map((item) => item.payload);
     expect(events?.[0]?.context.page?.id).toBe('page_previous');
     expect(events?.[1]?.context.page?.id).toBe('page_current');
+  });
+
+  it.each([400, 401, 403, 409, 413])(
+    'removes only the rejected batch on permanent HTTP %i without triggering retry backoff',
+    async (status) => {
+      const errors: Error[] = [];
+      const failures: unknown[] = [];
+      const durableQueue = new MemoryDurableQueue();
+      const accepted: string[] = [];
+      let rejectNext = true;
+      const transport: Transport = {
+        async send(envelope) {
+          if (rejectNext) {
+            rejectNext = false;
+            throw new SpectroTransportError(
+              `Spectro ingestion rejected the envelope with HTTP ${status}`,
+              { status, code: 'permanent_rejection', classification: 'permanent' },
+            );
+          }
+          accepted.push(...envelope.items.map((item) => item.payload.id));
+          return { accepted: envelope.items.length };
+        },
+      };
+      const client = new SpectroClient(
+        {
+          projectId: 'prj_checkout',
+          apiKey: 'sp_local_dev',
+          environment: 'production',
+          endpoint: 'http://localhost:4401',
+          session: { id: 'ses_01' },
+          onError: (error) => errors.push(error),
+        },
+        transport,
+        {
+          durableQueue,
+          onTransportFailure: (error) => failures.push(error),
+        },
+      );
+
+      const urgentId = client.capture(
+        {
+          type: 'error',
+          name: 'runtime_error',
+          payload: { mechanism: 'runtime', message: 'boom', handled: false },
+        },
+        { priority: 'immediate' },
+      );
+      const unrelatedBatchId = client.track('unrelated_event');
+      expect(urgentId).toBeDefined();
+      expect(unrelatedBatchId).toBeDefined();
+
+      await expect(client.flush({ priority: 'immediate' })).resolves.toEqual({
+        sent: 0,
+        remaining: 1,
+      });
+      expect(durableQueue.records).toEqual([]);
+      expect(failures).toHaveLength(0);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toBeInstanceOf(SpectroTransportError);
+
+      await expect(client.flush()).resolves.toEqual({ sent: 1, remaining: 0 });
+      expect(accepted).toEqual([unrelatedBatchId]);
+    },
+  );
+
+  it('restores identical ordered event IDs and enforces the 8-attempt ceiling on retryable failures', async () => {
+    const errors: Error[] = [];
+    const seenIds: string[][] = [];
+    const durableQueue = new MemoryDurableQueue();
+    const transport: Transport = {
+      async send(envelope) {
+        seenIds.push(envelope.items.map((item) => item.payload.id));
+        throw new SpectroTransportError('Spectro ingestion rejected the envelope with HTTP 503', {
+          status: 503,
+          classification: 'retryable',
+        });
+      },
+    };
+    const client = new SpectroClient(
+      {
+        projectId: 'prj_checkout',
+        apiKey: 'sp_local_dev',
+        environment: 'production',
+        endpoint: 'http://localhost:4401',
+        onError: (error) => errors.push(error),
+      },
+      transport,
+      { durableQueue },
+    );
+
+    const first = client.capture(
+      {
+        type: 'error',
+        name: 'runtime_error',
+        payload: { mechanism: 'runtime', message: 'first', handled: false },
+      },
+      { priority: 'immediate' },
+    );
+    const second = client.capture(
+      {
+        type: 'error',
+        name: 'runtime_error',
+        payload: { mechanism: 'runtime', message: 'second', handled: false },
+      },
+      { priority: 'immediate' },
+    );
+
+    for (let attempt = 1; attempt <= 7; attempt += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- exercise sequential retry attempts.
+      const result = await client.flush({ priority: 'immediate' });
+      expect(result).toEqual({ sent: 0, remaining: 2 });
+    }
+    const finalResult = await client.flush({ priority: 'immediate' });
+    expect(finalResult).toEqual({ sent: 0, remaining: 0 });
+    expect(seenIds).toHaveLength(8);
+    for (const batch of seenIds) expect(batch).toEqual([first, second]);
+    expect(durableQueue.records).toEqual([]);
+    expect(errors.some((error) => error.message.includes('stopped retrying 2 event(s)'))).toBe(
+      true,
+    );
+  });
+
+  it('prevents queued follow-up flushes from firing immediately after a retryable failure', async () => {
+    let calls = 0;
+    let releaseFirst!: () => void;
+    const firstInFlight = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const transport: Transport = {
+      async send() {
+        calls += 1;
+        await firstInFlight;
+        throw new SpectroTransportError('rate limited', {
+          status: 429,
+          code: 'rate_limited',
+          retryAfterMs: 10_000,
+          classification: 'retryable_with_delay',
+        });
+      },
+    };
+    const client = createClient(transport);
+    client.track('event_one');
+    client.track('event_two');
+
+    const firstFlush = client.flush();
+    const followUp = client.flush({ keepalive: true });
+    releaseFirst();
+
+    await expect(firstFlush).resolves.toEqual({ sent: 0, remaining: 2 });
+    await expect(followUp).resolves.toEqual({ sent: 0, remaining: 2 });
+    expect(calls).toBe(1);
+  });
+
+  it('does not drain or send when canSend returns false', async () => {
+    let allowed = false;
+    const transport = new MemoryTransport();
+    const client = new SpectroClient(
+      {
+        projectId: 'prj_checkout',
+        apiKey: 'sp_local_dev',
+        environment: 'production',
+        endpoint: 'http://localhost:4401',
+      },
+      transport,
+      { canSend: () => allowed },
+    );
+    client.track('gated_event');
+
+    await expect(client.flush()).resolves.toEqual({ sent: 0, remaining: 1 });
+    expect(transport.envelopes).toHaveLength(0);
+
+    allowed = true;
+    await expect(client.flush()).resolves.toEqual({ sent: 1, remaining: 0 });
+    expect(transport.envelopes).toHaveLength(1);
+  });
+
+  it('prunes expired events after 24 hours from memory and durable queue', async () => {
+    vi.useFakeTimers();
+    const start = Date.UTC(2026, 11, 27, 0, 0, 0);
+    vi.setSystemTime(start);
+    const errors: Error[] = [];
+    const durableQueue = new MemoryDurableQueue();
+    const transport = new MemoryTransport();
+    const client = new SpectroClient(
+      {
+        projectId: 'prj_checkout',
+        apiKey: 'sp_local_dev',
+        environment: 'production',
+        endpoint: 'http://localhost:4401',
+        onError: (error) => errors.push(error),
+      },
+      transport,
+      { durableQueue },
+    );
+
+    client.capture(
+      {
+        type: 'error',
+        name: 'runtime_error',
+        payload: { mechanism: 'runtime', message: 'expires', handled: false },
+      },
+      { priority: 'immediate' },
+    );
+    await client.flush({ priority: 'immediate' });
+    expect(transport.envelopes).toHaveLength(1);
+
+    client.capture(
+      {
+        type: 'error',
+        name: 'runtime_error',
+        payload: { mechanism: 'runtime', message: 'stale_urgent', handled: false },
+      },
+      { priority: 'immediate' },
+    );
+    await Promise.resolve();
+    vi.setSystemTime(start + 24 * 60 * 60 * 1_000);
+
+    expect(client.pruneExpired()).toBe(0);
+    await expect(client.flush()).resolves.toEqual({ sent: 0, remaining: 0 });
+    expect(transport.envelopes).toHaveLength(1);
+    expect(durableQueue.records).toEqual([]);
+    expect(errors.some((error) => error.message.includes('dropped 1 expired event(s)'))).toBe(true);
   });
 });

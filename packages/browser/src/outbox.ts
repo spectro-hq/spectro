@@ -84,12 +84,17 @@ export class IndexedDbEventOutbox implements DurableEventQueue {
   readonly #maxEvents: number;
   readonly #maxBytes: number;
   readonly #ttlMs: number;
+  readonly #storedAt = new Map<string, number>();
   #database: Promise<IDBDatabase> | undefined;
 
   constructor(options: IndexedDbOutboxOptions = {}) {
     this.#maxEvents = boundedLimit(options.maxEvents, DEFAULT_MAX_EVENTS, DEFAULT_MAX_EVENTS);
     this.#maxBytes = boundedLimit(options.maxBytes, DEFAULT_MAX_BYTES, DEFAULT_MAX_BYTES);
     this.#ttlMs = boundedLimit(options.ttlMs, DEFAULT_TTL_MS, DEFAULT_TTL_MS);
+  }
+
+  getStoredAt(scope: EventQueueScope, eventId: string): number | undefined {
+    return this.#storedAt.get(`${scopeKey(scope)}:${eventId}`);
   }
 
   async load(scope: EventQueueScope): Promise<readonly QueuedEventRecord[]> {
@@ -109,8 +114,14 @@ export class IndexedDbEventOutbox implements DurableEventQueue {
         record.storedAt + this.#ttlMs > now &&
         record.attempts < MAX_ATTEMPTS,
     );
+    const validKeys = new Set(valid.map((record) => record.key));
     for (const record of records) {
-      if (!valid.some((candidate) => candidate.key === record.key)) store.delete(record.key);
+      if (!validKeys.has(record.key)) {
+        store.delete(record.key);
+        this.#storedAt.delete(record.key);
+      } else {
+        this.#storedAt.set(record.key, record.storedAt);
+      }
     }
     await completion;
     return ordered(valid, (left, right) => left.event.timestamp - right.event.timestamp).map(
@@ -161,9 +172,15 @@ export class IndexedDbEventOutbox implements DurableEventQueue {
     }
     const retainedKeys = new Set(retained.map((record) => record.key));
     for (const record of existing) {
-      if (!retainedKeys.has(record.key)) store.delete(record.key);
+      if (!retainedKeys.has(record.key)) {
+        store.delete(record.key);
+        this.#storedAt.delete(record.key);
+      }
     }
-    for (const record of retained) store.put(record);
+    for (const record of retained) {
+      store.put(record);
+      this.#storedAt.set(record.key, record.storedAt);
+    }
     await completion;
     return Math.max(0, candidates.length - retained.length);
   }
@@ -175,7 +192,11 @@ export class IndexedDbEventOutbox implements DurableEventQueue {
     const completion = transactionResult(transaction);
     const store = transaction.objectStore(OBJECT_STORE_NAME);
     const key = scopeKey(scope);
-    for (const eventId of eventIds) store.delete(`${key}:${eventId}`);
+    for (const eventId of eventIds) {
+      const recordKey = `${key}:${eventId}`;
+      store.delete(recordKey);
+      this.#storedAt.delete(recordKey);
+    }
     await completion;
   }
 

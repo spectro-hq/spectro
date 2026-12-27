@@ -32,7 +32,8 @@
     "build": "tsc -b && node scripts/generate-standalone-validators.mjs && vite build --config vite.standalone.config.ts",
     "check": "tsc -b --pretty false && tsc -p tsconfig.check.json --pretty false",
     "test": "vitest run --exclude 'dist/**'",
-    "test:react-adapter": "node scripts/verify-react-adapter.mjs"
+    "test:react-adapter": "node scripts/verify-react-adapter.mjs",
+    "test:retry-cors": "node scripts/verify-retry-cors.mjs"
   },
   "dependencies": {
     "@spectro/core": "workspace:*",
