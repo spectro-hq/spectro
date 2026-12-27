@@ -117,6 +117,46 @@ AS $$
       WHERE project = p_project AND environment = p_environment
     ) > 1
     UNION ALL
+    SELECT 'write_key_scope_missing'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.write_keys k
+      WHERE k.project = p_project AND k.environment = p_environment
+        AND NOT EXISTS (
+          SELECT 1 FROM quota.scope_recovery s
+          WHERE s.project = k.project AND s.environment = k.environment
+        )
+    )
+    UNION ALL
+    SELECT 'scope_write_key_missing'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.scope_recovery s
+      WHERE s.project = p_project AND s.environment = p_environment
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM quota.write_keys k
+      WHERE k.project = p_project AND k.environment = p_environment
+    )
+    UNION ALL
+    SELECT 'write_key_policy_missing'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.write_keys k
+      WHERE k.project = p_project AND k.environment = p_environment
+        AND NOT EXISTS (
+          SELECT 1 FROM quota.policies p
+          WHERE p.project = k.project
+        )
+    )
+    UNION ALL
+    SELECT 'scope_policy_missing'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.scope_recovery s
+      WHERE s.project = p_project AND s.environment = p_environment
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM quota.policies p
+      WHERE p.project = p_project
+    )
+    UNION ALL
     SELECT 'duplicate_submission'
     WHERE EXISTS (
       SELECT 1 FROM quota.submissions
@@ -332,6 +372,61 @@ AS $$
         AND (c.project <> s.project OR c.environment <> s.environment)
     )
     UNION ALL
+    SELECT 'cycle_attempt_missing'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.cycles c
+      WHERE c.project = p_project AND c.environment = p_environment
+        AND (
+          c.fence < 1
+          OR NOT EXISTS (
+            SELECT 1 FROM quota.attempts a
+            WHERE a.cycle_id = c.cycle_id AND a.fence = c.fence
+          )
+        )
+    )
+    UNION ALL
+    -- quota.attempts has no project/environment column. Orphan attempts whose
+    -- cycle_id is missing (possible only via FK bypass) cannot be attributed to
+    -- a scope here; the global manifest_rows covers every attempt row, while
+    -- scope digests/faults join attempts through quota.cycles.
+    SELECT 'cycle_attempt_duplicate'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.cycles c
+      WHERE c.project = p_project AND c.environment = p_environment
+        AND (
+          SELECT count(*) FROM quota.attempts a WHERE a.cycle_id = c.cycle_id
+        ) <> (
+          SELECT count(DISTINCT a.fence) FROM quota.attempts a WHERE a.cycle_id = c.cycle_id
+        )
+    )
+    UNION ALL
+    SELECT 'cycle_attempt_gap'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.cycles c
+      WHERE c.project = p_project AND c.environment = p_environment
+        AND (
+          (SELECT count(DISTINCT a.fence) FROM quota.attempts a WHERE a.cycle_id = c.cycle_id) <> c.fence
+          OR EXISTS (
+            SELECT 1 FROM quota.attempts a
+            WHERE a.cycle_id = c.cycle_id AND (a.fence < 1 OR a.fence > c.fence)
+          )
+        )
+    )
+    UNION ALL
+    SELECT 'cycle_attempt_history_mismatch'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.cycles c
+      WHERE c.project = p_project AND c.environment = p_environment
+        AND (
+          (SELECT count(*) FROM quota.attempts a WHERE a.cycle_id = c.cycle_id) <> c.fence
+          OR (SELECT count(DISTINCT a.fence) FROM quota.attempts a WHERE a.cycle_id = c.cycle_id) <> c.fence
+          OR EXISTS (
+            SELECT 1 FROM quota.attempts a
+            WHERE a.cycle_id = c.cycle_id AND (a.fence < 1 OR a.fence > c.fence)
+          )
+        )
+    )
+    UNION ALL
     SELECT 'store_without_identity'
     WHERE EXISTS (
       SELECT 1 FROM quota.event_store s
@@ -382,6 +477,14 @@ AS $$
       GROUP BY project, period_start HAVING count(*) > 1
     )
     UNION ALL
+    SELECT 'missing_project_policy'
+    WHERE EXISTS (
+      SELECT 1 FROM quota.scope_recovery s WHERE s.project = p_project
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM quota.policies p WHERE p.project = p_project
+    )
+    UNION ALL
     SELECT 'project_usage_mismatch'
     WHERE EXISTS (
       SELECT 1
@@ -428,6 +531,25 @@ AS $$
       FROM quota.scope_recovery
       WHERE project = p_project AND environment = p_environment
     ) r
+    UNION ALL
+    SELECT 'write_key|' || to_jsonb(k)::text
+    FROM (
+      SELECT key_id, project, environment, active
+      FROM quota.write_keys
+      WHERE project = p_project AND environment = p_environment
+    ) k
+    UNION ALL
+    SELECT 'policy|' || to_jsonb(pol)::text
+    FROM (
+      SELECT project, monthly_events, monthly_bytes,
+        key_event_capacity, key_event_refill,
+        project_event_capacity, project_event_refill,
+        key_byte_capacity, key_byte_refill,
+        project_byte_capacity, project_byte_refill,
+        current_digest_version
+      FROM quota.policies
+      WHERE project = p_project
+    ) pol
     UNION ALL
     SELECT 'submission|' || to_jsonb(s)::text
     FROM (
@@ -725,10 +847,25 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION quota.processor_apply(text, text, uuid[], jsonb[], jsonb[], bigint) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION quota.manifest_rows(p_fault text DEFAULT 'complete')
 RETURNS SETOF text
 LANGUAGE sql
 AS $$
+  SELECT 'scope|' || row_to_json(s)::text FROM (
+    SELECT project, environment, is_open, required_key_versions
+    FROM quota.scope_recovery ORDER BY project, environment
+  ) s
+  UNION ALL
+  SELECT 'policy|' || row_to_json(p)::text FROM (
+    SELECT * FROM quota.policies ORDER BY project
+  ) p
+  UNION ALL
+  SELECT 'write_key|' || row_to_json(k)::text FROM (
+    SELECT * FROM quota.write_keys ORDER BY key_id
+  ) k
+  UNION ALL
   SELECT 'usage|' || row_to_json(u)::text FROM (
     SELECT * FROM quota.project_usage ORDER BY project, period_start
   ) u

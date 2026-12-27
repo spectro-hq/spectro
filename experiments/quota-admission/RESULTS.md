@@ -198,7 +198,7 @@ ok - independent minimum revision rejects correctly signed old policy
 ok - modified recovery policy fails authentication
 ```
 
-Limits: this is implementation self-verification in the synthetic PostgreSQL prototype, without independent review or reproduction. `visible_count` and the other definer functions remain owned by the prototype superuser; dedicated least-privilege owner roles, full schema-function ACL hardening beyond `visible_count`, and production role boundaries were not designed or tested. No production code, service, migration, deployment, online shadow, or external data was touched.
+Limits: this is implementation self-verification in the synthetic PostgreSQL prototype, without independent review or reproduction. At this baseline `visible_count` was the only hardened definer function; the later `f7d3223` scope QA follow-up revoked `PUBLIC` execute on all seven `SECURITY DEFINER` functions (see below). Dedicated least-privilege owner roles and production role boundaries were not designed or tested. No production code, service, migration, deployment, online shadow, or external data was touched.
 
 ## Restore permissions, raw-open fixture, and cross-cluster role absence
 
@@ -260,7 +260,7 @@ The final suite exited **0** with `PASS - all isolated synthetic quota admission
         220 |   223 |     23 |       26 |                1 |         147456 |      90112
 ```
 
-Observed restore/ACL/cross-cluster output (archive bytes and concurrent fixture hashes can vary; the mapping manifest and ACL snapshot hashes were identical across the two final runs):
+Observed restore/ACL/cross-cluster output at the `4d2ab49` baseline (pre-`f7d3223`, archive bytes and concurrent fixture hashes can vary; the mapping manifest and ACL snapshot hashes were identical across the two runs at that baseline):
 
 ```text
 pg_dump mapping archive bytes: 99630
@@ -291,7 +291,7 @@ ok - partial fixture restore without role keeps open scopes and exposes an event
 ok - pre-provisioning quota_caller permits atomic mapping restore on a fresh cluster with preserved ACLs
 ```
 
-Permission probe observations from `test_restore_permissions.sql` (all inside rolled-back transactions or rolled-back role creation):
+Permission probe observations at the `4d2ab49` baseline (pre-`f7d3223`, all inside rolled-back transactions or rolled-back role creation):
 
 ```text
 ok - quota schema is not usable by PUBLIC
@@ -311,7 +311,7 @@ ok - observed exposure: schema-usage-only role reaches PUBLIC-executable SECURIT
 ok - schema-usage-only role denied invoker open_restored_scope by table ACL
 ```
 
-Limits: this is implementation self-verification in the synthetic PostgreSQL prototype, without independent review or reproduction. Raw `pg_restore` preserves open scopes; the manual harness closure is not an automatic fail-closed restore mechanism. The fresh-cluster control is a second `initdb` cluster inside the same disposable container (separate catalogs/socket), not an independent container, host, or failure domain. The `PUBLIC` execute exposure on the other 28 functions, including SECURITY DEFINER functions, is recorded only; no ACL hardening or permission expansion was added in this pass. `quota_caller` is cluster-global and must be provisioned before an atomic restore into a fresh cluster. No production code, service, migration, deployment, online shadow, or external data was touched; cross-store PostgreSQL/ClickHouse/JetStream checkpoint recovery remains unverified.
+Limits: this is implementation self-verification in the synthetic PostgreSQL prototype, without independent review or reproduction. Raw `pg_restore` preserves open scopes; the manual harness closure is not an automatic fail-closed restore mechanism. The fresh-cluster control is a second `initdb` cluster inside the same disposable container (separate catalogs/socket), not an independent container, host, or failure domain. At this earlier baseline the `PUBLIC` execute exposure on the then-non-revoked functions was recorded only; the later `f7d3223` scope QA fix revoked `PUBLIC` execute on all `SECURITY DEFINER` functions and added the mutation regression (see below). `quota_caller` is cluster-global and must be provisioned before an atomic restore into a fresh cluster. No production code, service, migration, deployment, online shadow, or external data was touched; cross-store PostgreSQL/ClickHouse/JetStream checkpoint recovery remains unverified.
 
 ## Duplicate-UUID rejection and timezone-independent monthly retry_after
 
@@ -406,23 +406,138 @@ ok - raw pg_restore preserves 20 open scopes without automatic closure
 
 Limits: implementation self-verification in the synthetic PostgreSQL prototype only, without independent review or reproduction. The Event Protocol schema still permits repeated item UUIDs and was not changed; rejection is a prototype admission contract only and production ingestion/processor behavior remains undecided. Direct `processor_apply` calls with repeated IDs were not tested. Timezone coverage is limited to `retry_after` month-end arithmetic and `period_for` in synthetic sessions. No production code, service, migration, deployment, online shadow, enforcement, or external data was touched; cross-store PostgreSQL/ClickHouse/JetStream checkpoint recovery remains unverified.
 
+## Scope QA fixes at f7d3223: definer permissions, key/policy scope, and attempt integrity
+
+- Date: 2026-12-27
+- Baseline: `f7d3223fb9f835707c484833ba73914920dd2eb6`
+- Command: `./experiments/quota-admission/run.sh`
+- Database: PostgreSQL 18.6 from local `postgres:18-alpine` (`sha256:6def1cb8d5ffa3443c527419cc13f395ab328c27bf90fcb1e80831aae4103bc3`)
+- Isolation: fresh `--network none --read-only` container, read-only root, tmpfs `/tmp`, 2 CPUs, 1 GiB, no host mounts, no credentials; synthetic fixtures only. No production code, schema migration, service, deployment, online shadow, enforcement, deletion, or registration was touched.
+
+Independent QA at `f7d3223` reported three scope-prototype gaps. They were independently reproduced in a fresh disposable synthetic container before any code change using a temporary SQL probe over the same four-scope mapping fixture:
+
+1. **Definer permission gap:** a synthetic role with only `USAGE ON SCHEMA quota` could call `PUBLIC`-executable `SECURITY DEFINER` `quota.processor_apply` on an open clean scope and mutate `event_store`. Raw pre-fix probe output:
+
+```text
+open_result: open
+before_payload_md5: 25ecb832fcc7a6616017a2c8a47139ed
+before_processed_at_ms: 1768006800000
+processor_result: {"skipped": 0, "processed": 1}
+after_payload_md5: ef39bd5c5f87d574fffd9e3d141687df
+after_processed_at_ms: 1769817605000
+```
+
+2. **Write-key/policy scope gap:** moving `key_map_alpha_prod` from `prj_mapping_alpha/production` to `prj_mapping_beta/production` left both scopes with empty structural faults, unchanged checkpoint digests, unchanged manifest, and both `open_restored_scope` calls returning `open` even with pre-corruption expected manifests. Deleting the alpha policy likewise left faults/digest/manifest unchanged and the scope reopening. Raw pre-fix probe output:
+
+```text
+write-key remap: alpha faults={}, beta faults={}, alpha digest unchanged=t, beta digest unchanged=t, manifest unchanged=t
+write-key remap: open alpha with expected manifest=open, open beta with expected manifest=open
+missing policy: alpha scope faults={}, alpha project faults={}, digest changed=f, manifest changed=f
+missing policy: open alpha with expected manifest=open
+```
+
+3. **Attempt completeness gap:** deleting the alpha production attempt row left `scope_integrity_faults` empty; only the supplied expected checkpoint digest caught it (`open without expected manifest=open`, `open with expected manifest=quarantined`). The manifest changed because attempts were already hashed, but structural recovery without an expected digest reopened the scope. A QA follow-up on the first fix found that after dropping `attempts_pkey`, a `{1,1,3}` fence set with `cycles.fence = 3` still had `count(*) = 3` and all fences in range 1..3, so the count/range-only history check missed the missing fence 2 and duplicate fence 1 and reopened without an expected digest. Raw pre-fix probe output:
+
+```text
+missing attempt: alpha faults={}
+missing attempt: digest changed=t, manifest changed=t
+missing attempt: open without expected manifest=open
+missing attempt: open with expected manifest=quarantined
+```
+
+Minimal fixes in the isolated prototype:
+
+- **All `SECURITY DEFINER` privileges revoked from `PUBLIC`:** `recovery.sql` now revokes `PUBLIC` execute on `quota.processor_apply` and `fixtures.sql` revokes it on `quota.admit_fixture` and `quota.processor_fixture`, complementing the existing revokes on `admit`, `finish_attempt`, `reconcile_ack`, and `visible_count`. Explicit `quota_caller` grants remain; `test_restore_permissions.sql` asserts all seven definer functions have `PUBLIC` execute revoked and `quota_caller` retains execute. A schema-usage-only role is denied a valid-argument `processor_apply` call before body execution and the open-scope `event_store` row is unchanged. Invoker helpers remain bounded by table ACLs (`complete_fixture`, `open_restored_scope` probes denied).
+- **Write-key/policy/attempt structural coverage:** `scope_integrity_faults` adds `write_key_scope_missing`, `scope_write_key_missing`, `write_key_policy_missing`, `scope_policy_missing`, `cycle_attempt_missing`, `cycle_attempt_duplicate`, `cycle_attempt_gap`, and `cycle_attempt_history_mismatch`; `project_integrity_faults` adds `missing_project_policy`. Attempt history requires exactly one row per fence from 1 through `cycles.fence`: `cycle_attempt_duplicate` detects duplicate fence rows (via `count(*) <> count(DISTINCT fence)`), `cycle_attempt_gap` detects non-contiguous/out-of-range distinct fences, and `cycle_attempt_missing` still detects a missing latest fence or fence < 1. `quota.attempts` has no project/environment column, so an orphan attempt whose `cycle_id` is missing (via FK bypass) cannot be attributed to a scope by these checks or by the scope digest; only global `manifest_rows`/global manifest comparison covers all attempt rows. `scope_checkpoint_digest` now hashes scope `write_keys` rows and project `policies`; `manifest_rows` now includes `scope`, `policy`, and `write_key` rows alongside existing attempt rows. `open_restored_scope` already fails closed on any scope/project integrity fault before opening, so these observable faults quarantine with or without an optional expected digest.
+- **Regression controls:** `test_mapping_recovery.sql` adds rolled-back cases `missing_write_key`, `cross_project_write_key_remap`, `missing_policy`, `missing_attempt`, `duplicate_attempt_fence_set` (`{1,1,3}` after dropping `attempts_pkey`, cycle fence 3), and `noncontiguous_attempt_fence_set` (`{1,3}`, latest fence exists but fence 2 is missing), checking diagnostics, digest change, manifest change, quarantine, denial with unchanged mapping snapshots, and unaffected scopes. The duplicate regression explicitly asserts `cycle_attempt_missing` alone is false (latest fence 3 exists) while duplicate/gap/history faults catch the corruption. `mapping_snapshot` includes write_keys/policies. `test_restore_permissions.sql` adds the valid-argument mutation denial and unchanged-store assertions.
+
+Final isolated run after the duplicate/gap follow-up exited **0** with `PASS - all isolated synthetic quota admission and recovery checks passed`, 506 SQL `ok -` lines and 25 harness `ok -` lines (531 visible occurrences). Fixture database summary remained unchanged:
+
+```text
+ identities | links | cycles | attempts | uncertain_cycles | identity_bytes | link_bytes
+------------+-------+--------+----------+------------------+----------------+------------
+        220 |   223 |     23 |       26 |                1 |         147456 |      90112
+```
+
+Observed post-fix raw output (archive sizes and fixture-race hashes vary across runs; mapping manifest/ACL snapshot were stable across the repeated final runs):
+
+```text
+pg_dump mapping archive bytes: 105790 (varies slightly with archive metadata across runs)
+pg_dump archive bytes: 113005 (fixture archive bytes/manifest vary with concurrent race winners)
+fixture manifest example: ee274bfe7fee0512ef51b4cb94ae61a8469b56fc899753464a781309c8e590e6
+ok - mapping manifest survives real pg_dump/pg_restore with all scopes closed: efeaa8984a70ada18a4cf2f88a325dd077dc3077d8c1d70091f4bc7131908008
+ok - mapping schema, function, table and default ACLs survive dump/restore: 7530412137e013cb899b1d7c95197315b8286032da62aac71f01f7ee0b7febd6
+acl observation: {"schema_caller_usage": true, "schema_public_usage": false, "public_execute_functions": ["add_key", "add_policy", "apply_recovery_policy", "assert_denied", "assert_equal", "assert_project_fault", "assert_scope_denied", "assert_scope_fault", "assert_scope_open_clean", "assert_scope_quarantined", "check_known_answer", "complete_fixture", "fixture_event_id", "manifest_rows", "mapping_faults", "mapping_snapshot", "mark_tombstone", "open_restored_scope", "period_for", "project_faults", "project_integrity_faults", "refill_bucket", "retire_scope", "scope_checkpoint_digest", "scope_integrity_faults"], "revoked_public_execute_functions": ["admit", "admit_fixture", "finish_attempt", "processor_apply", "processor_fixture", "reconcile_ack", "visible_count"]}
+ok - PUBLIC execute is revoked on all SECURITY DEFINER functions
+ok - PUBLIC execute is revoked on admit, admit_fixture, finish_attempt, processor_apply, processor_fixture, reconcile_ack and visible_count
+ok - quota_caller retains explicit execute on all SECURITY DEFINER functions
+ok - schema-usage-only role denied processor_apply before body execution
+ok - schema-usage-only role denied valid-argument processor_apply mutation
+ok - schema-usage-only role denied admit_fixture because PUBLIC execute was revoked
+ok - schema-usage-only role denied processor_fixture because PUBLIC execute was revoked
+ok - schema-usage-only role denied invoker complete_fixture by table ACL
+ok - schema-usage-only role denied invoker open_restored_scope by table ACL
+ok - denied processor_apply attempt leaves open-scope event_store unchanged
+ok - missing write key reports empty key scope
+ok - cross-project write key remap leaves alpha production without a key
+ok - cross-project write key remap changes alpha checkpoint digest
+ok - cross-project write key remap changes beta checkpoint digest
+ok - cross-project write key remap changes global manifest
+ok - cross-project write key remap alpha production remained closed and quarantined
+ok - cross-project write key remap beta production with expected manifest remained closed and quarantined
+ok - missing policy reports scope policy gap
+ok - missing policy reports key policy gap
+ok - missing policy reports project policy gap
+ok - missing policy changes alpha production checkpoint digest
+ok - missing policy changes global manifest
+ok - missing policy alpha production remained closed and quarantined
+ok - missing policy alpha test shares project policy gap remained closed and quarantined
+ok - missing attempt reports missing latest attempt
+ok - missing attempt reports attempt history mismatch
+ok - missing attempt changes alpha checkpoint digest
+ok - missing attempt changes global manifest
+ok - missing attempt alpha production remained closed and quarantined
+ok - missing attempt alpha production denied admission, replay and visibility without side effects
+ok - duplicate fence set reports duplicate attempts
+ok - duplicate fence set reports non-contiguous attempts
+ok - duplicate fence set reports attempt history mismatch
+ok - duplicate fence set has latest fence 3 so latest-missing alone would miss it
+ok - duplicate fence set changes alpha checkpoint digest
+ok - duplicate fence set changes global manifest
+ok - duplicate fence set alpha production remained closed and quarantined
+ok - duplicate fence set alpha production denied admission, replay and visibility without side effects
+ok - non-contiguous fence set reports a gap
+ok - non-contiguous fence set reports history mismatch
+ok - non-contiguous fence set has no duplicate fences
+ok - non-contiguous fence set has latest fence 3
+ok - non-contiguous fence set changes alpha checkpoint digest
+ok - non-contiguous fence set changes global manifest
+ok - non-contiguous attempt fence set alpha production remained closed and quarantined
+ok - non-contiguous attempt fence set alpha production denied admission, replay and visibility without side effects
+ok - deterministic database manifest survives real pg_dump/pg_restore: ee274bfe7fee0512ef51b4cb94ae61a8469b56fc899753464a781309c8e590e6
+ok - restored mapping permission probes leave mapping rows and quota ACLs unchanged
+PASS - all isolated synthetic quota admission and recovery checks passed
+```
+
+Limits and fail-closed boundary: structural checks cover observable missing/duplicate/cross-scope references plus missing write-key/policy scope and missing/duplicate/non-contiguous attempt history; a write-key or policy remap that leaves every structural invariant satisfied (for example swapping keys between two scopes that both still have valid keys and policies) is **not** structurally detectable. It is detected only if the caller compares against a pre-tampering expected `scope_checkpoint_digest` or manifest captured outside the rollback domain; this prototype has **no authenticated trusted external storage or custody** for that value—the tests use synthetic caller-supplied expectations and must not be described as an existing trusted external material check. Without such an externally trusted expectation, the optional expected digest is absent and unobservable equal-looking substitutions are not claimed to be detected. `quota.attempts` has no scope column: an orphan attempt with a missing `cycle_id` (via FK bypass) cannot be attributed to any scope by `scope_integrity_faults` or the scope digest; only global `manifest_rows`/global manifest comparison covers all attempt rows, so no scope attribution is claimed for such orphans. Integrity checks run at recovery/open time, not continuously against privileged corruption after a scope is already open. No new architecture decision was required for this prototype hardening; ADR-067 remains Proposed, C0 owner acceptance, C1 intended host, C3 cross-store recovery, managed-key custody, and numeric budgets remain open.
+
 ## Failed development runs retained
 
 These failures occurred before the passing run; none was counted as evidence of correct behavior.
 
-| Failure                               | Actual diagnostic                                                                                                                           | Correction                                                                                                                                 |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Maximum-envelope generator field path | `TypeError: Cannot set properties of undefined (setting 'properties')`                                                                      | Used `event.payload.properties` for a direct event object.                                                                                 |
-| JSON fixture import                   | `invalid input syntax for type json ... Token "recoveryFloorMs" is invalid`                                                                 | Used CSV with a tab delimiter and an unused quote character so nested-policy backslashes survive `COPY`.                                   |
-| Retention seed type                   | `column "legacy_cutover_ms" is of type bigint but expression is of type text`                                                               | Cast the external integer text to `bigint`.                                                                                                |
-| SQL assertion conversion              | `cannot cast type bigint to jsonb`                                                                                                          | Replaced direct numeric casts with `to_jsonb(...)`.                                                                                        |
-| Released-time assertion               | `expected null, got <NULL>`                                                                                                                 | Asserted SQL `first_ms IS NULL` rather than confusing SQL NULL with JSON `null`.                                                           |
-| Expected-old-policy control           | `ERROR: syntax error at or near ":"`                                                                                                        | Moved psql-variable SQL from `-c` into `ON_ERROR_STOP` SQL files so the test reaches `stale_policy` and authentication checks.             |
-| Callback regression variable name     | `column reference "cycle_id" is ambiguous`                                                                                                  | Renamed/qualified PL/pgSQL test variables; reran the actual callback assertions.                                                           |
-| Recovery version-array validation     | `column "value" does not exist`                                                                                                             | Added explicit `unnest(...) AS version(value)` aliases.                                                                                    |
-| ACL snapshot query type               | `operator is not unique: unknown \|\| "char"` in `acl_snapshot`                                                                             | Cast `d.defaclobjtype::text` before concatenation.                                                                                         |
-| Boolean comparison output             | `test true = t` silently failed because `::text` boolean values render `true`/`false`, not `t`/`f`                                          | Compared `to_regclass` and privilege booleans against `true`/`false`.                                                                      |
-| Unauthorized role catalog assertion   | `assertion unauthorized role has no quota function privileges failed: expected 0, got 28` because `PUBLIC` grants appear as role privileges | Asserted no function grant beyond `PUBLIC` defaults plus non-executability of the four revoked functions; kept schema-level denial probes. |
+| Failure                               | Actual diagnostic                                                                                                                           | Correction                                                                                                                                                                                                             |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Maximum-envelope generator field path | `TypeError: Cannot set properties of undefined (setting 'properties')`                                                                      | Used `event.payload.properties` for a direct event object.                                                                                                                                                             |
+| JSON fixture import                   | `invalid input syntax for type json ... Token "recoveryFloorMs" is invalid`                                                                 | Used CSV with a tab delimiter and an unused quote character so nested-policy backslashes survive `COPY`.                                                                                                               |
+| Retention seed type                   | `column "legacy_cutover_ms" is of type bigint but expression is of type text`                                                               | Cast the external integer text to `bigint`.                                                                                                                                                                            |
+| SQL assertion conversion              | `cannot cast type bigint to jsonb`                                                                                                          | Replaced direct numeric casts with `to_jsonb(...)`.                                                                                                                                                                    |
+| Released-time assertion               | `expected null, got <NULL>`                                                                                                                 | Asserted SQL `first_ms IS NULL` rather than confusing SQL NULL with JSON `null`.                                                                                                                                       |
+| Expected-old-policy control           | `ERROR: syntax error at or near ":"`                                                                                                        | Moved psql-variable SQL from `-c` into `ON_ERROR_STOP` SQL files so the test reaches `stale_policy` and authentication checks.                                                                                         |
+| Callback regression variable name     | `column reference "cycle_id" is ambiguous`                                                                                                  | Renamed/qualified PL/pgSQL test variables; reran the actual callback assertions.                                                                                                                                       |
+| Recovery version-array validation     | `column "value" does not exist`                                                                                                             | Added explicit `unnest(...) AS version(value)` aliases.                                                                                                                                                                |
+| ACL snapshot query type               | `operator is not unique: unknown \|\| "char"` in `acl_snapshot`                                                                             | Cast `d.defaclobjtype::text` before concatenation.                                                                                                                                                                     |
+| Boolean comparison output             | `test true = t` silently failed because `::text` boolean values render `true`/`false`, not `t`/`f`                                          | Compared `to_regclass` and privilege booleans against `true`/`false`.                                                                                                                                                  |
+| Unauthorized role catalog assertion   | `assertion unauthorized role has no quota function privileges failed: expected 0, got 28` because `PUBLIC` grants appear as role privileges | Asserted no function grant beyond `PUBLIC` defaults plus non-executability of the four functions revoked at that baseline (later expanded to all seven `SECURITY DEFINER` functions); kept schema-level denial probes. |
 
 ## Verification boundaries
 
