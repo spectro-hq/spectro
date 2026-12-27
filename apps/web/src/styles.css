@@ -1376,8 +1376,7 @@ tbody tr.selected td:first-child {
   gap: 24px;
   align-items: center;
   margin-top: 14px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--hairline);
+  padding: 12px 0 16px;
 }
 
 .issue-summary > div,
@@ -1845,8 +1844,7 @@ tbody tr.selected td:first-child {
   gap: 24px;
   align-items: center;
   margin-top: 14px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--hairline);
+  padding: 12px 0 16px;
 }
 
 .performance-summary strong {
