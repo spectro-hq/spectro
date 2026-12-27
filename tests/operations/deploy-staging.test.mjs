@@ -60,10 +60,16 @@ test('deploy-staging.sh streams ordered ClickHouse migrations before rolling app
   assert.equal(syntax.status, 0, syntax.stderr);
 
   const script = readFileSync(new URL('../../scripts/deploy-staging.sh', import.meta.url), 'utf8');
+  const preflightIndex = script.indexOf('postgres-quota-preflight.sh');
   const pgMigrateIndex = script.indexOf('$compose run --rm --no-deps migrate');
   const chMigrateIndex = script.indexOf('docker exec -i spectro-staging-clickhouse-1');
   const rollIndex = script.indexOf('$compose up -d --no-deps --no-build --wait');
 
+  assert.ok(preflightIndex > 0, 'postgres quota preflight step missing');
+  assert.ok(
+    pgMigrateIndex > preflightIndex,
+    'postgres quota preflight must run before postgres migrate',
+  );
   assert.ok(pgMigrateIndex > 0, 'postgres migrate step missing');
   assert.ok(
     chMigrateIndex > pgMigrateIndex,

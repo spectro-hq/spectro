@@ -542,6 +542,8 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
   afterAll(async () => {
     await setQuotaMode('off');
     if (projectIds.length > 0) {
+      await sql`DELETE FROM quota.reconciliation_events WHERE cycle_id IN (SELECT cycle_id FROM quota.admission_reservations WHERE project_id IN ${sql(projectIds)})`;
+      await sql`DELETE FROM quota.admission_attempts WHERE cycle_id IN (SELECT cycle_id FROM quota.admission_reservations WHERE project_id IN ${sql(projectIds)})`;
       await sql`DELETE FROM quota.event_admission_links WHERE project_id IN ${sql(projectIds)}`;
       await sql`UPDATE quota.admission_submissions SET latest_cycle_id = NULL WHERE project_id IN ${sql(projectIds)}`;
       await sql`DELETE FROM quota.event_admission_index WHERE project_id IN ${sql(projectIds)}`;
@@ -661,7 +663,8 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         FROM pg_roles
         WHERE rolname IN (
           'spectro_quota_owner', 'spectro_quota_reserver',
-          'spectro_quota_processor', 'spectro_quota_reader'
+          'spectro_quota_processor', 'spectro_quota_reader',
+          'spectro_quota_reconciler'
         )
         ORDER BY rolname
       `;
@@ -669,6 +672,7 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         'spectro_quota_owner',
         'spectro_quota_processor',
         'spectro_quota_reader',
+        'spectro_quota_reconciler',
         'spectro_quota_reserver',
       ]);
       for (const role of roles) {
@@ -688,11 +692,13 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         JOIN pg_roles granted ON granted.oid = m.roleid
         WHERE member.rolname IN (
           'spectro_quota_owner', 'spectro_quota_reserver',
-          'spectro_quota_processor', 'spectro_quota_reader'
+          'spectro_quota_processor', 'spectro_quota_reader',
+          'spectro_quota_reconciler'
         )
            OR granted.rolname IN (
              'spectro_quota_owner', 'spectro_quota_reserver',
-             'spectro_quota_processor', 'spectro_quota_reader'
+             'spectro_quota_processor', 'spectro_quota_reader',
+             'spectro_quota_reconciler'
            )
       `;
       expect(memberships?.count).toBe(0);
@@ -700,15 +706,18 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
       const functions = await sql<
         {
           readonly proname: string;
+          readonly nargs: number;
           readonly public_execute: boolean;
           readonly reserver_execute: boolean;
           readonly processor_execute: boolean;
+          readonly reconciler_execute: boolean;
           readonly reader_execute: boolean;
           readonly security_definer: boolean;
           readonly config: string | null;
         }[]
       >`
         SELECT p.proname,
+          p.pronargs::int AS nargs,
           (
             p.proacl IS NULL
             OR EXISTS (
@@ -718,23 +727,52 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
           ) AS public_execute,
           has_function_privilege('spectro_quota_reserver', p.oid, 'EXECUTE') AS reserver_execute,
           has_function_privilege('spectro_quota_processor', p.oid, 'EXECUTE') AS processor_execute,
+          has_function_privilege('spectro_quota_reconciler', p.oid, 'EXECUTE') AS reconciler_execute,
           has_function_privilege('spectro_quota_reader', p.oid, 'EXECUTE') AS reader_execute,
           p.prosecdef AS security_definer,
           array_to_string(p.proconfig, ',') AS config
         FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = 'quota'
-        ORDER BY p.proname
+        ORDER BY p.proname, p.pronargs
       `;
-      expect(functions.map((fn) => fn.proname)).toEqual(['admit', 'period_for', 'refill_bucket']);
+      expect(functions.map((fn) => `${fn.proname}/${String(fn.nargs)}`)).toEqual([
+        'admit/8',
+        'admit/9',
+        'finish_attempt/7',
+        'list_unresolved_reservations/4',
+        'operator_release/5',
+        'period_for/1',
+        'reconcile_ack/6',
+        'refill_bucket/6',
+        'resolve_event_admissions/1',
+        'unresolved_reservation_metrics/0',
+      ]);
       for (const fn of functions) {
         expect(fn.public_execute).toBe(false);
-        expect(fn.processor_execute).toBe(false);
         expect(fn.reader_execute).toBe(false);
         expect(fn.config).toContain('search_path=pg_catalog');
-        expect(fn.reserver_execute).toBe(fn.proname === 'admit');
+        expect(fn.reserver_execute).toBe(fn.proname === 'admit' || fn.proname === 'finish_attempt');
+        expect(fn.processor_execute).toBe(fn.proname === 'resolve_event_admissions');
+        expect(fn.reconciler_execute).toBe(
+          fn.proname === 'list_unresolved_reservations' ||
+            fn.proname === 'unresolved_reservation_metrics' ||
+            fn.proname === 'reconcile_ack',
+        );
       }
-      expect(functions.find((fn) => fn.proname === 'admit')?.security_definer).toBe(true);
+      expect(functions.find((fn) => fn.proname === 'operator_release')).toMatchObject({
+        security_definer: true,
+        reserver_execute: false,
+        processor_execute: false,
+        reconciler_execute: false,
+        reader_execute: false,
+      });
+      expect(
+        functions.find((fn) => fn.proname === 'admit' && fn.nargs === 8)?.security_definer,
+      ).toBe(true);
+      expect(
+        functions.find((fn) => fn.proname === 'admit' && fn.nargs === 9)?.security_definer,
+      ).toBe(true);
       expect(functions.find((fn) => fn.proname === 'period_for')?.security_definer).toBe(false);
       expect(functions.find((fn) => fn.proname === 'refill_bucket')?.security_definer).toBe(false);
 
@@ -754,7 +792,7 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
             SELECT pg_get_userbyid(p.proowner)
             FROM pg_proc p
             JOIN pg_namespace n ON n.oid = p.pronamespace
-            WHERE n.nspname = 'quota' AND p.proname = 'admit'
+            WHERE n.nspname = 'quota' AND p.proname = 'admit' AND p.pronargs = 9
           ) AS admit_owner,
           (
             SELECT pg_get_userbyid(c.relowner)
@@ -808,12 +846,15 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         'project_usage_periods',
         'admission_submissions',
         'admission_reservations',
+        'admission_attempts',
+        'reconciliation_events',
         'event_admission_index',
         'event_admission_links',
       ];
       for (const role of [
         'spectro_quota_reserver',
         'spectro_quota_processor',
+        'spectro_quota_reconciler',
         'spectro_quota_reader',
       ]) {
         for (const table of quotaTables) {
@@ -931,6 +972,7 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
           readonly reserver_usage: boolean;
           readonly reserver_create: boolean;
           readonly processor_usage: boolean;
+          readonly reconciler_usage: boolean;
           readonly reader_usage: boolean;
         }[]
       >`
@@ -938,12 +980,14 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
           has_schema_privilege('spectro_quota_reserver', 'quota', 'USAGE') AS reserver_usage,
           has_schema_privilege('spectro_quota_reserver', 'quota', 'CREATE') AS reserver_create,
           has_schema_privilege('spectro_quota_processor', 'quota', 'USAGE') AS processor_usage,
+          has_schema_privilege('spectro_quota_reconciler', 'quota', 'USAGE') AS reconciler_usage,
           has_schema_privilege('spectro_quota_reader', 'quota', 'USAGE') AS reader_usage
       `;
       expect(schemaPrivileges).toEqual({
         reserver_usage: true,
         reserver_create: false,
-        processor_usage: false,
+        processor_usage: true,
+        reconciler_usage: true,
         reader_usage: false,
       });
 
@@ -1272,20 +1316,33 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         repository.reserve(request),
       ]);
       const reserved = results.filter((result) => result.status === 'reserved');
-      const duplicates = results.filter((result) => result.status === 'duplicate');
+      const inProgress = results.filter((result) => result.status === 'admission_in_progress');
       expect(reserved).toHaveLength(1);
-      expect(duplicates).toHaveLength(3);
+      expect(inProgress).toHaveLength(3);
       const reservedResult = reserved[0];
       if (reservedResult?.status !== 'reserved') throw new Error('Missing reserved result');
-      for (const duplicate of duplicates) {
-        expect(duplicate).toMatchObject({
-          status: 'duplicate',
+      for (const busy of inProgress) {
+        expect(busy).toMatchObject({
+          status: 'admission_in_progress',
           cycleId: reservedResult.cycleId,
-          candidateMs: reservedResult.candidateMs,
-          periodMs: reservedResult.periodMs,
-          mode: 'enforce',
+          fence: reservedResult.fence,
         });
       }
+      await expect(
+        repository.finishAttempt({
+          cycleId: reservedResult.cycleId,
+          fence: reservedResult.fence,
+          attemptToken: reservedResult.attemptToken,
+          outcome: 'ack',
+        }),
+      ).resolves.toMatchObject({ status: 'confirmed', cycleId: reservedResult.cycleId });
+      await expect(repository.reserve(request)).resolves.toMatchObject({
+        status: 'duplicate',
+        cycleId: reservedResult.cycleId,
+        candidateMs: reservedResult.candidateMs,
+        periodMs: reservedResult.periodMs,
+        mode: 'enforce',
+      });
       const counts = await projectRowCounts(fixture.projectId);
       expect(counts).toMatchObject({
         submissions: 1,
@@ -1372,12 +1429,26 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
       );
       const results = await Promise.all(requests.map((request) => repository.reserve(request)));
       const reserved = results.filter((result) => result.status === 'reserved');
-      const duplicates = results.filter((result) => result.status === 'duplicate');
+      const inProgress = results.filter((result) => result.status === 'admission_in_progress');
       expect(reserved).toHaveLength(2);
-      expect(duplicates).toHaveLength(4);
-      for (const duplicate of duplicates) {
-        expect(duplicate).toMatchObject({ status: 'duplicate', mode: 'enforce' });
+      expect(inProgress).toHaveLength(4);
+      for (const winner of reserved) {
+        // oxlint-disable-next-line no-await-in-loop -- confirm each owned cycle sequentially.
+        await expect(
+          repository.finishAttempt({
+            cycleId: winner.cycleId,
+            fence: winner.fence,
+            attemptToken: winner.attemptToken,
+            outcome: 'ack',
+          }),
+        ).resolves.toMatchObject({ status: 'confirmed', cycleId: winner.cycleId });
       }
+      await expect(
+        repository.reserve(toRequest(fixture, forwardIdentity, fixture.writeKeyId)),
+      ).resolves.toMatchObject({ status: 'duplicate', mode: 'enforce' });
+      await expect(
+        repository.reserve(toRequest(fixture, reverseIdentity, secondKeyId)),
+      ).resolves.toMatchObject({ status: 'duplicate', mode: 'enforce' });
 
       const counts = await projectRowCounts(fixture.projectId);
       expect(counts).toMatchObject({
@@ -1803,6 +1874,14 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
       if (mixed.status !== 'reserved') {
         throw new Error('Mixed-version submission was not reserved');
       }
+      await expect(
+        repository.finishAttempt({
+          cycleId: mixed.cycleId,
+          fence: mixed.fence,
+          attemptToken: mixed.attemptToken,
+          outcome: 'ack',
+        }),
+      ).resolves.toMatchObject({ status: 'confirmed', cycleId: mixed.cycleId });
       const indexVersions = await sql<
         { readonly event_id: string; readonly digest_key_version: number }[]
       >`

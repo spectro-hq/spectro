@@ -14,8 +14,9 @@ test('staging preparation protects credentials and refuses accidental rotation',
   const before = readFileSync(path, 'utf8');
   assert.equal(statSync(path).mode & 0o777, 0o600);
   const credentials = [...before.matchAll(/(?:PASSWORD|CSRF_SECRET)=(s[a-f0-9]{64})/g)];
-  assert.equal(credentials.length, 9);
-  assert.equal(new Set(credentials.map((match) => match[1])).size, 9);
+  assert.equal(credentials.length, 10);
+  assert.equal(new Set(credentials.map((match) => match[1])).size, 10);
+  assert.match(before, /POSTGRES_MIGRATOR_PASSWORD=s[a-f0-9]{64}\n/);
   for (const match of credentials) assert.ok(!output.includes(match[1]));
   assert.match(before, /SPECTRO_OIDC_CLIENT_SECRET=\n/);
   assert.match(before, /SPECTRO_ALERT_SECRET_KEY=[A-Za-z0-9+/=]{44}\n/);

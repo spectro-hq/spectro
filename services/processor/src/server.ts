@@ -3,6 +3,7 @@ import { connect } from '@nats-io/transport-node';
 import postgres from 'postgres';
 
 import {
+  createManagedQuotaCustody,
   createSmtpEmailDeliveryPortFromEnv,
   JetStreamAdmissionSource,
   NotificationDeliveryGateway,
@@ -12,7 +13,11 @@ import {
 } from '@spectro/pipeline';
 
 import { ClickHouseProcessedEventWriter } from './clickhouse.js';
-import { resolveProcessorAlertingConfig, resolveProcessorSymbolicationConfig } from './config.js';
+import {
+  resolveProcessorAlertingConfig,
+  resolveProcessorEventAdmissionConfig,
+  resolveProcessorSymbolicationConfig,
+} from './config.js';
 import { AlertDeliveryWorker } from './alert-worker.js';
 import { EventProcessor } from './processor.js';
 import { runProcessorServiceLoops } from './orchestration.js';
@@ -28,6 +33,10 @@ process.once('SIGTERM', stop);
 const natsServers = process.env.SPECTRO_NATS_URL ?? 'nats://localhost:4222';
 const symbolicationConfig = resolveProcessorSymbolicationConfig(process.env);
 const alertingConfig = resolveProcessorAlertingConfig(process.env);
+const eventAdmissionConfig = resolveProcessorEventAdmissionConfig(process.env);
+if (eventAdmissionConfig.enabled) {
+  createManagedQuotaCustody();
+}
 const clickhouse = createClient({
   url: process.env.SPECTRO_CLICKHOUSE_URL ?? 'http://localhost:8123',
   username: process.env.SPECTRO_CLICKHOUSE_USER ?? 'spectro',

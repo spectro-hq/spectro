@@ -114,6 +114,33 @@ for name in "$@"; do
 done
 EOS
 
+# Existing volumes do not rerun postgres-init.sh. Provision spectro_migrator
+# and all quota NOLOGIN roles (and revoke persistent spectro_quota_owner /
+# database CREATE from runtime roles) before running the separated migrator.
+remote_script -- "$release_dir" <<'EOS'
+set -eu
+release_dir=$1
+env_file=$release_dir/infra/staging/.env
+preflight_file=$release_dir/infra/staging/postgres-quota-preflight.sh
+if [ -f "$preflight_file" ]; then
+  migrator_password=$(awk -F= '$1=="POSTGRES_MIGRATOR_PASSWORD"{sub(/^[^=]*=/,""); print; exit}' "$env_file")
+  migrator_password=${migrator_password#\'}
+  migrator_password=${migrator_password%\'}
+  [ -n "$migrator_password" ] || { echo 'POSTGRES_MIGRATOR_PASSWORD must be configured in infra/staging/.env before migrating.' >&2; exit 1; }
+  {
+    printf '%s\n' "$migrator_password"
+    cat "$preflight_file"
+  } | docker exec -i spectro-staging-postgres-1 sh -c '
+    set -eu
+    IFS= read -r pw
+    tmp=$(mktemp)
+    trap "rm -f \"$tmp\"" EXIT
+    cat > "$tmp"
+    printf "%s\n" "$pw" | sh "$tmp"
+  '
+fi
+EOS
+
 # Idempotent migration ledger; safe to run when nothing is pending. --no-deps
 # keeps compose from evaluating postgres: a new release directory changes its
 # ./postgres-init.sh bind-mount source, which would silently recreate the

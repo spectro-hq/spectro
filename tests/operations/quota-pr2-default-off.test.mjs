@@ -64,9 +64,11 @@ test('quota PR 2 staging bootstrap provisions dedicated roles without granting t
       ),
     );
   }
-  assert.match(init, /GRANT CREATE ON DATABASE spectro TO spectro_api;/);
-  assert.match(init, /GRANT spectro_quota_owner TO spectro_api WITH INHERIT FALSE, SET TRUE;/);
+  assert.match(init, /GRANT CONNECT, CREATE ON DATABASE spectro TO spectro_migrator;/);
+  assert.match(init, /GRANT spectro_quota_owner TO spectro_migrator WITH INHERIT FALSE, SET TRUE;/);
   assert.doesNotMatch(init, /GRANT CREATE ON DATABASE spectro TO spectro_quota_owner/);
+  assert.doesNotMatch(init, /GRANT CREATE ON DATABASE spectro TO spectro_api/);
+  assert.doesNotMatch(init, /GRANT spectro_quota_owner TO spectro_api/);
 });
 
 test('quota PR 2 runtime source never activates shadow, enforcement, expiry, deletion, or self-serve', () => {
@@ -89,7 +91,10 @@ test('quota PR 2 runtime source never activates shadow, enforcement, expiry, del
   const ingestServer = readFileSync(join(root, 'apps/ingest/src/server.ts'), 'utf8');
   const ingestApp = readFileSync(join(root, 'apps/ingest/src/app.ts'), 'utf8');
   assert.doesNotMatch(ingestServer, /quota|QuotaAdmission/u);
-  assert.doesNotMatch(ingestApp, /quota|QuotaAdmission/u);
+  assert.doesNotMatch(
+    ingestApp,
+    /from\s+['"]postgres['"]|PostgresQuotaAdmissionRepository|LocalTestQuotaCustody/u,
+  );
 
   const repositorySource = readFileSync(join(root, 'apps/ingest/src/quota-admission.ts'), 'utf8');
   assert.match(repositorySource, /quota\.admit\(/);
@@ -100,7 +105,8 @@ test('quota PR 2 runtime source never activates shadow, enforcement, expiry, del
   );
   // oxlint-disable-next-line unicorn/no-array-sort -- configured TypeScript lib predates toSorted.
   migrationNames.sort();
-  assert.equal(migrationNames.at(-1), '012_quota_admission.sql');
+  assert.ok(migrationNames.includes('012_quota_admission.sql'));
+  assert.equal(migrationNames.at(-1), '013_quota_fenced_publish.sql');
 });
 
 test('quota PR 2 custody encodes the managed target without cloud access or activation', () => {
