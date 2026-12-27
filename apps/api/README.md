@@ -212,3 +212,29 @@ Write-key POST and DELETE require the exact Console `Origin` and session-bound `
 `SPECTRO_INGEST_PUBLIC_ENDPOINT` is the public Browser SDK base URL. Production must provide it over HTTPS; local hosted-auth mode proxies `https://localhost:5188/ingest` to the local ingestion service. The ingestion service needs `SPECTRO_INGEST_KEY_POSTGRES_URL`, configured with a dedicated read-only role that has `SELECT` only on `project_write_keys`. The product API keeps using its write-capable `SPECTRO_POSTGRES_URL`; never share the API credential with ingestion.
 
 Ingest verifies the submitted key, optional `Origin` policy, and every event's project and environment before admission. Scope mismatch rejects the entire envelope. A database lookup outage fails closed with 503. Browser keys are admission scopes, not user identities or read/admin credentials. The five MIT SDK packages (`@spectro/protocol`, `@spectro/types`, `@spectro/core`, `@spectro/browser`, `@spectro/react`) are published on npm under the `alpha` tag (`0.1.0-alpha.1`).
+
+## Project admission quota schema (default off)
+
+Migration `012_quota_admission.sql` lands the bounded, additive ADR-067 PR 2 quota foundation. It creates the `quota` schema with text project/environment scope, minimal event identity records (`event_admission_index`), explicit event-to-cycle links (`event_admission_links`), reservation/submission records, monthly usage periods, token buckets, project policies, and a singleton `service_switches` row. Every activation switch defaults to `off`:
+
+- `quota.service_switches.quota_mode = 'off'`; `retention_mode = 'off'`; `self_serve_mode = 'off'`.
+- `quota.project_admission_policies.mode = 'off'` by default.
+- The migration adds no logical expiry, physical deletion, TTL, self-serve path, or production deployment behavior, and no runtime entry point calls the reservation repository.
+
+`012_quota_admission.sql` also provisions least-privilege NOLOGIN roles:
+
+- `spectro_quota_owner` owns the `quota` schema and functions. It only has column-level `SELECT` on `project_write_keys (id, project_id, environment, revoked_at)` and has no Console, membership, artifact, alert, or general table access. The migration account creates schema `quota` for this owner and then `SET ROLE`s to it, so the migration account needs `CREATE` on the database and membership with `SET ROLE` on `spectro_quota_owner`; staging bootstrap grants both, and existing databases must provision the roles and grants before applying migration 012.
+- `spectro_quota_reserver` has `USAGE` on `quota` and `EXECUTE` on `quota.admit(...)` only; it has no table privileges and no access to Console secrets or `project_write_keys`. `PUBLIC` execute is revoked on every quota function and the internal helpers.
+- `spectro_quota_processor` and `spectro_quota_reader` are distinct reserved identities with no current quota or Console privileges; processor/read ports remain later-gated work.
+
+`quota.admit(...)` revalidates the active write key and scope inside a transaction serialized with key revocation/scope updates, uses PostgreSQL `clock_timestamp()` and UTC month arithmetic, enforces atomic envelope reservation, deterministic lock ordering, and zero partial deduction on rejection. `IngestWriteKeyGrant` now carries the stable `writeKeyId` from `project_write_keys.id` and never carries raw key material or verifiers. The quota behavior remains `off` unless an operator explicitly changes the switches and a project policy; PR 2 does not wire any ingestion shadow or enforcement path.
+
+Managed digest-key custody contracts live in `@spectro/pipeline` (`QuotaDigestKeyCustody`, `QuotaExternalPolicyCustody`, and `LocalTestQuotaCustody`). The required managed target is encoded as **AWS KMS** for versioned HMAC-SHA256 keys and **Object Lock S3** for the minimum trusted policy revision floor and checkpoint digests. Only an in-memory local test adapter is implemented; no cloud client exists, and the managed placeholder fails closed.
+
+Apply the migration and run the quota contract/integration gates:
+
+```sh
+pnpm --filter @spectro/api migrate
+SPECTRO_INTEGRATION=1 pnpm --filter @spectro/integration-tests exec vitest run quota-admission.integration.test.ts
+pnpm test:ops
+```

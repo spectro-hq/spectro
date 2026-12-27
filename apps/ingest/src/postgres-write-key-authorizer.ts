@@ -44,18 +44,23 @@ export class PostgresIngestWriteKeyAuthorizer implements IngestWriteKeyAuthorize
     const sql = this.#sql;
     const [row] = await sql<
       {
+        readonly id: unknown;
         readonly project_id: string;
         readonly environment: string;
         readonly allowed_origins: unknown;
       }[]
     >`
-      SELECT project_id, environment, allowed_origins
+      SELECT id, project_id, environment, allowed_origins
       FROM project_write_keys
       WHERE verifier = ${verifier} AND revoked_at IS NULL
       LIMIT 1
     `;
     if (row === undefined) return undefined;
+    if (typeof row.id !== 'string' || !/^key_[A-Za-z0-9_-]{1,120}$/u.test(row.id)) {
+      throw new Error('Stored project key identity is invalid');
+    }
     return {
+      writeKeyId: row.id,
       projectId: row.project_id,
       environment: row.environment,
       allowedOrigins: parseAllowedOrigins(row.allowed_origins),

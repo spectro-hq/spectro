@@ -101,6 +101,7 @@ describe('POST /v1/envelope', () => {
     const authorize = vi.fn<IngestWriteKeyAuthorizer['authorize']>(async (key) =>
       key === `spk_${'A'.repeat(43)}`
         ? {
+            writeKeyId: 'key_checkout_production',
             projectId: 'prj_checkout',
             environment: 'production',
             allowedOrigins: ['https://app.example.com'],
@@ -131,6 +132,7 @@ describe('POST /v1/envelope', () => {
       writeKeyAuthorizer: {
         async authorize() {
           return {
+            writeKeyId: 'key_checkout_production',
             projectId: 'prj_checkout',
             environment: 'production',
             allowedOrigins: ['https://app.example.com'],
@@ -159,6 +161,7 @@ describe('POST /v1/envelope', () => {
       writeKeyAuthorizer: {
         async authorize() {
           return {
+            writeKeyId: 'key_checkout_production',
             projectId: 'prj_checkout',
             environment: 'production',
             allowedOrigins: [],
@@ -202,7 +205,12 @@ describe('POST /v1/envelope', () => {
       writeKeyAuthorizer: {
         async authorize() {
           if (!active) return undefined;
-          return { projectId: 'prj_checkout', environment: 'production', allowedOrigins: [] };
+          return {
+            writeKeyId: 'key_checkout_production',
+            projectId: 'prj_checkout',
+            environment: 'production',
+            allowedOrigins: [],
+          };
         },
       },
       store,

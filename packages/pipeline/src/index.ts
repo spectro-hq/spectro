@@ -5,4 +5,6 @@ export * from './jetstream.js';
 export * from './notifications.js';
 export * from './operations.js';
 export * from './outbound.js';
+export * from './quota-custody.js';
+export * from './quota-identity.js';
 export * from './secrets.js';
