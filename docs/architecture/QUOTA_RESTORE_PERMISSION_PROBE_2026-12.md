@@ -128,7 +128,7 @@ Failed development runs were retained in `RESULTS.md`: an `acl_snapshot` concate
 
 ## Limitations
 
-- Independent QA at `f7d3223` reported the definer ACL/key-policy/attempt gaps fixed in the follow-up; independent reproduction and approval of the post-fix state have not been done. This remains implementation self-verification only.
+- Independent QA at `f7d3223` reported the definer ACL/key-policy/attempt gaps fixed in the follow-up, and independent QA at `aee3fa0` reproduced the full post-fix suite (`531` `ok -` assertions, manifest `efeaa898...`, ACL snapshot `75304121...`, all 7 `SECURITY DEFINER` revocations and valid-argument `processor_apply` denial). This remains offline synthetic PostgreSQL prototype verification only, not C0 owner acceptance or production evidence.
 - Raw restore has no automatic fail-closed behavior. The harness's manual closure is an explicit mitigation, not a product guarantee; an operator restoring an open-scope archive must close/recover scopes before serving reads or processing.
 - The fresh-cluster control is a second `initdb` cluster inside the same disposable container (separate catalogs/socket, no shared catalogs). It verifies role absence and provisioning order but is not an independent container, host, or failure domain.
 - Same-container `pg_dump`/`pg_restore` is not a coordinated cross-store checkpoint cut. PostgreSQL/ClickHouse/JetStream consistency, old/new event controls, outbound suppression, broker/queue/artifact coverage, and RPO/RTO remain unverified.
