@@ -346,17 +346,32 @@ async function verifyPrivilegeIsolation(
       api_owned_public_objects: 0,
     });
 
-    const [migratorInheritsApi] = await adminSql<{ readonly inherits_api: boolean }[]>`
-      SELECT EXISTS (
-        SELECT 1
-        FROM pg_auth_members m
-        JOIN pg_roles granted ON granted.oid = m.roleid
-        JOIN pg_roles member ON member.oid = m.member
-        WHERE granted.rolname = 'spectro_api'
-          AND member.rolname = 'spectro_migrator'
-      ) AS inherits_api
+    const [membershipChecks] = await adminSql<
+      {
+        readonly api_in_migrator: boolean;
+        readonly migrator_in_api: boolean;
+        readonly ingest_in_migrator: boolean;
+        readonly migrator_in_ingest: boolean;
+        readonly api_in_quota_owner: boolean;
+        readonly ingest_in_quota_owner: boolean;
+      }[]
+    >`
+      SELECT
+        pg_has_role('spectro_api', 'spectro_migrator', 'MEMBER') AS api_in_migrator,
+        pg_has_role('spectro_migrator', 'spectro_api', 'MEMBER') AS migrator_in_api,
+        pg_has_role('spectro_ingest', 'spectro_migrator', 'MEMBER') AS ingest_in_migrator,
+        pg_has_role('spectro_migrator', 'spectro_ingest', 'MEMBER') AS migrator_in_ingest,
+        pg_has_role('spectro_api', 'spectro_quota_owner', 'MEMBER') AS api_in_quota_owner,
+        pg_has_role('spectro_ingest', 'spectro_quota_owner', 'MEMBER') AS ingest_in_quota_owner
     `;
-    expect(migratorInheritsApi?.inherits_api).toBe(false);
+    expect(membershipChecks).toEqual({
+      api_in_migrator: false,
+      migrator_in_api: false,
+      ingest_in_migrator: false,
+      migrator_in_ingest: false,
+      api_in_quota_owner: false,
+      ingest_in_quota_owner: false,
+    });
 
     // Verify spectro_api cannot assume quota owner, invoke operator_release, read quota tables,
     // create/alter objects in public, or read/modify the migration ledger.
@@ -461,6 +476,47 @@ async function verifyPrivilegeIsolation(
       apiSql.end({ timeout: 2 }),
       ingestSql.end({ timeout: 2 }),
     ]);
+  }
+}
+
+async function assertNoApiLedgerPrivileges(port: number, adminPassword: string): Promise<void> {
+  const adminSql = postgres({
+    host: '127.0.0.1',
+    port,
+    database: 'spectro',
+    username: 'spectro_admin',
+    password: adminPassword,
+    max: 1,
+  });
+  try {
+    const [row] = await adminSql<
+      {
+        readonly ledger_owner: string;
+        readonly can_select: boolean;
+        readonly can_insert: boolean;
+        readonly can_update: boolean;
+        readonly can_delete: boolean;
+      }[]
+    >`
+      SELECT
+        pg_get_userbyid(c.relowner) AS ledger_owner,
+        has_table_privilege('spectro_api', c.oid, 'SELECT') AS can_select,
+        has_table_privilege('spectro_api', c.oid, 'INSERT') AS can_insert,
+        has_table_privilege('spectro_api', c.oid, 'UPDATE') AS can_update,
+        has_table_privilege('spectro_api', c.oid, 'DELETE') AS can_delete
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relname = 'control_plane_migrations'
+    `;
+    expect(row).toEqual({
+      ledger_owner: 'spectro_migrator',
+      can_select: false,
+      can_insert: false,
+      can_update: false,
+      can_delete: false,
+    });
+  } finally {
+    await adminSql.end({ timeout: 2 });
   }
 }
 
@@ -622,7 +678,11 @@ suite('staging PostgreSQL upgrade and runtime privilege isolation (P1-5 & P1-6)'
 
     try {
       const allMigrations = await listMigrationNames();
+      // Ledger must be owned by spectro_migrator with zero spectro_api privileges
+      // before migrate runs and immediately after migrate (before grant-ingest).
+      await assertNoApiLedgerPrivileges(container.port, adminPassword);
       await runMigrateDist(migratorPassword, container.port);
+      await assertNoApiLedgerPrivileges(container.port, adminPassword);
       await runGrantIngest(container.name, migratorPassword);
 
       const verified = await verifyPrivilegeIsolation(

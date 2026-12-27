@@ -2480,4 +2480,184 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
       { id: freshEvent.id, first: r3.result.candidateMs },
     ]);
   }, 15_000);
+
+  it('discovers sparse unresolved positive reservations via partial index without scanning confirmed history (P2)', async () => {
+    const fixture = await createFixture('sparse_positive_index');
+
+    // 1. Seed 25 confirmed reservations.
+    for (let i = 0; i < 25; i += 1) {
+      const env = makeEnvelope([
+        makeCustomEvent(nextEventId(), fixture.projectId, 'production', `confirmed_${String(i)}`),
+      ]);
+      // oxlint-disable-next-line no-await-in-loop -- deterministic cycle ordering.
+      const r = await reserveWithIdentity(fixture, env, { leaseMs: 5_000 });
+      if (r.result.status !== 'reserved') throw new Error('Expected confirmed reservation');
+      // oxlint-disable-next-line no-await-in-loop -- confirm sequentially.
+      await reservationRepo.finishAttempt({
+        cycleId: r.result.cycleId,
+        fence: 1,
+        attemptToken: r.result.attemptToken,
+        outcome: 'ack',
+      });
+    }
+
+    // 2. Seed 6 unresolved non-positive uncertain reservations.
+    const nonPositiveCycleIds: number[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const env = makeEnvelope([
+        makeCustomEvent(nextEventId(), fixture.projectId, 'production', `non_pos_${String(i)}`),
+      ]);
+      // oxlint-disable-next-line no-await-in-loop -- deterministic cycle ordering.
+      const r = await reserveWithIdentity(fixture, env, { leaseMs: 5_000 });
+      if (r.result.status !== 'reserved') throw new Error('Expected non-positive reservation');
+      // oxlint-disable-next-line no-await-in-loop -- mark uncertain sequentially.
+      await reservationRepo.finishAttempt({
+        cycleId: r.result.cycleId,
+        fence: 1,
+        attemptToken: r.result.attemptToken,
+        outcome: 'uncertain',
+      });
+      nonPositiveCycleIds.push(r.result.cycleId);
+    }
+
+    // 3. Seed 3 sparse unresolved positive reservations:
+    // First via stale fence-1 ACK while fence 2 still holds an active lease.
+    const stalePosEnv = makeEnvelope([
+      makeCustomEvent(nextEventId(), fixture.projectId, 'production', 'sparse_stale_pos'),
+    ]);
+    const stale1 = await reserveWithIdentity(fixture, stalePosEnv, { leaseMs: 60 });
+    if (stale1.result.status !== 'reserved') throw new Error('Expected stale1');
+    await sleep(100);
+    const active2 = await reserveWithIdentity(fixture, stalePosEnv, { leaseMs: 5_000 });
+    if (active2.result.status !== 'reserved') throw new Error('Expected active2');
+    const [beforeStaleAck] = await sql<
+      {
+        readonly state: string;
+        readonly fence: number;
+        readonly attempt_token: string;
+        readonly lease_expires_at: string;
+      }[]
+    >`
+      SELECT state, fence::int AS fence, attempt_token, lease_expires_at::text AS lease_expires_at
+      FROM quota.admission_reservations
+      WHERE cycle_id = ${active2.result.cycleId}
+    `;
+    await expect(
+      reservationRepo.finishAttempt({
+        cycleId: stale1.result.cycleId,
+        fence: 1,
+        attemptToken: stale1.result.attemptToken,
+        outcome: 'ack',
+        brokerAck: { stream: 'SPECTRO_ADMITTED', sequence: 901, duplicate: false },
+      }),
+    ).resolves.toEqual({
+      status: 'stale_recorded',
+      cycleId: stale1.result.cycleId,
+      fence: 1,
+      positiveEvidence: true,
+    });
+    const [afterStaleAck] = await sql<
+      {
+        readonly state: string;
+        readonly fence: number;
+        readonly attempt_token: string;
+        readonly lease_expires_at: string;
+        readonly positive_evidence: boolean;
+      }[]
+    >`
+      SELECT
+        state,
+        fence::int AS fence,
+        attempt_token,
+        lease_expires_at::text AS lease_expires_at,
+        positive_evidence
+      FROM quota.admission_reservations
+      WHERE cycle_id = ${active2.result.cycleId}
+    `;
+    expect(afterStaleAck).toEqual({
+      ...beforeStaleAck,
+      positive_evidence: true,
+    });
+
+    // Next two via expired current-owner ACKs.
+    const positiveCycleIds: number[] = [active2.result.cycleId];
+    for (let i = 0; i < 2; i += 1) {
+      const env = makeEnvelope([
+        makeCustomEvent(nextEventId(), fixture.projectId, 'production', `expired_pos_${String(i)}`),
+      ]);
+      // oxlint-disable-next-line no-await-in-loop -- deterministic cycle ordering.
+      const r = await reserveWithIdentity(fixture, env, { leaseMs: 60 });
+      if (r.result.status !== 'reserved') throw new Error('Expected expired-pos reservation');
+      // oxlint-disable-next-line no-await-in-loop -- wait for lease expiry.
+      await sleep(100);
+      // oxlint-disable-next-line no-await-in-loop -- record expired positive ACK.
+      await expect(
+        reservationRepo.finishAttempt({
+          cycleId: r.result.cycleId,
+          fence: 1,
+          attemptToken: r.result.attemptToken,
+          outcome: 'ack',
+          brokerAck: { stream: 'SPECTRO_ADMITTED', sequence: 902 + i, duplicate: false },
+        }),
+      ).resolves.toMatchObject({
+        status: 'uncertain',
+        leaseExpired: true,
+        positiveEvidence: true,
+      });
+      positiveCycleIds.push(r.result.cycleId);
+    }
+
+    const [indexRow] = await sql<{ readonly indexname: string }[]>`
+      SELECT indexname
+      FROM pg_indexes
+      WHERE schemaname = 'quota'
+        AND tablename = 'admission_reservations'
+        AND indexname = 'admission_reservations_unresolved_positive_cycle_idx'
+    `;
+    expect(indexRow?.indexname).toBe('admission_reservations_unresolved_positive_cycle_idx');
+
+    const firstPosPage = await reconciliationRepo.listUnresolved({
+      limit: 2,
+      afterCycleId: positiveCycleIds[0]! - 1,
+      positiveOnly: true,
+    });
+    expect(firstPosPage.reservations.map((row) => row.cycleId)).toEqual(
+      positiveCycleIds.slice(0, 2),
+    );
+    expect(firstPosPage.hasMore).toBe(true);
+    expect(firstPosPage.nextCursorCycleId).toBe(positiveCycleIds[1]);
+
+    const secondPosPage = await reconciliationRepo.listUnresolved({
+      limit: 2,
+      afterCycleId: firstPosPage.nextCursorCycleId,
+      positiveOnly: true,
+    });
+    expect(secondPosPage.reservations.map((row) => row.cycleId)).toEqual(positiveCycleIds.slice(2));
+    expect(secondPosPage.hasMore).toBe(false);
+    expect(secondPosPage.nextCursorCycleId).toBeNull();
+
+    const worker = new QuotaReconciliationWorker({
+      reconciliation: reconciliationRepo,
+      limit: 2,
+    });
+    let allPositiveConfirmed = false;
+    for (let step = 0; step < 10; step += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- advance worker passes sequentially.
+      await worker.runOnce();
+      // oxlint-disable-next-line no-await-in-loop -- verify state after each bounded pass.
+      const rows = await sql<{ readonly state: string }[]>`
+        SELECT state FROM quota.admission_reservations WHERE cycle_id IN ${sql(positiveCycleIds)}
+      `;
+      if (rows.length === 3 && rows.every((row) => row.state === 'confirmed')) {
+        allPositiveConfirmed = true;
+        break;
+      }
+    }
+    expect(allPositiveConfirmed).toBe(true);
+
+    const nonPositiveAfter = await sql<{ readonly state: string }[]>`
+      SELECT state FROM quota.admission_reservations WHERE cycle_id IN ${sql(nonPositiveCycleIds)}
+    `;
+    expect(nonPositiveAfter.every((row) => row.state === 'uncertain')).toBe(true);
+  }, 20_000);
 });

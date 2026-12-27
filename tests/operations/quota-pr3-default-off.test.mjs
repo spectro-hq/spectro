@@ -42,6 +42,13 @@ test('quota PR 3 staging bootstrap provisions spectro_quota_reconciler and separ
   );
   assert.doesNotMatch(init, /GRANT CREATE ON DATABASE spectro TO spectro_quota_reconciler/);
   assert.match(init, /CREATE ROLE spectro_migrator LOGIN PASSWORD :'migrator_password'/);
+  assert.match(init, /^BEGIN;$/mu);
+  assert.match(init, /^COMMIT;$/mu);
+  assert.match(init, /CREATE TABLE public\.control_plane_migrations/);
+  assert.match(
+    init,
+    /REVOKE ALL ON TABLE public\.control_plane_migrations FROM PUBLIC, spectro_api, spectro_ingest;/,
+  );
   assert.match(init, /GRANT CONNECT, CREATE ON DATABASE spectro TO spectro_migrator;/);
   assert.match(init, /GRANT spectro_quota_owner TO spectro_migrator WITH INHERIT FALSE, SET TRUE;/);
   assert.match(init, /ALTER SCHEMA public OWNER TO spectro_migrator;/);
@@ -52,6 +59,9 @@ test('quota PR 3 staging bootstrap provisions spectro_quota_reconciler and separ
   assert.doesNotMatch(init, /GRANT CREATE ON DATABASE spectro TO spectro_api/);
 
   const grantIngest = readFileSync(join(root, 'infra/staging/grant-ingest.sh'), 'utf8');
+  assert.match(grantIngest, /^BEGIN;$/mu);
+  assert.match(grantIngest, /^COMMIT;$/mu);
+  assert.doesNotMatch(grantIngest, /GRANT\s+[^;]*ON\s+ALL\s+TABLES\s+IN\s+SCHEMA\s+public/i);
   assert.match(
     grantIngest,
     /REVOKE ALL ON TABLE public\.control_plane_migrations FROM PUBLIC, spectro_api, spectro_ingest;/,
@@ -64,6 +74,9 @@ test('quota PR 3 staging bootstrap provisions spectro_quota_reconciler and separ
 
   const preflight = readFileSync(join(root, 'infra/staging/postgres-quota-preflight.sh'), 'utf8');
   assert.match(preflight, /IFS= read -r migrator_password/);
+  assert.match(preflight, /^BEGIN;$/mu);
+  assert.match(preflight, /^COMMIT;$/mu);
+  assert.doesNotMatch(preflight, /GRANT\s+[^;]*ON\s+ALL\s+TABLES\s+IN\s+SCHEMA\s+public/i);
   assert.match(preflight, /ALTER SCHEMA public OWNER TO spectro_migrator;/);
   assert.match(preflight, /REVOKE CREATE ON DATABASE spectro FROM spectro_api, spectro_ingest;/);
   assert.match(preflight, /REVOKE spectro_quota_owner FROM spectro_api;/);

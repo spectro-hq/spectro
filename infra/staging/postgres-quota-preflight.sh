@@ -18,6 +18,7 @@ fi
 {
   printf "\\set migrator_password '%s'\n" "$migrator_password"
   cat <<'SQL'
+BEGIN;
 SELECT format(
   'CREATE ROLE spectro_migrator LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS',
   :'migrator_password'
@@ -72,6 +73,16 @@ GRANT spectro_quota_owner TO spectro_migrator WITH INHERIT FALSE, SET TRUE;
 ALTER SCHEMA public OWNER TO spectro_migrator;
 REVOKE ALL ON SCHEMA public FROM PUBLIC, spectro_api, spectro_ingest;
 GRANT USAGE ON SCHEMA public TO spectro_api, spectro_ingest;
+
+-- Ensure the migration ledger exists, is owned by spectro_migrator, and has no
+-- runtime privileges before registering default DML privileges.
+CREATE TABLE IF NOT EXISTS public.control_plane_migrations (
+  name text PRIMARY KEY,
+  applied_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.control_plane_migrations OWNER TO spectro_migrator;
+REVOKE ALL ON TABLE public.control_plane_migrations FROM PUBLIC, spectro_api, spectro_ingest;
+
 ALTER DEFAULT PRIVILEGES FOR ROLE spectro_migrator IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO spectro_api;
 ALTER DEFAULT PRIVILEGES FOR ROLE spectro_migrator IN SCHEMA public
@@ -167,10 +178,21 @@ BEGIN
 END
 $harden_ownership$;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO spectro_api;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO spectro_api;
 DO $ledger_and_ingest_grants$
+DECLARE
+  obj record;
 BEGIN
+  FOR obj IN
+    SELECT c.relname
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relkind IN ('r', 'p', 'v', 'm')
+      AND c.relname <> 'control_plane_migrations'
+    ORDER BY c.relname
+  LOOP
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO spectro_api', obj.relname);
+  END LOOP;
   IF to_regclass('public.project_write_keys') IS NOT NULL THEN
     GRANT SELECT ON public.project_write_keys TO spectro_ingest;
   END IF;
@@ -179,5 +201,7 @@ BEGIN
   END IF;
 END
 $ledger_and_ingest_grants$;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO spectro_api;
+COMMIT;
 SQL
 } | psql -v ON_ERROR_STOP=1 --username "${POSTGRES_USER:-spectro_admin}" --dbname "${POSTGRES_DB:-spectro}"

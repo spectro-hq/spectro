@@ -462,6 +462,7 @@ export class QuotaReconciliationWorker {
     | ((submissionId: string) => Promise<JetStreamSubmissionEvidence | undefined>)
     | undefined;
   readonly #onMetrics: ((metrics: QuotaReconciliationMetrics) => void) | undefined;
+  #priorityCursorCycleId: number | null = null;
   #cursorCycleId: number | null = null;
 
   constructor(options: QuotaReconciliationWorkerOptions) {
@@ -520,9 +521,11 @@ export class QuotaReconciliationWorker {
 
     const priorityPage = await this.#reconciliation.listUnresolved({
       limit: this.#limit,
+      afterCycleId: this.#priorityCursorCycleId,
       positiveOnly: true,
       attemptLimit: this.#attemptLimit,
     });
+    this.#priorityCursorCycleId = priorityPage.hasMore ? priorityPage.nextCursorCycleId : null;
 
     let confirmed = 0;
     let skipped = 0;

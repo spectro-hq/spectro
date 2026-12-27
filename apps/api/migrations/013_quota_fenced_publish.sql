@@ -87,6 +87,11 @@ CREATE INDEX admission_reservations_unresolved_cycle_idx
   ON quota.admission_reservations (cycle_id)
   WHERE state IN ('reserved', 'publishing', 'uncertain');
 
+CREATE INDEX admission_reservations_unresolved_positive_cycle_idx
+  ON quota.admission_reservations (cycle_id)
+  WHERE state IN ('reserved', 'publishing', 'uncertain')
+    AND positive_evidence;
+
 CREATE TABLE quota.admission_attempts (
   cycle_id bigint NOT NULL,
   fence bigint NOT NULL CHECK (fence > 0),
@@ -120,10 +125,6 @@ CREATE TABLE quota.admission_attempts (
     )
   )
 );
-
-CREATE INDEX admission_attempts_positive_cycle_idx
-  ON quota.admission_attempts (cycle_id, fence DESC)
-  WHERE positive_evidence;
 
 CREATE TABLE quota.reconciliation_events (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -1033,6 +1034,19 @@ BEGIN
       IF v_rows <> 1 THEN
         RAISE EXCEPTION 'fenced_cas_failed';
       END IF;
+      -- Surface positive evidence on the reservation row for O(limit) indexed
+      -- priority discovery without changing state, fence, lease, or usage.
+      IF NOT v_cycle.positive_evidence THEN
+        UPDATE quota.admission_reservations
+        SET positive_evidence = true,
+            updated_at = v_now
+        WHERE cycle_id = p_cycle_id
+          AND state IN ('reserved', 'publishing', 'uncertain');
+        GET DIAGNOSTICS v_rows = ROW_COUNT;
+        IF v_rows <> 1 THEN
+          RAISE EXCEPTION 'fenced_cas_failed';
+        END IF;
+      END IF;
       RETURN jsonb_build_object(
         'status', 'stale_recorded',
         'cycle_id', p_cycle_id,
@@ -1103,6 +1117,7 @@ BEGIN
     UPDATE quota.admission_reservations
     SET state = 'uncertain',
         sticky_uncertainty = true,
+        positive_evidence = positive_evidence OR (p_outcome = 'ack'),
         attempt_token = NULL,
         lease_expires_at = NULL,
         updated_at = v_now
@@ -1228,6 +1243,7 @@ BEGIN
     UPDATE quota.admission_reservations
     SET state = 'uncertain',
         sticky_uncertainty = true,
+        positive_evidence = positive_evidence OR (p_outcome = 'ack'),
         attempt_token = NULL,
         lease_expires_at = NULL,
         updated_at = v_now
@@ -1388,12 +1404,10 @@ BEGIN
     SELECT array_agg(sub.cycle_id ORDER BY sub.cycle_id)
     INTO v_candidate_ids
     FROM (
-      SELECT DISTINCT r.cycle_id
-      FROM quota.admission_attempts AS a
-      JOIN quota.admission_reservations AS r
-        ON r.cycle_id = a.cycle_id
-      WHERE a.positive_evidence
-        AND r.state IN ('reserved', 'publishing', 'uncertain')
+      SELECT r.cycle_id
+      FROM quota.admission_reservations AS r
+      WHERE r.state IN ('reserved', 'publishing', 'uncertain')
+        AND r.positive_evidence
         AND (p_after_cycle_id IS NULL OR r.cycle_id > p_after_cycle_id)
       ORDER BY r.cycle_id
       LIMIT p_limit + 1
@@ -1446,11 +1460,14 @@ BEGIN
         END,
         'created_at_ms', floor(extract(epoch FROM r.created_at) * 1000)::bigint,
         'age_ms', greatest(0::bigint, floor(extract(epoch FROM (v_now - r.created_at)) * 1000)::bigint),
-        'has_attempt_positive_evidence', EXISTS (
-          SELECT 1
-          FROM quota.admission_attempts AS a
-          WHERE a.cycle_id = r.cycle_id
-            AND a.positive_evidence
+        'has_attempt_positive_evidence', (
+          r.positive_evidence
+          OR EXISTS (
+            SELECT 1
+            FROM quota.admission_attempts AS a
+            WHERE a.cycle_id = r.cycle_id
+              AND a.positive_evidence
+          )
         ),
         'attempts_truncated', coalesce(att.attempts_truncated, false),
         'attempts', coalesce(att.attempts_json, '[]'::jsonb)
@@ -1613,7 +1630,7 @@ BEGIN
     RAISE EXCEPTION 'invalid_cycle_state';
   END IF;
 
-  IF NOT v_has_broker AND NOT EXISTS (
+  IF NOT v_has_broker AND NOT v_cycle.positive_evidence AND NOT EXISTS (
     SELECT 1
     FROM quota.admission_attempts AS a
     WHERE a.cycle_id = p_cycle_id

@@ -198,6 +198,7 @@ describe('QuotaReconciliationWorker', () => {
     expect(readMetrics).not.toHaveBeenCalled();
     expect(listUnresolved).toHaveBeenCalledWith({
       limit: 2,
+      afterCycleId: null,
       positiveOnly: true,
       attemptLimit: 4,
     });
@@ -232,6 +233,63 @@ describe('QuotaReconciliationWorker', () => {
       evidenceRef: 'stream:SPECTRO_ADMITTED:seq:88',
       brokerStream: 'SPECTRO_ADMITTED',
       brokerSequence: 88,
+    });
+  });
+
+  it('advances priority cursor across multiple pages of unresolved positive reservations', async () => {
+    const positiveRows = [
+      rawReservation({ cycle_id: 10, has_attempt_positive_evidence: true }),
+      rawReservation({ cycle_id: 20, has_attempt_positive_evidence: true }),
+      rawReservation({ cycle_id: 30, has_attempt_positive_evidence: true }),
+    ];
+    const listUnresolved = vi.fn<QuotaReconciliationPort['listUnresolved']>(async (options) => {
+      const resolved = typeof options === 'number' ? { limit: options } : (options ?? {});
+      const limit = resolved.limit ?? 100;
+      const afterCycleId = resolved.afterCycleId ?? null;
+      const filtered = positiveRows.filter(
+        (row) => afterCycleId === null || Number(row.cycle_id) > afterCycleId,
+      );
+      const page = filtered.slice(0, limit);
+      const hasMore = filtered.length > limit;
+      return parseUnresolvedReservationsPage({
+        reservations: page,
+        has_more: hasMore,
+        next_cursor_cycle_id: hasMore ? Number(page.at(-1)?.cycle_id) : null,
+      });
+    });
+    const reconcileAck = vi.fn<QuotaReconciliationPort['reconcileAck']>(async ({ cycleId }) => ({
+      status: 'released',
+      cycleId,
+      callbackIgnored: true,
+    }));
+
+    const worker = new QuotaReconciliationWorker({
+      reconciliation: { listUnresolved, reconcileAck },
+      limit: 2,
+    });
+
+    await worker.runOnce();
+    expect(listUnresolved).toHaveBeenNthCalledWith(1, {
+      limit: 2,
+      afterCycleId: null,
+      positiveOnly: true,
+      attemptLimit: 16,
+    });
+
+    await worker.runOnce();
+    expect(listUnresolved).toHaveBeenNthCalledWith(3, {
+      limit: 2,
+      afterCycleId: 20,
+      positiveOnly: true,
+      attemptLimit: 16,
+    });
+
+    await worker.runOnce();
+    expect(listUnresolved).toHaveBeenNthCalledWith(5, {
+      limit: 2,
+      afterCycleId: null,
+      positiveOnly: true,
+      attemptLimit: 16,
     });
   });
 });
