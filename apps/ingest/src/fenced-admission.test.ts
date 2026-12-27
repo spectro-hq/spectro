@@ -122,7 +122,7 @@ describe('FencedQuotaAdmissionCoordinator', () => {
       cycleId: 10,
       fence: 1,
       attemptToken: TOKEN,
-      leaseExpiresAtMs: 1_789_368_180_000,
+      leaseExpiresAtMs: Date.now() + 60_000,
       candidateMs: 1_789_368_124_000,
       periodMs: 1_788_220_800_000,
       mode: 'enforce',
@@ -177,7 +177,7 @@ describe('FencedQuotaAdmissionCoordinator', () => {
       cycleId: 11,
       fence: 1,
       attemptToken: TOKEN,
-      leaseExpiresAtMs: 1_789_368_180_000,
+      leaseExpiresAtMs: Date.now() + 60_000,
       candidateMs: 1_789_368_124_000,
       periodMs: 1_788_220_800_000,
       mode: 'enforce',
@@ -241,7 +241,7 @@ describe('FencedQuotaAdmissionCoordinator', () => {
       cycleId: 12,
       fence: 1,
       attemptToken: TOKEN,
-      leaseExpiresAtMs: 1_789_368_180_000,
+      leaseExpiresAtMs: Date.now() + 60_000,
       candidateMs: 1_789_368_124_000,
       periodMs: 1_788_220_800_000,
       mode: 'enforce',
@@ -290,6 +290,99 @@ describe('FencedQuotaAdmissionCoordinator', () => {
       fence: 1,
       attemptToken: TOKEN,
       outcome: 'uncertain',
+    });
+
+    // Generic 503 after dispatch must remain uncertain (never refused).
+    const generic503Publisher: FencedAdmissionPublisher = {
+      publish: vi.fn<FencedAdmissionPublisher['publish']>(async () => {
+        throw Object.assign(new Error('post-dispatch 503'), { code: '503' });
+      }),
+    };
+    const generic503Coordinator = new FencedQuotaAdmissionCoordinator({
+      custody,
+      quotaAdmission: { reserve, finishAttempt },
+      publisher: generic503Publisher,
+    });
+    await expect(generic503Coordinator.admit(requestInput())).resolves.toEqual({
+      status: 'admission_unavailable',
+    });
+    expect(finishAttempt).toHaveBeenLastCalledWith({
+      cycleId: 12,
+      fence: 1,
+      attemptToken: TOKEN,
+      outcome: 'uncertain',
+    });
+  });
+
+  it('refuses to dispatch when remaining lease time is insufficient or already expired', async () => {
+    const publish = vi.fn<FencedAdmissionPublisher['publish']>();
+    const finishAttempt = vi.fn<QuotaAdmissionPort['finishAttempt']>(async () => ({
+      status: 'uncertain' as const,
+      cycleId: 13,
+      fence: 1,
+    }));
+    const expiredCoordinator = new FencedQuotaAdmissionCoordinator({
+      custody,
+      quotaAdmission: {
+        reserve: async () => ({
+          status: 'reserved',
+          cycleId: 13,
+          fence: 1,
+          attemptToken: TOKEN,
+          leaseExpiresAtMs: 1_000,
+          candidateMs: 900,
+          periodMs: 0,
+          mode: 'enforce',
+          takeover: false,
+        }),
+        finishAttempt,
+      },
+      publisher: { publish },
+      leaseMs: 10_000,
+      publishTimeoutMs: 2_000,
+      clock: () => 1_000,
+    });
+    await expect(expiredCoordinator.admit(requestInput())).resolves.toEqual({
+      status: 'admission_unavailable',
+    });
+    expect(publish).not.toHaveBeenCalled();
+    expect(finishAttempt).toHaveBeenCalledWith({
+      cycleId: 13,
+      fence: 1,
+      attemptToken: TOKEN,
+      outcome: 'uncertain',
+    });
+
+    const tightCoordinator = new FencedQuotaAdmissionCoordinator({
+      custody,
+      quotaAdmission: {
+        reserve: async () => ({
+          status: 'reserved',
+          cycleId: 14,
+          fence: 1,
+          attemptToken: TOKEN,
+          leaseExpiresAtMs: 2_500,
+          candidateMs: 900,
+          periodMs: 0,
+          mode: 'enforce',
+          takeover: false,
+        }),
+        finishAttempt,
+      },
+      publisher: { publish },
+      leaseMs: 10_000,
+      publishTimeoutMs: 2_000,
+      clock: () => 1_000,
+    });
+    await expect(tightCoordinator.admit(requestInput())).resolves.toEqual({
+      status: 'admission_unavailable',
+    });
+    expect(publish).not.toHaveBeenCalled();
+    expect(finishAttempt).toHaveBeenLastCalledWith({
+      cycleId: 14,
+      fence: 1,
+      attemptToken: TOKEN,
+      outcome: 'refused',
     });
   });
 

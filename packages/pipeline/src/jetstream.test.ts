@@ -94,14 +94,19 @@ describe('classifyJetStreamPublishError', () => {
     );
     const noResponders = new Error('no responders');
     noResponders.name = 'NoRespondersError';
-    expect(classifyJetStreamPublishError(noResponders)).toBe('refused');
+    expect(classifyJetStreamPublishError(noResponders)).toBe('uncertain');
 
     const jsNotEnabled = new Error('jetstream is not enabled');
     jsNotEnabled.name = 'JetStreamNotEnabled';
-    expect(classifyJetStreamPublishError(jsNotEnabled)).toBe('refused');
+    expect(classifyJetStreamPublishError(jsNotEnabled)).toBe('uncertain');
 
     const code503 = Object.assign(new Error('503'), { code: '503' });
-    expect(classifyJetStreamPublishError(code503)).toBe('refused');
+    expect(classifyJetStreamPublishError(code503)).toBe('uncertain');
+
+    const wrappedRefused = new Error('wrapped', {
+      cause: new JetStreamApiError({ code: 400, err_code: 10054, description: 'too large' }),
+    });
+    expect(classifyJetStreamPublishError(wrappedRefused)).toBe('uncertain');
 
     for (const errCode of [
       JetStreamApiCodes.JetStreamNotEnabledForAccount,

@@ -19,7 +19,8 @@ export type EventAdmissionVerificationErrorCode =
   | 'digest_mismatch'
   | 'key_unavailable'
   | 'invalid_response'
-  | 'scope_mismatch';
+  | 'scope_mismatch'
+  | 'verification_unavailable';
 
 export class EventAdmissionVerificationError extends Error {
   readonly code: EventAdmissionVerificationErrorCode;

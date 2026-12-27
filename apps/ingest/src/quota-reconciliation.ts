@@ -66,6 +66,14 @@ export interface QuotaReconciliationMetrics {
 export interface UnresolvedReservationsSnapshot {
   readonly metrics: QuotaReconciliationMetrics;
   readonly reservations: readonly UnresolvedReservation[];
+  readonly hasMore: boolean;
+  readonly nextCursorCycleId: number | null;
+}
+
+export interface ListUnresolvedOptions {
+  readonly limit?: number;
+  readonly afterCycleId?: number | null;
+  readonly positiveOnly?: boolean;
 }
 
 export interface ReconcileAckRequest {
@@ -96,7 +104,7 @@ export interface OperatorReleaseResult {
 }
 
 export interface QuotaReconciliationPort {
-  listUnresolved(limit?: number): Promise<UnresolvedReservationsSnapshot>;
+  listUnresolved(options?: number | ListUnresolvedOptions): Promise<UnresolvedReservationsSnapshot>;
   reconcileAck(request: ReconcileAckRequest): Promise<ReconcileAckResult>;
 }
 
@@ -265,6 +273,13 @@ export function parseUnresolvedReservationsSnapshot(raw: unknown): UnresolvedRes
     throw new QuotaAdmissionResponseError('Quota reconciliation snapshot has an invalid shape.');
   }
   const summary = raw.summary;
+  const hasMore = requireBoolean(raw, 'has_more');
+  const nextCursorCycleId = requireNullablePositiveInteger(raw, 'next_cursor_cycle_id');
+  if (hasMore !== (nextCursorCycleId !== null)) {
+    throw new QuotaAdmissionResponseError(
+      'Quota reconciliation pagination cursor is inconsistent with has_more.',
+    );
+  }
   return {
     metrics: {
       totalCount: requireNonNegativeInteger(summary, 'total_count'),
@@ -279,6 +294,8 @@ export function parseUnresolvedReservationsSnapshot(raw: unknown): UnresolvedRes
       oldestAgeMs: requireNonNegativeInteger(summary, 'oldest_age_ms'),
     },
     reservations: raw.reservations.map(parseReservation),
+    hasMore,
+    nextCursorCycleId,
   };
 }
 
@@ -327,11 +344,19 @@ export class PostgresQuotaReconciliationRepository implements QuotaReconciliatio
   }
 
   async listUnresolved(
-    limit: number = DEFAULT_RECONCILE_LIMIT,
+    options: number | ListUnresolvedOptions = DEFAULT_RECONCILE_LIMIT,
   ): Promise<UnresolvedReservationsSnapshot> {
+    const resolved = typeof options === 'number' ? { limit: options } : options;
+    const limit = resolved.limit ?? DEFAULT_RECONCILE_LIMIT;
+    const afterCycleId = resolved.afterCycleId ?? null;
+    const positiveOnly = resolved.positiveOnly ?? false;
     const sql = this.#sql;
     const [row] = await sql<{ readonly result: unknown }[]>`
-      SELECT quota.list_unresolved_reservations(${limit}::integer) AS result
+      SELECT quota.list_unresolved_reservations(
+        ${limit}::integer,
+        ${afterCycleId}::bigint,
+        ${positiveOnly}::boolean
+      ) AS result
     `;
     return parseUnresolvedReservationsSnapshot(row?.result);
   }
@@ -392,12 +417,19 @@ export interface QuotaReconciliationRunResult {
   readonly confirmed: number;
   readonly skipped: number;
   readonly errors: number;
+  readonly hasMore: boolean;
+  readonly nextCursorCycleId: number | null;
+}
+
+export interface QuotaReconciliationRunOptions {
+  readonly afterCycleId?: number | null;
 }
 
 /**
- * Bounded reconciliation worker that emits age/usage metrics and confirms
- * unresolved reservations only from positive durable evidence. Absence from
- * JetStream or ClickHouse never triggers release.
+ * Bounded reconciliation worker that emits age/usage metrics, prioritizes
+ * reservations that already have positive ACK evidence, and advances a keyset
+ * cursor fairly so permanently unresolved rows cannot starve later cycles.
+ * Absence from JetStream or ClickHouse never triggers release.
  */
 export class QuotaReconciliationWorker {
   readonly #reconciliation: QuotaReconciliationPort;
@@ -407,6 +439,7 @@ export class QuotaReconciliationWorker {
     | ((submissionId: string) => Promise<JetStreamSubmissionEvidence | undefined>)
     | undefined;
   readonly #onMetrics: ((metrics: QuotaReconciliationMetrics) => void) | undefined;
+  #cursorCycleId: number | null = null;
 
   constructor(options: QuotaReconciliationWorkerOptions) {
     this.#reconciliation = options.reconciliation;
@@ -416,10 +449,47 @@ export class QuotaReconciliationWorker {
     this.#onMetrics = options.onMetrics;
   }
 
-  async runOnce(): Promise<QuotaReconciliationRunResult> {
-    const snapshot = await this.#reconciliation.listUnresolved(this.#limit);
+  async #reconcileReservation(
+    reservation: UnresolvedReservation,
+  ): Promise<'confirmed' | 'skipped'> {
+    if (reservation.hasAttemptPositiveEvidence) {
+      const result = await this.#reconciliation.reconcileAck({
+        cycleId: reservation.cycleId,
+        actorId: this.#actorId,
+        reason: 'attempt_positive_evidence',
+        evidenceRef: `cycle:${String(reservation.cycleId)}:attempt-ack`,
+      });
+      return result.status === 'confirmed' ? 'confirmed' : 'skipped';
+    }
+
+    if (!reservation.leaseActive && this.#findBrokerEvidence !== undefined) {
+      const evidence = await this.#findBrokerEvidence(reservation.submissionId);
+      if (evidence !== undefined) {
+        const result = await this.#reconciliation.reconcileAck({
+          cycleId: reservation.cycleId,
+          actorId: this.#actorId,
+          reason: 'broker_positive_evidence',
+          evidenceRef: `stream:${evidence.stream}:seq:${String(evidence.sequence)}`,
+          brokerStream: evidence.stream,
+          brokerSequence: evidence.sequence,
+        });
+        return result.status === 'confirmed' ? 'confirmed' : 'skipped';
+      }
+    }
+
+    // Work-queue or ClickHouse absence is never non-admission evidence.
+    return 'skipped';
+  }
+
+  async runOnce(
+    options: QuotaReconciliationRunOptions = {},
+  ): Promise<QuotaReconciliationRunResult> {
+    const prioritySnapshot = await this.#reconciliation.listUnresolved({
+      limit: this.#limit,
+      positiveOnly: true,
+    });
     try {
-      this.#onMetrics?.(snapshot.metrics);
+      this.#onMetrics?.(prioritySnapshot.metrics);
     } catch {
       // Metrics hooks must never disrupt reconciliation.
     }
@@ -427,59 +497,57 @@ export class QuotaReconciliationWorker {
     let confirmed = 0;
     let skipped = 0;
     let errors = 0;
+    const priorityConfirmed = new Set<number>();
 
-    for (const reservation of snapshot.reservations) {
+    for (const reservation of prioritySnapshot.reservations) {
       try {
-        if (reservation.hasAttemptPositiveEvidence) {
-          // oxlint-disable-next-line no-await-in-loop -- bounded sequential reconciliation keeps DB load predictable.
-          const result = await this.#reconciliation.reconcileAck({
-            cycleId: reservation.cycleId,
-            actorId: this.#actorId,
-            reason: 'attempt_positive_evidence',
-            evidenceRef: `cycle:${String(reservation.cycleId)}:attempt-ack`,
-          });
-          if (result.status === 'confirmed') {
-            confirmed += 1;
-          } else {
-            skipped += 1;
-          }
-          continue;
+        // oxlint-disable-next-line no-await-in-loop -- bounded sequential reconciliation keeps DB load predictable.
+        const outcome = await this.#reconcileReservation(reservation);
+        if (outcome === 'confirmed') {
+          confirmed += 1;
+          priorityConfirmed.add(reservation.cycleId);
+        } else {
+          skipped += 1;
         }
-
-        if (!reservation.leaseActive && this.#findBrokerEvidence !== undefined) {
-          // oxlint-disable-next-line no-await-in-loop -- bounded reverse stream inspection per unresolved item.
-          const evidence = await this.#findBrokerEvidence(reservation.submissionId);
-          if (evidence !== undefined) {
-            // oxlint-disable-next-line no-await-in-loop -- confirm only after positive broker match is verified.
-            const result = await this.#reconciliation.reconcileAck({
-              cycleId: reservation.cycleId,
-              actorId: this.#actorId,
-              reason: 'broker_positive_evidence',
-              evidenceRef: `stream:${evidence.stream}:seq:${String(evidence.sequence)}`,
-              brokerStream: evidence.stream,
-              brokerSequence: evidence.sequence,
-            });
-            if (result.status === 'confirmed') {
-              confirmed += 1;
-            } else {
-              skipped += 1;
-            }
-            continue;
-          }
-        }
-
-        // Work-queue or ClickHouse absence is never non-admission evidence.
-        skipped += 1;
       } catch {
         errors += 1;
       }
     }
 
+    const startCursor =
+      options.afterCycleId === undefined ? this.#cursorCycleId : options.afterCycleId;
+    const page = await this.#reconciliation.listUnresolved({
+      limit: this.#limit,
+      afterCycleId: startCursor,
+      positiveOnly: false,
+    });
+
+    for (const reservation of page.reservations) {
+      if (priorityConfirmed.has(reservation.cycleId)) {
+        continue;
+      }
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- bounded sequential reconciliation keeps DB load predictable.
+        const outcome = await this.#reconcileReservation(reservation);
+        if (outcome === 'confirmed') {
+          confirmed += 1;
+        } else {
+          skipped += 1;
+        }
+      } catch {
+        errors += 1;
+      }
+    }
+
+    this.#cursorCycleId = page.hasMore ? page.nextCursorCycleId : null;
+
     return {
-      metrics: snapshot.metrics,
+      metrics: prioritySnapshot.metrics,
       confirmed,
       skipped,
       errors,
+      hasMore: page.hasMore,
+      nextCursorCycleId: this.#cursorCycleId,
     };
   }
 }

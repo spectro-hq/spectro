@@ -46,6 +46,7 @@ services:
       POSTGRES_USER: spectro_admin
       POSTGRES_DB: spectro
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?}
+      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?}
       POSTGRES_API_PASSWORD: ${POSTGRES_API_PASSWORD:?}
       POSTGRES_INGEST_PASSWORD: ${POSTGRES_INGEST_PASSWORD:?}
     volumes:
@@ -97,7 +98,9 @@ services:
   migrate:
     <<: *runtime
     restart: 'no'
-    environment: *api-env
+    environment:
+      NODE_ENV: production
+      SPECTRO_POSTGRES_URL: postgres://spectro_migrator:${POSTGRES_MIGRATOR_PASSWORD:?}@postgres:5432/spectro
     command: ['node', 'apps/api/dist/migrate.js']
     depends_on:
       postgres: { condition: service_healthy }
@@ -105,7 +108,7 @@ services:
   grant-ingest:
     image: postgres:18-alpine
     environment:
-      PGPASSWORD: ${POSTGRES_API_PASSWORD:?}
+      PGPASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?}
     volumes:
       - ./grant-ingest.sh:/grant-ingest.sh:ro
     entrypoint: ['sh', '/grant-ingest.sh']

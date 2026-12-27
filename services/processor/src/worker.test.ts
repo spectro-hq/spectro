@@ -130,4 +130,25 @@ describe('ProcessorWorker', () => {
     expect(item.acknowledge).not.toHaveBeenCalled();
     expect(item.retry).toHaveBeenCalledWith(3_000);
   });
+
+  it('propagates submissionId and retries fenced deliveries without ACK when EventAdmissionPort is absent', async () => {
+    const item = delivery({
+      admitted: {
+        ...createAdmissionMetadata(envelope, 1_789_368_124_000),
+        submissionId: 'b'.repeat(64),
+        envelope,
+      },
+    });
+    const append = vi.fn<ProcessedEventWriter['append']>();
+    const source: AdmissionSource = { next: async () => item };
+    const worker = new ProcessorWorker(source, new EventProcessor({ append }), 2_000);
+
+    await expect(worker.runOnce()).rejects.toMatchObject({
+      name: 'EventAdmissionVerificationError',
+      code: 'verification_unavailable',
+    });
+    expect(append).not.toHaveBeenCalled();
+    expect(item.acknowledge).not.toHaveBeenCalled();
+    expect(item.retry).toHaveBeenCalledWith(2_000);
+  });
 });

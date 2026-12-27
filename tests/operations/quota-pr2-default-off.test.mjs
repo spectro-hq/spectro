@@ -64,9 +64,11 @@ test('quota PR 2 staging bootstrap provisions dedicated roles without granting t
       ),
     );
   }
-  assert.match(init, /GRANT CREATE ON DATABASE spectro TO spectro_api;/);
-  assert.match(init, /GRANT spectro_quota_owner TO spectro_api WITH INHERIT FALSE, SET TRUE;/);
+  assert.match(init, /GRANT CONNECT, CREATE ON DATABASE spectro TO spectro_migrator;/);
+  assert.match(init, /GRANT spectro_quota_owner TO spectro_migrator WITH INHERIT FALSE, SET TRUE;/);
   assert.doesNotMatch(init, /GRANT CREATE ON DATABASE spectro TO spectro_quota_owner/);
+  assert.doesNotMatch(init, /GRANT CREATE ON DATABASE spectro TO spectro_api/);
+  assert.doesNotMatch(init, /GRANT spectro_quota_owner TO spectro_api/);
 });
 
 test('quota PR 2 runtime source never activates shadow, enforcement, expiry, deletion, or self-serve', () => {

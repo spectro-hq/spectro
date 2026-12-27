@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
-psql -v ON_ERROR_STOP=1 --host postgres --username spectro_api --dbname spectro <<'SQL'
-GRANT SELECT ON project_write_keys TO spectro_ingest;
+psql -v ON_ERROR_STOP=1 --host postgres --username spectro_migrator --dbname spectro <<'SQL'
+GRANT SELECT ON public.project_write_keys TO spectro_ingest;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO spectro_api;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO spectro_api;
 SQL

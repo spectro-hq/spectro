@@ -15,6 +15,7 @@ writeFileSync(
     'CONSOLE_HOST=staging.spectrohq.com',
     'INGEST_HOST=ingest-staging.spectrohq.com',
     `POSTGRES_ADMIN_PASSWORD=${secret()}`,
+    `POSTGRES_MIGRATOR_PASSWORD=${secret()}`,
     `POSTGRES_API_PASSWORD=${secret()}`,
     `POSTGRES_INGEST_PASSWORD=${secret()}`,
     `CLICKHOUSE_ADMIN_PASSWORD=${secret()}`,

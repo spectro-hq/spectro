@@ -66,9 +66,33 @@ describe('quota reconciliation parsing', () => {
         oldest_age_ms: 5_000,
       },
       reservations: [rawReservation()],
+      has_more: false,
+      next_cursor_cycle_id: null,
     });
     expect(snapshot.metrics.uncertainCount).toBe(1);
     expect(snapshot.reservations[0]?.submissionId).toBe(SUBMISSION_A);
+    expect(snapshot.hasMore).toBe(false);
+    expect(snapshot.nextCursorCycleId).toBeNull();
+
+    expect(() =>
+      parseUnresolvedReservationsSnapshot({
+        summary: {
+          total_count: 1,
+          reserved_count: 0,
+          publishing_count: 0,
+          uncertain_count: 1,
+          expired_lease_count: 1,
+          total_reserved_events: 2,
+          total_reserved_bytes: 512,
+          uncertain_reserved_events: 2,
+          uncertain_reserved_bytes: 512,
+          oldest_age_ms: 5_000,
+        },
+        reservations: [rawReservation()],
+        has_more: true,
+        next_cursor_cycle_id: null,
+      }),
+    ).toThrow(QuotaAdmissionResponseError);
 
     expect(() =>
       parseUnresolvedReservationsSnapshot({
@@ -85,6 +109,8 @@ describe('quota reconciliation parsing', () => {
           oldest_age_ms: 5_000,
         },
         reservations: [rawReservation({ attempt_token: 'secret' })],
+        has_more: false,
+        next_cursor_cycle_id: null,
       }),
     ).toThrow(QuotaAdmissionResponseError);
   });
@@ -106,73 +132,99 @@ describe('quota reconciliation parsing', () => {
 });
 
 describe('QuotaReconciliationWorker', () => {
-  it('confirms from attempt or broker positive evidence and never releases on absence', async () => {
+  it('prioritizes attempt-positive rows and advances cursor fairly without starving later reservations', async () => {
     const metricsSeen: QuotaReconciliationMetrics[] = [];
-    const reconcileAck = vi.fn<QuotaReconciliationPort['reconcileAck']>(async ({ cycleId }) => ({
-      status: 'confirmed',
-      cycleId,
-      idempotent: false,
-    }));
-    const listUnresolved = vi.fn<QuotaReconciliationPort['listUnresolved']>(async () =>
-      parseUnresolvedReservationsSnapshot({
+    const unresolved = [
+      rawReservation({ cycle_id: 1, submission_id: SUBMISSION_A }),
+      rawReservation({ cycle_id: 2, submission_id: SUBMISSION_B }),
+      rawReservation({
+        cycle_id: 3,
+        submission_id: SUBMISSION_C,
+        has_attempt_positive_evidence: true,
+      }),
+      rawReservation({
+        cycle_id: 4,
+        submission_id: 'd'.repeat(64),
+        has_attempt_positive_evidence: false,
+      }),
+    ];
+    const confirmedIds = new Set<number>();
+    const reconcileAck = vi.fn<QuotaReconciliationPort['reconcileAck']>(async ({ cycleId }) => {
+      confirmedIds.add(cycleId);
+      return { status: 'confirmed', cycleId, idempotent: false };
+    });
+    const listUnresolved = vi.fn<QuotaReconciliationPort['listUnresolved']>(async (options) => {
+      const resolved = typeof options === 'number' ? { limit: options } : (options ?? {});
+      const limit = resolved.limit ?? 100;
+      const afterCycleId = resolved.afterCycleId ?? null;
+      const positiveOnly = resolved.positiveOnly ?? false;
+      const open = unresolved.filter((row) => !confirmedIds.has(Number(row.cycle_id)));
+      const filtered = open.filter(
+        (row) =>
+          (afterCycleId === null || Number(row.cycle_id) > afterCycleId) &&
+          (!positiveOnly || row.has_attempt_positive_evidence === true),
+      );
+      const page = filtered.slice(0, limit);
+      const hasMore = filtered.length > limit;
+      return parseUnresolvedReservationsSnapshot({
         summary: {
-          total_count: 3,
+          total_count: open.length,
           reserved_count: 0,
           publishing_count: 0,
-          uncertain_count: 3,
-          expired_lease_count: 3,
-          total_reserved_events: 6,
-          total_reserved_bytes: 1_536,
-          uncertain_reserved_events: 6,
-          uncertain_reserved_bytes: 1_536,
+          uncertain_count: open.length,
+          expired_lease_count: open.length,
+          total_reserved_events: open.length * 2,
+          total_reserved_bytes: open.length * 512,
+          uncertain_reserved_events: open.length * 2,
+          uncertain_reserved_bytes: open.length * 512,
           oldest_age_ms: 10_000,
         },
-        reservations: [
-          rawReservation({
-            cycle_id: 1,
-            submission_id: SUBMISSION_A,
-            has_attempt_positive_evidence: true,
-          }),
-          rawReservation({
-            cycle_id: 2,
-            submission_id: SUBMISSION_B,
-            has_attempt_positive_evidence: false,
-          }),
-          rawReservation({
-            cycle_id: 3,
-            submission_id: SUBMISSION_C,
-            has_attempt_positive_evidence: false,
-          }),
-        ],
-      }),
-    );
+        reservations: page,
+        has_more: hasMore,
+        next_cursor_cycle_id: hasMore ? Number(page.at(-1)?.cycle_id) : null,
+      });
+    });
     const findBrokerEvidence = vi.fn<
       (submissionId: string) => Promise<{ stream: string; sequence: number } | undefined>
     >(async (submissionId) =>
-      submissionId === SUBMISSION_B ? { stream: 'SPECTRO_ADMITTED', sequence: 88 } : undefined,
+      submissionId === 'd'.repeat(64) ? { stream: 'SPECTRO_ADMITTED', sequence: 88 } : undefined,
     );
 
     const worker = new QuotaReconciliationWorker({
       reconciliation: { listUnresolved, reconcileAck },
+      limit: 2,
       findBrokerEvidence,
       onMetrics: (metrics) => metricsSeen.push(metrics),
     });
 
+    // Run 1: cycle 3 (attempt-positive past page 1) confirms immediately via priority pass;
+    // cursor pass inspects cycles [1, 2] and advances cursor to 2.
     await expect(worker.runOnce()).resolves.toMatchObject({
-      confirmed: 2,
-      skipped: 1,
+      confirmed: 1,
+      skipped: 2,
       errors: 0,
+      hasMore: true,
+      nextCursorCycleId: 2,
     });
     expect(metricsSeen).toHaveLength(1);
-    expect(reconcileAck).toHaveBeenCalledTimes(2);
-    expect(reconcileAck).toHaveBeenNthCalledWith(1, {
-      cycleId: 1,
+    expect(reconcileAck).toHaveBeenCalledTimes(1);
+    expect(reconcileAck).toHaveBeenCalledWith({
+      cycleId: 3,
       actorId: 'quota-reconciler',
       reason: 'attempt_positive_evidence',
-      evidenceRef: 'cycle:1:attempt-ack',
+      evidenceRef: 'cycle:3:attempt-ack',
     });
-    expect(reconcileAck).toHaveBeenNthCalledWith(2, {
-      cycleId: 2,
+
+    // Run 2: cursor resumes after 2, inspects cycle 4 (broker evidence only), confirms it, and wraps cursor to null.
+    await expect(worker.runOnce()).resolves.toMatchObject({
+      confirmed: 1,
+      skipped: 0,
+      errors: 0,
+      hasMore: false,
+      nextCursorCycleId: null,
+    });
+    expect(reconcileAck).toHaveBeenLastCalledWith({
+      cycleId: 4,
       actorId: 'quota-reconciler',
       reason: 'broker_positive_evidence',
       evidenceRef: 'stream:SPECTRO_ADMITTED:seq:88',

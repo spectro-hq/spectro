@@ -90,14 +90,8 @@ export function classifyJetStreamPublishError(error: unknown): PublishFailureKin
   if (error instanceof JetStreamApiError && REFUSED_JETSTREAM_API_CODES.has(error.code)) {
     return 'refused';
   }
-  if (error instanceof Error) {
-    if (error.name === 'NoRespondersError' || error.name === 'JetStreamNotEnabled') {
-      return 'refused';
-    }
-    if ('code' in error && (error as { code?: unknown }).code === '503') {
-      return 'refused';
-    }
-  }
+  // Generic 503s, wrapped errors, disconnects, and timeouts may occur after
+  // dispatch and must remain conservatively uncertain.
   return 'uncertain';
 }
 

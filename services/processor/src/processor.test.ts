@@ -303,4 +303,38 @@ describe('EventProcessor', () => {
     expect(append).not.toHaveBeenCalled();
     expect(observeAll).not.toHaveBeenCalled();
   });
+
+  it('rejects fenced deliveries containing submissionId when EventAdmissionPort is absent', async () => {
+    const symbolicate = vi.fn<SymbolicationService['symbolicate']>();
+    const append = vi.fn<ProcessedEventWriter['append']>();
+    const observeAll = vi.fn<ProcessedEventObserver['observeAll']>();
+    const customEvent: SpectroEvent<'custom'> = {
+      id: '01994f36-017a-78db-82af-8d463d754f1f',
+      type: 'custom',
+      name: 'mixed_custom',
+      version: EVENT_VERSION,
+      timestamp: 1_789_368_123_456,
+      context,
+      payload: { properties: {} },
+    };
+    const processor = new EventProcessor(
+      { append },
+      Date.now,
+      { symbolicate } as unknown as SymbolicationService,
+      { observeAll },
+    );
+
+    await expect(
+      processor.process(envelopeOf(errorEvent('Checkout failed'), customEvent), {
+        admittedAt: 1_789_368_125_000,
+        submissionId: 'a'.repeat(64),
+      }),
+    ).rejects.toMatchObject({
+      name: 'EventAdmissionVerificationError',
+      code: 'verification_unavailable',
+    });
+    expect(symbolicate).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+    expect(observeAll).not.toHaveBeenCalled();
+  });
 });

@@ -740,7 +740,7 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         'admit/8',
         'admit/9',
         'finish_attempt/7',
-        'list_unresolved_reservations/1',
+        'list_unresolved_reservations/3',
         'operator_release/5',
         'period_for/1',
         'reconcile_ack/6',

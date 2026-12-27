@@ -37,6 +37,7 @@ export interface ProcessedEventObserver {
 
 export interface ProcessEnvelopeOptions {
   admittedAt?: number;
+  submissionId?: string;
 }
 
 export interface ProcessEnvelopeResult {
@@ -112,6 +113,12 @@ export class EventProcessor {
     envelope: Envelope,
     options: ProcessEnvelopeOptions = {},
   ): Promise<ProcessEnvelopeResult> {
+    if (options.submissionId !== undefined && this.#eventAdmission === undefined) {
+      throw new EventAdmissionVerificationError(
+        'verification_unavailable',
+        'Fenced submission deliveries require EventAdmissionPort verification.',
+      );
+    }
     const rawEvents = envelope.items.map((item) => item.payload);
     const verifiedAdmissions =
       this.#eventAdmission === undefined

@@ -33,13 +33,29 @@ test('quota PR 3 migration is purely additive, keeps switches off, and protects 
   assert.doesNotMatch(migration013, /GRANT\s+(SELECT|INSERT|UPDATE|DELETE)\s+ON\s+.*quota\./i);
 });
 
-test('quota PR 3 staging bootstrap provisions spectro_quota_reconciler without elevated privileges', () => {
+test('quota PR 3 staging bootstrap provisions spectro_quota_reconciler and separates migrator from runtime', () => {
   const init = readFileSync(join(root, 'infra/staging/postgres-init.sh'), 'utf8');
   assert.match(
     init,
     /CREATE ROLE spectro_quota_reconciler NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS/,
   );
   assert.doesNotMatch(init, /GRANT CREATE ON DATABASE spectro TO spectro_quota_reconciler/);
+  assert.match(init, /CREATE ROLE spectro_migrator LOGIN PASSWORD :'migrator_password'/);
+  assert.match(init, /GRANT CONNECT, CREATE ON DATABASE spectro TO spectro_migrator;/);
+  assert.match(init, /GRANT spectro_quota_owner TO spectro_migrator WITH INHERIT FALSE, SET TRUE;/);
+  assert.doesNotMatch(init, /GRANT spectro_quota_owner TO spectro_api/);
+  assert.doesNotMatch(init, /GRANT spectro_quota_owner TO spectro_ingest/);
+  assert.doesNotMatch(init, /GRANT CREATE ON DATABASE spectro TO spectro_api/);
+
+  const compose = readFileSync(join(root, 'infra/staging/compose.yaml'), 'utf8');
+  assert.match(compose, /postgres:\/\/spectro_migrator:\$\{POSTGRES_MIGRATOR_PASSWORD:\?\}/);
+  assert.match(compose, /PGPASSWORD: \$\{POSTGRES_MIGRATOR_PASSWORD:\?\}/);
+  assert.match(compose, /postgres:\/\/spectro_api:\$\{POSTGRES_API_PASSWORD:\?\}/);
+
+  const preflight = readFileSync(join(root, 'infra/staging/postgres-quota-preflight.sh'), 'utf8');
+  assert.match(preflight, /IFS= read -r migrator_password/);
+  assert.match(preflight, /REVOKE CREATE ON DATABASE spectro FROM spectro_api, spectro_ingest;/);
+  assert.match(preflight, /REVOKE spectro_quota_owner FROM spectro_api;/);
 });
 
 test('quota PR 3 runtime entry points remain strictly default-off and call only narrow functions', () => {

@@ -21,6 +21,7 @@ import {
   createEnvelopeId,
   createQuotaSubmissionIdentity,
   deleteJetStreamStream,
+  encodeEventDigestBytes,
   ensureJetStreamPipeline,
   findJetStreamSubmissionEvidence,
   readJetStreamStoredMessageSummary,
@@ -1526,4 +1527,691 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
       await setQuotaMode('enforce');
     }
   });
+
+  it('samples lease grant and completion expiry strictly after blocking locks (P1-1)', async () => {
+    const fixture = await createFixture('post_lock_clock');
+    const sharedEvent = makeCustomEvent(
+      nextEventId(),
+      fixture.projectId,
+      'production',
+      'lock_shared',
+    );
+    const seed = await reserveWithIdentity(fixture, makeEnvelope([sharedEvent]), {
+      leaseMs: 5_000,
+    });
+    if (seed.result.status !== 'reserved') throw new Error('Expected seed reservation');
+    await reservationRepo.finishAttempt({
+      cycleId: seed.result.cycleId,
+      fence: 1,
+      attemptToken: seed.result.attemptToken,
+      outcome: 'ack',
+    });
+
+    // 1. Initial new-cycle acquisition blocked on event_admission_index past leaseMs still gets a fresh lease.
+    const freshSibling = makeCustomEvent(
+      nextEventId(),
+      fixture.projectId,
+      'production',
+      'lock_sibling',
+    );
+    const newEnvelope = makeEnvelope([sharedEvent, freshSibling]);
+    const newIdentity = await createQuotaSubmissionIdentity(custodyV1, {
+      projectId: fixture.projectId,
+      environment: fixture.environment,
+      envelope: newEnvelope,
+    });
+    let releaseIndexLock!: () => void;
+    const indexLockGate = new Promise<void>((resolve) => {
+      releaseIndexLock = resolve;
+    });
+    let indexLocked!: () => void;
+    const indexLockHeld = new Promise<void>((resolve) => {
+      indexLocked = resolve;
+    });
+    const blocker = sql.begin(async (tx) => {
+      await tx`
+        SELECT event_id FROM quota.event_admission_index
+        WHERE project_id = ${fixture.projectId} AND event_id = ${sharedEvent.id}::uuid
+        FOR UPDATE
+      `;
+      indexLocked();
+      await indexLockGate;
+    });
+    await indexLockHeld;
+    const acquirePromise = reservationRepo.reserve({
+      writeKeyId: fixture.writeKeyId,
+      ...newIdentity,
+      leaseMs: 200,
+    });
+    await sleep(320);
+    releaseIndexLock();
+    await blocker;
+    const acquired = await acquirePromise;
+    if (acquired.status !== 'reserved') throw new Error('Expected post-lock reservation');
+    expect(acquired.leaseExpiresAtMs).toBeGreaterThan(Date.now());
+    await expect(
+      reservationRepo.finishAttempt({
+        cycleId: acquired.cycleId,
+        fence: 1,
+        attemptToken: acquired.attemptToken,
+        outcome: 'ack',
+      }),
+    ).resolves.toMatchObject({ status: 'confirmed', cycleId: acquired.cycleId });
+
+    // 2. Takeover blocked on event_admission_index past leaseMs still gets a fresh lease.
+    const takeoverEvent = makeCustomEvent(
+      nextEventId(),
+      fixture.projectId,
+      'production',
+      'lock_takeover',
+    );
+    const takeoverEnvelope = makeEnvelope([takeoverEvent]);
+    const initialTakeover = await reserveWithIdentity(fixture, takeoverEnvelope, { leaseMs: 100 });
+    if (initialTakeover.result.status !== 'reserved') {
+      throw new Error('Expected initial takeover reservation');
+    }
+    await sleep(160);
+    let releaseTakeoverLock!: () => void;
+    const takeoverGate = new Promise<void>((resolve) => {
+      releaseTakeoverLock = resolve;
+    });
+    let takeoverLocked!: () => void;
+    const takeoverLockHeld = new Promise<void>((resolve) => {
+      takeoverLocked = resolve;
+    });
+    const takeoverBlocker = sql.begin(async (tx) => {
+      await tx`
+        SELECT event_id FROM quota.event_admission_index
+        WHERE project_id = ${fixture.projectId} AND event_id = ${takeoverEvent.id}::uuid
+        FOR UPDATE
+      `;
+      takeoverLocked();
+      await takeoverGate;
+    });
+    await takeoverLockHeld;
+    const takeoverPromise = reserveWithIdentity(fixture, takeoverEnvelope, { leaseMs: 200 });
+    await sleep(320);
+    releaseTakeoverLock();
+    await takeoverBlocker;
+    const takenOver = await takeoverPromise;
+    if (takenOver.result.status !== 'reserved') throw new Error('Expected post-lock takeover');
+    expect(takenOver.result.fence).toBe(2);
+    expect(takenOver.result.takeover).toBe(true);
+    expect(takenOver.result.leaseExpiresAtMs).toBeGreaterThan(Date.now());
+    await expect(
+      reservationRepo.finishAttempt({
+        cycleId: takenOver.result.cycleId,
+        fence: 2,
+        attemptToken: takenOver.result.attemptToken,
+        outcome: 'ack',
+      }),
+    ).resolves.toMatchObject({ status: 'confirmed', cycleId: takenOver.result.cycleId });
+
+    // 3. finish_attempt blocked on reservation row past lease_expires_at sees expired lease post-lock.
+    const finishEvent = makeCustomEvent(
+      nextEventId(),
+      fixture.projectId,
+      'production',
+      'lock_finish',
+    );
+    const finishReserved = await reserveWithIdentity(fixture, makeEnvelope([finishEvent]), {
+      leaseMs: 180,
+    });
+    if (finishReserved.result.status !== 'reserved') {
+      throw new Error('Expected finish lock-wait reservation');
+    }
+    const finishOwner = finishReserved.result;
+    let releaseFinishLock!: () => void;
+    const finishGate = new Promise<void>((resolve) => {
+      releaseFinishLock = resolve;
+    });
+    let finishLocked!: () => void;
+    const finishLockHeld = new Promise<void>((resolve) => {
+      finishLocked = resolve;
+    });
+    const finishBlocker = sql.begin(async (tx) => {
+      await tx`
+        SELECT cycle_id FROM quota.admission_reservations
+        WHERE cycle_id = ${finishOwner.cycleId}
+        FOR UPDATE
+      `;
+      finishLocked();
+      await finishGate;
+    });
+    await finishLockHeld;
+    const finishPromise = reservationRepo.finishAttempt({
+      cycleId: finishOwner.cycleId,
+      fence: 1,
+      attemptToken: finishOwner.attemptToken,
+      outcome: 'ack',
+    });
+    await sleep(280);
+    releaseFinishLock();
+    await finishBlocker;
+    await expect(finishPromise).resolves.toMatchObject({
+      status: 'uncertain',
+      cycleId: finishOwner.cycleId,
+      fence: 1,
+      leaseExpired: true,
+      positiveEvidence: true,
+    });
+  }, 20_000);
+
+  it('upgrades stale non-positive evidence monotonically when late ACK arrives (P1-2 & A-lost-ACK/B-refusal gap)', async () => {
+    const fixture = await createFixture('monotonic_stale_ack');
+
+    // A. Exact A-lost-ACK / B-refusal sequence with ZERO positive evidence when B refuses.
+    const raceEnvelope = makeEnvelope([
+      makeCustomEvent(nextEventId(), fixture.projectId, 'production', 'zero_evidence_b_refusal'),
+    ]);
+    const a = await reserveWithIdentity(fixture, raceEnvelope, { leaseMs: 100 });
+    if (a.result.status !== 'reserved') throw new Error('Expected fence 1');
+    await sleep(160);
+    const b = await reserveWithIdentity(fixture, raceEnvelope, { leaseMs: 5_000 });
+    if (b.result.status !== 'reserved') throw new Error('Expected fence 2');
+    expect(b.result.fence).toBe(2);
+
+    // B refuses while A has sent NO callback and zero positive evidence exists.
+    await expect(
+      reservationRepo.finishAttempt({
+        cycleId: b.result.cycleId,
+        fence: 2,
+        attemptToken: b.result.attemptToken,
+        outcome: 'refused',
+      }),
+    ).resolves.toEqual({ status: 'uncertain', cycleId: b.result.cycleId, fence: 2 });
+    expect(await projectUsageEvents(fixture.projectId)).toBe(1);
+    await expect(
+      reconciliationRepo.reconcileAck({
+        cycleId: a.result.cycleId,
+        actorId: 'reconciler-test',
+        reason: 'missing_evidence_attempt',
+        evidenceRef: 'ref:none',
+      }),
+    ).rejects.toThrow(/positive_durable_evidence_required/);
+
+    // Late A sends stale_uncertain BEFORE late ACK arrives.
+    await expect(
+      reservationRepo.finishAttempt({
+        cycleId: a.result.cycleId,
+        fence: 1,
+        attemptToken: a.result.attemptToken,
+        outcome: 'uncertain',
+      }),
+    ).resolves.toEqual({
+      status: 'stale_recorded',
+      cycleId: a.result.cycleId,
+      fence: 1,
+      positiveEvidence: false,
+    });
+
+    // Late durable ACK must monotonically upgrade stale_uncertain -> stale_ack with positiveEvidence: true.
+    await expect(
+      reservationRepo.finishAttempt({
+        cycleId: a.result.cycleId,
+        fence: 1,
+        attemptToken: a.result.attemptToken,
+        outcome: 'ack',
+        brokerAck: { stream: 'SPECTRO_ADMITTED', sequence: 501, duplicate: false },
+      }),
+    ).resolves.toEqual({
+      status: 'stale_recorded',
+      cycleId: a.result.cycleId,
+      fence: 1,
+      positiveEvidence: true,
+    });
+
+    // Late refusal after stale_ack is ignored and cannot downgrade positive evidence.
+    await expect(
+      reservationRepo.finishAttempt({
+        cycleId: a.result.cycleId,
+        fence: 1,
+        attemptToken: a.result.attemptToken,
+        outcome: 'refused',
+      }),
+    ).resolves.toEqual({
+      status: 'callback_ignored',
+      cycleId: a.result.cycleId,
+      fence: 1,
+    });
+    await expect(
+      operatorReleaseRepo.operatorRelease({
+        cycleId: a.result.cycleId,
+        actorId: 'owner-test',
+        reason: 'should_block_on_upgraded_ack',
+        evidenceRef: 'audit:blocked',
+        verifiedAttemptFences: [1, 2],
+      }),
+    ).rejects.toThrow(/positive_evidence_blocks_release/);
+    await expect(
+      reconciliationRepo.reconcileAck({
+        cycleId: a.result.cycleId,
+        actorId: 'reconciler-test',
+        reason: 'upgraded_stale_ack',
+        evidenceRef: 'stream:SPECTRO_ADMITTED:seq:501',
+      }),
+    ).resolves.toEqual({ status: 'confirmed', cycleId: a.result.cycleId, idempotent: false });
+
+    // B. Expired current owner reports uncertain first, then late ACK upgrades attempt evidence and confirms.
+    const expiredEnvelope = makeEnvelope([
+      makeCustomEvent(nextEventId(), fixture.projectId, 'production', 'expired_then_late_ack'),
+    ]);
+    const exp = await reserveWithIdentity(fixture, expiredEnvelope, { leaseMs: 100 });
+    if (exp.result.status !== 'reserved') throw new Error('Expected exp reservation');
+    await sleep(160);
+    await expect(
+      reservationRepo.finishAttempt({
+        cycleId: exp.result.cycleId,
+        fence: 1,
+        attemptToken: exp.result.attemptToken,
+        outcome: 'uncertain',
+      }),
+    ).resolves.toMatchObject({
+      status: 'uncertain',
+      fence: 1,
+      leaseExpired: true,
+      positiveEvidence: false,
+    });
+    await expect(
+      reservationRepo.finishAttempt({
+        cycleId: exp.result.cycleId,
+        fence: 1,
+        attemptToken: exp.result.attemptToken,
+        outcome: 'ack',
+        brokerAck: { stream: 'SPECTRO_ADMITTED', sequence: 502, duplicate: false },
+      }),
+    ).resolves.toEqual({
+      status: 'stale_recorded',
+      cycleId: exp.result.cycleId,
+      fence: 1,
+      positiveEvidence: true,
+    });
+    await expect(
+      reconciliationRepo.reconcileAck({
+        cycleId: exp.result.cycleId,
+        actorId: 'reconciler-test',
+        reason: 'expired_owner_late_ack',
+        evidenceRef: 'stream:SPECTRO_ADMITTED:seq:502',
+      }),
+    ).resolves.toEqual({ status: 'confirmed', cycleId: exp.result.cycleId, idempotent: false });
+  }, 15_000);
+
+  it('keeps post-dispatch generic 503 uncertain and confirms via broker evidence (P1-3)', async () => {
+    const fixture = await createFixture('post_dispatch_503');
+    const pipe = await createIsolatedPipeline('post_dispatch_503');
+    const envelope = makeEnvelope([
+      makeCustomEvent(nextEventId(), fixture.projectId, 'production', 'generic_503'),
+    ]);
+    const coordinator = new FencedQuotaAdmissionCoordinator({
+      custody: custodyV1,
+      quotaAdmission: reservationRepo,
+      publisher: {
+        async publish(env, options) {
+          await pipe.sink.publish(env, options);
+          throw Object.assign(new Error('transient 503 after store'), { code: '503' });
+        },
+      },
+      leaseMs: 5_000,
+      publishTimeoutMs: 1_000,
+    });
+
+    await expect(
+      coordinator.admit({
+        writeKeyId: fixture.writeKeyId,
+        projectId: fixture.projectId,
+        environment: fixture.environment,
+        envelope,
+      }),
+    ).resolves.toEqual({ status: 'admission_unavailable' });
+
+    const [row] = await sql<
+      { readonly cycle_id: string; readonly state: string; readonly sticky_uncertainty: boolean }[]
+    >`
+      SELECT cycle_id::text AS cycle_id, state, sticky_uncertainty
+      FROM quota.admission_reservations
+      WHERE project_id = ${fixture.projectId}
+    `;
+    expect(row).toMatchObject({ state: 'uncertain', sticky_uncertainty: true });
+    expect(await projectUsageEvents(fixture.projectId)).toBe(1);
+
+    const worker = new QuotaReconciliationWorker({
+      reconciliation: reconciliationRepo,
+      findBrokerEvidence: (submissionId) =>
+        findJetStreamSubmissionEvidence(nats, submissionId, { streamName: pipe.streamName }),
+    });
+    const run = await worker.runOnce();
+    expect(run.confirmed).toBeGreaterThanOrEqual(1);
+    const [confirmed] = await sql<{ readonly state: string }[]>`
+      SELECT state FROM quota.admission_reservations WHERE cycle_id = ${Number(row?.cycle_id)}
+    `;
+    expect(confirmed?.state).toBe('confirmed');
+  }, 15_000);
+
+  it('traverses unresolved reservations fairly without starvation across pages (P1-4)', async () => {
+    const fixture = await createFixture('fair_reconcile');
+    const pipe = await createIsolatedPipeline('fair_reconcile');
+
+    const cycleIds: number[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const env = makeEnvelope([
+        makeCustomEvent(nextEventId(), fixture.projectId, 'production', `stuck_${String(i)}`),
+      ]);
+      // oxlint-disable-next-line no-await-in-loop -- preserve deterministic cycle_id ordering.
+      const r = await reserveWithIdentity(fixture, env, { leaseMs: 5_000 });
+      if (r.result.status !== 'reserved') throw new Error('Expected stuck reservation');
+      // oxlint-disable-next-line no-await-in-loop -- mark each stuck item uncertain sequentially.
+      await reservationRepo.finishAttempt({
+        cycleId: r.result.cycleId,
+        fence: 1,
+        attemptToken: r.result.attemptToken,
+        outcome: 'uncertain',
+      });
+      cycleIds.push(r.result.cycleId);
+    }
+
+    // Cycle 4: positive attempt evidence sitting past page 1 (limit 2).
+    const posReserved = await reserveWithIdentity(
+      fixture,
+      makeEnvelope([makeCustomEvent(nextEventId(), fixture.projectId, 'production', 'pos_later')]),
+      { leaseMs: 100 },
+    );
+    if (posReserved.result.status !== 'reserved') throw new Error('Expected positive reservation');
+    await sleep(160);
+    await reservationRepo.finishAttempt({
+      cycleId: posReserved.result.cycleId,
+      fence: 1,
+      attemptToken: posReserved.result.attemptToken,
+      outcome: 'ack',
+      brokerAck: { stream: pipe.streamName, sequence: 1, duplicate: false },
+    });
+
+    // Cycle 5: broker-evidence-only row sitting past page 1 (limit 2).
+    const brokerEnvelope = makeEnvelope([
+      makeCustomEvent(nextEventId(), fixture.projectId, 'production', 'broker_later'),
+    ]);
+    const brokerReserved = await reserveWithIdentity(fixture, brokerEnvelope, { leaseMs: 5_000 });
+    if (brokerReserved.result.status !== 'reserved') {
+      throw new Error('Expected broker reservation');
+    }
+    await pipe.sink.publish(brokerEnvelope, {
+      msgId: brokerReserved.identity.submissionId,
+      submissionId: brokerReserved.identity.submissionId,
+      admittedAt: brokerReserved.result.candidateMs,
+      timeoutMs: 2_000,
+    });
+    await reservationRepo.finishAttempt({
+      cycleId: brokerReserved.result.cycleId,
+      fence: 1,
+      attemptToken: brokerReserved.result.attemptToken,
+      outcome: 'uncertain',
+    });
+
+    const worker = new QuotaReconciliationWorker({
+      reconciliation: reconciliationRepo,
+      limit: 2,
+      findBrokerEvidence: (submissionId) =>
+        findJetStreamSubmissionEvidence(nats, submissionId, { streamName: pipe.streamName }),
+    });
+
+    // Bounded passes must confirm cycle 4 (priority pass) and advance cursor to confirm cycle 5
+    // despite 3 permanently unresolved rows ahead of them.
+    let sawPosConfirmed = false;
+    let sawBrokerConfirmed = false;
+    for (let step = 0; step < 6; step += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- advance cursor across sequential reconciliation runs.
+      await worker.runOnce();
+      // oxlint-disable-next-line no-await-in-loop -- check database state after each bounded run.
+      const rows = await sql<{ readonly cycle_id: string; readonly state: string }[]>`
+        SELECT cycle_id::text AS cycle_id, state
+        FROM quota.admission_reservations
+        WHERE cycle_id IN ${sql([posReserved.result.cycleId, brokerReserved.result.cycleId])}
+      `;
+      const stateById = new Map(rows.map((row) => [Number(row.cycle_id), row.state]));
+      sawPosConfirmed = stateById.get(posReserved.result.cycleId) === 'confirmed';
+      sawBrokerConfirmed = stateById.get(brokerReserved.result.cycleId) === 'confirmed';
+      if (sawPosConfirmed && sawBrokerConfirmed) break;
+    }
+    expect(sawPosConfirmed).toBe(true);
+    expect(sawBrokerConfirmed).toBe(true);
+
+    const stuckRows = await sql<{ readonly state: string }[]>`
+      SELECT state FROM quota.admission_reservations WHERE cycle_id IN ${sql(cycleIds)}
+    `;
+    expect(stuckRows.every((row) => row.state === 'uncertain')).toBe(true);
+  }, 20_000);
+
+  it('rejects fenced deliveries without EventAdmissionPort with zero writes, observations, or ACKs (P1-7)', async () => {
+    const fixture = await createFixture('fenced_no_port');
+    const pipe = await createIsolatedPipeline('fenced_no_port');
+    const errEvent = makeErrorEvent(
+      nextEventId(),
+      fixture.projectId,
+      'production',
+      'Fenced missing port boom',
+    );
+    const customEvent = makeCustomEvent(
+      nextEventId(),
+      fixture.projectId,
+      'production',
+      'fenced_custom',
+    );
+    const mixedEnvelope = makeEnvelope([errEvent, customEvent]);
+    const reserved = await reserveWithIdentity(fixture, mixedEnvelope, { leaseMs: 5_000 });
+    if (reserved.result.status !== 'reserved') throw new Error('Expected reservation');
+    await pipe.sink.publish(mixedEnvelope, {
+      msgId: reserved.identity.submissionId,
+      submissionId: reserved.identity.submissionId,
+      admittedAt: reserved.result.candidateMs,
+      timeoutMs: 2_000,
+    });
+    await reservationRepo.finishAttempt({
+      cycleId: reserved.result.cycleId,
+      fence: 1,
+      attemptToken: reserved.result.attemptToken,
+      outcome: 'ack',
+    });
+
+    const unverifiedWorker = new ProcessorWorker(
+      pipe.source,
+      new EventProcessor(clickhouseWriter, Date.now, undefined, observer),
+      100,
+    );
+    await expect(unverifiedWorker.runOnce(2_000)).rejects.toMatchObject({
+      name: 'EventAdmissionVerificationError',
+      code: 'verification_unavailable',
+    });
+    expect(await queryClickHouseEvents(fixture.projectId, [errEvent.id, customEvent.id])).toEqual(
+      [],
+    );
+    const [obsCount] = await sql<{ readonly count: number }[]>`
+      SELECT count(*)::int AS count
+      FROM issue_occurrence_observations
+      WHERE project_id = ${fixture.projectId}
+    `;
+    expect(obsCount?.count).toBe(0);
+
+    // After attaching PostgresEventAdmissionRepository, redelivery succeeds with per-event admission time.
+    const verifiedWorker = new ProcessorWorker(
+      pipe.source,
+      new EventProcessor(
+        clickhouseWriter,
+        Date.now,
+        undefined,
+        observer,
+        new PostgresEventAdmissionRepository(sql, custodyV1),
+      ),
+      100,
+    );
+    await expect(verifiedWorker.runOnce(2_000)).resolves.toMatchObject({
+      status: 'processed',
+      processed: 2,
+    });
+    const written = await queryClickHouseEvents(fixture.projectId, [errEvent.id, customEvent.id]);
+    expect(written).toHaveLength(2);
+  }, 20_000);
+
+  it('requires contiguous attempt history and exact fence proof for operator_release (P2-8)', async () => {
+    const fixture = await createFixture('contiguous_fences');
+    // Create a clean 3-fence cycle and delete middle fence 2 to simulate incomplete attempt history.
+    const gapEnvelope = makeEnvelope([
+      makeCustomEvent(nextEventId(), fixture.projectId, 'production', 'three_fence_gap'),
+    ]);
+    const g1 = await reserveWithIdentity(fixture, gapEnvelope, { leaseMs: 100 });
+    if (g1.result.status !== 'reserved') throw new Error('Expected g1');
+    await sleep(140);
+    const g2 = await reserveWithIdentity(fixture, gapEnvelope, { leaseMs: 100 });
+    if (g2.result.status !== 'reserved') throw new Error('Expected g2');
+    await sleep(140);
+    const g3 = await reserveWithIdentity(fixture, gapEnvelope, { leaseMs: 100 });
+    if (g3.result.status !== 'reserved') throw new Error('Expected g3');
+    await sleep(140);
+
+    // Extra unexpected fence in supplied proof fails closed.
+    await expect(
+      operatorReleaseRepo.operatorRelease({
+        cycleId: g3.result.cycleId,
+        actorId: 'owner-test',
+        reason: 'unexpected_extra_fence',
+        evidenceRef: 'audit:extra',
+        verifiedAttemptFences: [1, 2, 3, 4],
+      }),
+    ).rejects.toThrow(/unverified_attempts_remain/);
+
+    // Missing middle attempt row fails closed with incomplete_attempt_history.
+    await sql`
+      DELETE FROM quota.admission_attempts
+      WHERE cycle_id = ${g3.result.cycleId} AND fence = 2
+    `;
+    await expect(
+      operatorReleaseRepo.operatorRelease({
+        cycleId: g3.result.cycleId,
+        actorId: 'owner-test',
+        reason: 'missing_middle_attempt',
+        evidenceRef: 'audit:gap',
+        verifiedAttemptFences: [1, 3],
+      }),
+    ).rejects.toThrow(/incomplete_attempt_history/);
+    expect(await projectUsageEvents(fixture.projectId)).toBe(1);
+  }, 15_000);
+
+  it('preserves legacy-zero first_admission_ms across rebatch, finish_attempt refusal, operator_release, and retry (P2-9)', async () => {
+    const fixture = await createFixture('legacy_zero_release');
+    const legacyEvent = makeCustomEvent(
+      nextEventId(),
+      fixture.projectId,
+      'production',
+      'legacy_zero',
+      Date.parse('2025-01-01T00:00:00.000Z'),
+    );
+    const legacyDigest = await custodyV1.computeMac(1, encodeEventDigestBytes(legacyEvent));
+
+    // Seed a real legacy-zero confirmed event identity with a synthetic legacy cycle row (no active link needed).
+    const [legacyCycle] = await sql<{ readonly cycle_id: string }[]>`
+      INSERT INTO quota.admission_submissions (
+        project_id, environment, submission_id, batch_digest, digest_key_version
+      ) VALUES (
+        ${fixture.projectId}, 'production', ${'f'.repeat(64)}, ${'e'.repeat(64)}, 1
+      )
+      RETURNING project_id;
+    `.then(async () => {
+      return sql<{ readonly cycle_id: string }[]>`
+        INSERT INTO quota.admission_reservations (
+          project_id, environment, submission_id, cycle_seq, period_start, candidate_ms,
+          reserved_events, reserved_bytes, mode, state, sticky_uncertainty, fence, positive_evidence
+        ) VALUES (
+          ${fixture.projectId}, 'production', ${'f'.repeat(64)}, 1,
+          '2025-01-01T00:00:00.000Z'::timestamptz, 0, 1, 100, 'enforce', 'confirmed', false, 0, true
+        )
+        RETURNING cycle_id::text AS cycle_id
+      `;
+    });
+    const legacyEpoch = Number(legacyCycle?.cycle_id);
+    await sql`
+      INSERT INTO quota.event_admission_index (
+        project_id, environment, event_id, digest, digest_key_version, epoch,
+        first_admission_ms, state, tombstone, tombstone_ms
+      ) VALUES (
+        ${fixture.projectId}, 'production', ${legacyEvent.id}::uuid, ${legacyDigest}, 1,
+        ${legacyEpoch}, 0, 'confirmed', false, NULL
+      )
+    `;
+
+    // Rebatch legacy-zero event with a fresh event, then refuse on fence 1 via finishAttempt.
+    const freshEvent = makeCustomEvent(
+      nextEventId(),
+      fixture.projectId,
+      'production',
+      'fresh_sibling',
+    );
+    const rebatchEnvelope = makeEnvelope([legacyEvent, freshEvent]);
+    const r1 = await reserveWithIdentity(fixture, rebatchEnvelope, { leaseMs: 5_000 });
+    if (r1.result.status !== 'reserved') throw new Error('Expected r1');
+    await expect(
+      reservationRepo.finishAttempt({
+        cycleId: r1.result.cycleId,
+        fence: 1,
+        attemptToken: r1.result.attemptToken,
+        outcome: 'refused',
+      }),
+    ).resolves.toEqual({ status: 'released', cycleId: r1.result.cycleId, fence: 1 });
+
+    const [legacyAfterRefuse] = await sql<
+      { readonly state: string; readonly first_admission_ms: string | null }[]
+    >`
+      SELECT state, first_admission_ms::text AS first_admission_ms
+      FROM quota.event_admission_index
+      WHERE project_id = ${fixture.projectId} AND event_id = ${legacyEvent.id}::uuid
+    `;
+    const [freshAfterRefuse] = await sql<
+      { readonly state: string; readonly first_admission_ms: string | null }[]
+    >`
+      SELECT state, first_admission_ms::text AS first_admission_ms
+      FROM quota.event_admission_index
+      WHERE project_id = ${fixture.projectId} AND event_id = ${freshEvent.id}::uuid
+    `;
+    expect(legacyAfterRefuse).toEqual({ state: 'confirmed', first_admission_ms: '0' });
+    expect(freshAfterRefuse).toEqual({ state: 'released', first_admission_ms: null });
+
+    // Rebatch again, mark uncertain, then release via operator_release.
+    const r2 = await reserveWithIdentity(fixture, rebatchEnvelope, { leaseMs: 100 });
+    if (r2.result.status !== 'reserved') throw new Error('Expected r2');
+    await sleep(160);
+    await expect(
+      operatorReleaseRepo.operatorRelease({
+        cycleId: r2.result.cycleId,
+        actorId: 'owner-test',
+        reason: 'verified_not_stored',
+        evidenceRef: 'audit:legacy-zero',
+        verifiedAttemptFences: [1],
+      }),
+    ).resolves.toEqual({ status: 'released', cycleId: r2.result.cycleId, idempotent: false });
+
+    const [legacyAfterOpRelease] = await sql<
+      { readonly state: string; readonly first_admission_ms: string | null }[]
+    >`
+      SELECT state, first_admission_ms::text AS first_admission_ms
+      FROM quota.event_admission_index
+      WHERE project_id = ${fixture.projectId} AND event_id = ${legacyEvent.id}::uuid
+    `;
+    expect(legacyAfterOpRelease).toEqual({ state: 'confirmed', first_admission_ms: '0' });
+
+    // Retry assigns fresh candidate_ms only to freshEvent while preserving legacy-zero 0.
+    const r3 = await reserveWithIdentity(fixture, rebatchEnvelope, { leaseMs: 5_000 });
+    if (r3.result.status !== 'reserved') throw new Error('Expected r3');
+    await reservationRepo.finishAttempt({
+      cycleId: r3.result.cycleId,
+      fence: 1,
+      attemptToken: r3.result.attemptToken,
+      outcome: 'ack',
+    });
+
+    const verified = await new PostgresEventAdmissionRepository(sql, custodyV1).resolveAndVerify([
+      legacyEvent,
+      freshEvent,
+    ]);
+    expect(verified.map((row) => ({ id: row.eventId, first: row.firstAdmissionMs }))).toEqual([
+      { id: legacyEvent.id, first: 0 },
+      { id: freshEvent.id, first: r3.result.candidateMs },
+    ]);
+  }, 15_000);
 });

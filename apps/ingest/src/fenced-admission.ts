@@ -55,6 +55,8 @@ export interface FencedQuotaAdmissionOptions {
   readonly publisher: FencedAdmissionPublisher;
   readonly leaseMs?: number;
   readonly publishTimeoutMs?: number;
+  readonly minRemainingLeaseMs?: number;
+  readonly clock?: () => number;
   readonly onAccountingFailure?: (notice: QuotaAccountingFailureNotice) => void;
 }
 
@@ -64,6 +66,8 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
   readonly #publisher: FencedAdmissionPublisher;
   readonly #leaseMs: number;
   readonly #publishTimeoutMs: number;
+  readonly #minRemainingLeaseMs: number;
+  readonly #clock: () => number;
   readonly #onAccountingFailure: ((notice: QuotaAccountingFailureNotice) => void) | undefined;
 
   constructor(options: FencedQuotaAdmissionOptions) {
@@ -79,11 +83,21 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
     ) {
       throw new Error('Publish timeout must be positive and strictly shorter than the lease.');
     }
+    const minRemainingLeaseMs = options.minRemainingLeaseMs ?? publishTimeoutMs;
+    if (
+      !Number.isSafeInteger(minRemainingLeaseMs) ||
+      minRemainingLeaseMs < 1 ||
+      minRemainingLeaseMs > publishTimeoutMs
+    ) {
+      throw new Error('Minimum remaining lease must be positive and at most the publish timeout.');
+    }
     this.#custody = options.custody;
     this.#quotaAdmission = options.quotaAdmission;
     this.#publisher = options.publisher;
     this.#leaseMs = leaseMs;
     this.#publishTimeoutMs = publishTimeoutMs;
+    this.#minRemainingLeaseMs = minRemainingLeaseMs;
+    this.#clock = options.clock ?? Date.now;
     this.#onAccountingFailure = options.onAccountingFailure;
   }
 
@@ -161,6 +175,27 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
         return { status: reservation.status };
       case 'reserved':
         break;
+    }
+
+    // Never dispatch when the remaining lease cannot cover the publish timeout.
+    const remainingLeaseMs = reservation.leaseExpiresAtMs - this.#clock();
+    if (remainingLeaseMs < this.#minRemainingLeaseMs) {
+      const outcome = remainingLeaseMs <= 0 ? 'uncertain' : 'refused';
+      try {
+        await this.#quotaAdmission.finishAttempt({
+          cycleId: reservation.cycleId,
+          fence: reservation.fence,
+          attemptToken: reservation.attemptToken,
+          outcome,
+        });
+      } catch {
+        this.#notifyAccountingFailure({
+          code: 'failure_recording_error',
+          cycleId: reservation.cycleId,
+          fence: reservation.fence,
+        });
+      }
+      return { status: 'admission_unavailable' };
     }
 
     let receipt: Awaited<ReturnType<FencedAdmissionPublisher['publish']>>;
