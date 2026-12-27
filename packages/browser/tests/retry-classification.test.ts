@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 
 import { SpectroTransportError } from '@spectro/core';
 import {
@@ -1121,5 +1121,311 @@ describe('BrowserClient retry scheduling and failure classes', () => {
       expect(JSON.stringify(envelope)).not.toContain('secret');
       expect(JSON.stringify(envelope)).not.toContain('spk_secret');
     }
+  });
+
+  it('preserves a longer shared cooldown across out-of-order 202 and shorter 429 responses from concurrent clients', async () => {
+    installFakeTimersWithRealImmediate();
+    const { windowEvents } = installBrowserEnvironment();
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+
+    const scope = { projectId: 'prj_cross_tab', environment: 'production' };
+    let releaseClientB!: () => void;
+    const clientBGate = new Promise<void>((resolve) => {
+      releaseClientB = resolve;
+    });
+    const sentAt: number[] = [];
+    let callNumber = 0;
+
+    const clientB = init({
+      ...scope,
+      endpoint: 'https://ingest.example',
+      apiKey: 'spk_test',
+      lifecycle: false,
+      errors: false,
+      interactions: false,
+      network: false,
+      performance: false,
+      fetch: vi.fn<typeof fetch>().mockImplementation(async (_url, initOptions) => {
+        callNumber += 1;
+        sentAt.push(Date.now());
+        if (callNumber === 1) {
+          await clientBGate;
+          const parsed = parseSentEnvelope(initOptions?.body);
+          return new Response(JSON.stringify({ accepted: parsed?.items.length ?? 0 }), {
+            status: 202,
+          });
+        }
+        return new Response(JSON.stringify({ error: { code: 'rate_limited' } }), {
+          status: 429,
+          headers: { 'retry-after': '5' },
+        });
+      }),
+    });
+
+    clientB?.track('tab_b_inflight');
+    const inflightB = clientB?.flush();
+    await vi.waitFor(() => expect(callNumber).toBe(1));
+
+    // Outbox receives a 60s cooldown from concurrent Client A while Client B's 202 is in flight.
+    const outbox = new IndexedDbEventOutbox();
+    const clientACooldownUntil = Date.now() + 60_001;
+    await outbox.saveRetryNotBefore(scope, clientACooldownUntil);
+
+    // Client B's earlier request resolves 202 -> must NOT clear the active 60s shared cooldown.
+    releaseClientB();
+    await expect(inflightB).resolves.toEqual({ sent: 1, remaining: 0 });
+    await expect(outbox.loadRetryNotBefore(scope)).resolves.toBe(clientACooldownUntil);
+
+    // Client B also cannot overwrite the active 60s cooldown with a shorter 5s Retry-After.
+    await outbox.saveRetryNotBefore(scope, Date.now() + 5_001);
+    await expect(outbox.loadRetryNotBefore(scope)).resolves.toBe(clientACooldownUntil);
+    clientB?.destroy();
+
+    // Seed an urgent event from Client A and reload into Client C.
+    let clientCCalls = 0;
+    const clientA = init({
+      ...scope,
+      endpoint: 'https://ingest.example',
+      apiKey: 'spk_test',
+      lifecycle: false,
+      interactions: false,
+      network: false,
+      performance: false,
+      fetch: vi.fn<typeof fetch>().mockImplementation(async (_url, initOptions) => {
+        clientCCalls += 1;
+        const parsed = parseSentEnvelope(initOptions?.body);
+        return new Response(JSON.stringify({ accepted: parsed?.items.length ?? 0 }), {
+          status: 202,
+        });
+      }),
+    });
+    dispatchRuntimeError(windowEvents, 'tab_a_urgent');
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(clientA?.flush({ priority: 'immediate' })).resolves.toEqual({
+      sent: 0,
+      remaining: 1,
+    });
+    clientA?.destroy();
+
+    const reloadedC = init({
+      ...scope,
+      endpoint: 'https://ingest.example',
+      apiKey: 'spk_test',
+      lifecycle: false,
+      interactions: false,
+      network: false,
+      performance: false,
+      fetch: vi.fn<typeof fetch>().mockImplementation(async (_url, initOptions) => {
+        clientCCalls += 1;
+        const parsed = parseSentEnvelope(initOptions?.body);
+        return new Response(JSON.stringify({ accepted: parsed?.items.length ?? 0 }), {
+          status: 202,
+        });
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(reloadedC?.flush({ priority: 'immediate' })).resolves.toEqual({
+      sent: 0,
+      remaining: 1,
+    });
+    expect(clientCCalls).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(Math.max(0, clientACooldownUntil - Date.now() - 1));
+    expect(clientCCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(clientCCalls).toBe(1));
+    reloadedC?.destroy();
+  });
+
+  it('observes IndexedDB cooldown request/transaction failures without unhandled rejections and still restores events', async () => {
+    installBrowserEnvironment();
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+
+    const scope = { projectId: 'prj_cooldown_err', environment: 'production' };
+    const seededOutbox = new IndexedDbEventOutbox();
+    const baseItem = sampleEnvelope.items[0];
+    if (baseItem === undefined) throw new Error('Missing sample event');
+    const urgentEvent = {
+      ...baseItem.payload,
+      type: 'error' as const,
+      name: 'runtime_error',
+      payload: {
+        mechanism: 'runtime' as const,
+        message: 'survived_cooldown_error',
+        handled: false,
+      },
+    };
+    await seededOutbox.save(scope, [{ event: urgentEvent, priority: 'immediate', attempts: 0 }]);
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    const processRef: unknown = Reflect.get(globalThis, 'process');
+    const eventHost =
+      typeof processRef === 'object' &&
+      processRef !== null &&
+      typeof Reflect.get(processRef, 'on') === 'function' &&
+      typeof Reflect.get(processRef, 'off') === 'function'
+        ? processRef
+        : undefined;
+    expect(eventHost).toBeDefined();
+    Reflect.apply(Reflect.get(eventHost ?? {}, 'on') as (...args: unknown[]) => void, eventHost, [
+      'unhandledRejection',
+      onUnhandled,
+    ]);
+    const originalGet = IDBObjectStore.prototype.get;
+    const originalPut = IDBObjectStore.prototype.put;
+
+    vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (
+      this: IDBObjectStore,
+      query: IDBValidKey | IDBKeyRange,
+    ) {
+      if (this.name === 'cooldowns') {
+        const fakeRequest = new EventTarget() as IDBRequest<unknown>;
+        Object.defineProperty(fakeRequest, 'error', {
+          value: new Error('cooldown_get_failed'),
+        });
+        queueMicrotask(() => {
+          fakeRequest.dispatchEvent(new Event('error'));
+          this.transaction.abort();
+        });
+        return fakeRequest;
+      }
+      return originalGet.call(this, query);
+    });
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (this.name === 'cooldowns') {
+        const fakeRequest = new EventTarget() as IDBRequest<IDBValidKey>;
+        Object.defineProperty(fakeRequest, 'error', {
+          value: new Error('cooldown_put_failed'),
+        });
+        queueMicrotask(() => {
+          fakeRequest.dispatchEvent(new Event('error'));
+          this.transaction.abort();
+        });
+        return fakeRequest;
+      }
+      return originalPut.call(this, value, key);
+    });
+
+    try {
+      const errors: Error[] = [];
+      let delivered = 0;
+      const client = init({
+        ...scope,
+        endpoint: 'https://ingest.example',
+        apiKey: 'spk_test',
+        lifecycle: false,
+        errors: false,
+        interactions: false,
+        network: false,
+        performance: false,
+        onError: (error) => errors.push(error),
+        fetch: vi.fn<typeof fetch>().mockImplementation(async (_url, initOptions) => {
+          delivered += 1;
+          const parsed = parseSentEnvelope(initOptions?.body);
+          return new Response(JSON.stringify({ accepted: parsed?.items.length ?? 0 }), {
+            status: 202,
+          });
+        }),
+      });
+
+      await expect(client?.flush({ priority: 'immediate' })).resolves.toEqual({
+        sent: 1,
+        remaining: 0,
+      });
+      expect(delivered).toBe(1);
+      expect(errors.some((error) => error.message.includes('cooldown_get_failed'))).toBe(true);
+
+      // Trigger saveRetryNotBefore failure directly too and confirm zero unhandled rejections.
+      await expect(
+        new IndexedDbEventOutbox().saveRetryNotBefore(scope, Date.now() + 10_000),
+      ).rejects.toThrow(/cooldown_get_failed|aborted/u);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+      client?.destroy();
+    } finally {
+      Reflect.apply(
+        Reflect.get(eventHost ?? {}, 'off') as (...args: unknown[]) => void,
+        eventHost,
+        ['unhandledRejection', onUnhandled],
+      );
+    }
+  });
+
+  it('reports expired urgent events dropped during reload after more than 24 hours', async () => {
+    const startMs = Date.UTC(2026, 11, 27, 0, 0, 0);
+    installFakeTimersWithRealImmediate(startMs);
+    const { windowEvents } = installBrowserEnvironment();
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+
+    const scope = { projectId: 'prj_reload_expired', environment: 'production' };
+    const firstFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'rate_limited',
+            scope: 'project',
+            window: 'monthly',
+            resource: 'events',
+          },
+        }),
+        { status: 429, headers: { 'retry-after': '2592000' } },
+      ),
+    );
+    const firstClient = init({
+      ...scope,
+      endpoint: 'https://ingest.example',
+      apiKey: 'spk_secret',
+      lifecycle: false,
+      interactions: false,
+      network: false,
+      performance: false,
+      fetch: firstFetch,
+    });
+    dispatchRuntimeError(windowEvents, 'SECRET_EXPIRED_PAYLOAD');
+    const firstFlush = firstClient?.flush({ priority: 'immediate' });
+    await vi.advanceTimersByTimeAsync(50);
+    await expect(firstFlush).resolves.toEqual({ sent: 0, remaining: 1 });
+    firstClient?.destroy();
+
+    // Advance past the 24-hour outbox retention window and reload.
+    vi.setSystemTime(startMs + 24 * 60 * 60 * 1_000 + 1_000);
+    const reloadErrors: Error[] = [];
+    const reloadFetch = vi.fn<typeof fetch>();
+    const reloadedClient = init({
+      ...scope,
+      endpoint: 'https://ingest.example',
+      apiKey: 'spk_secret',
+      lifecycle: false,
+      interactions: false,
+      network: false,
+      performance: false,
+      onError: (error) => reloadErrors.push(error),
+      fetch: reloadFetch,
+    });
+
+    await expect(reloadedClient?.flush()).resolves.toEqual({ sent: 0, remaining: 0 });
+    expect(reloadFetch).not.toHaveBeenCalled();
+    expect(
+      reloadErrors.some((error) =>
+        error.message.includes('Spectro dropped 1 expired event(s) after 24 hours'),
+      ),
+    ).toBe(true);
+    expect(reloadErrors.some((error) => error.message.includes('SECRET_EXPIRED_PAYLOAD'))).toBe(
+      false,
+    );
+    expect(reloadErrors.some((error) => error.message.includes('spk_secret'))).toBe(false);
+    await expect(new IndexedDbEventOutbox().load(scope)).resolves.toEqual([]);
+    reloadedClient?.destroy();
   });
 });

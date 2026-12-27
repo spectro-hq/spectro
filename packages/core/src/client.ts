@@ -36,6 +36,7 @@ import type { Transport } from './transport.js';
 export interface SpectroClientRuntimeOptions {
   durableQueue?: DurableEventQueue;
   beforeRestore?: () => Promise<void>;
+  consumeExpiredOnLoad?: () => number;
   saveDurable?: (
     scope: EventQueueScope,
     records: readonly QueuedEventRecord[],
@@ -46,8 +47,10 @@ export interface SpectroClientRuntimeOptions {
   storedAt?: (eventId: string) => number | undefined;
   onImmediateEvent?: () => void;
   onBatchReady?: () => void;
-  onTransportSuccess?: () => (() => Promise<void>) | void;
-  onTransportFailure?: (error: unknown, options: FlushOptions) => (() => Promise<void>) | void;
+  onTransportSuccess?: () => void;
+  onTransportFailure?: (error: unknown, options: FlushOptions) => void;
+  persistTransportSuccess?: () => Promise<void>;
+  persistTransportFailure?: (error: unknown, options: FlushOptions) => Promise<void>;
 }
 
 const BATCH_FLUSH_THRESHOLD = 50;
@@ -306,10 +309,11 @@ export class SpectroClient implements SpectroClientPublic {
       }
       const recordIds = records.map(({ event }) => event.id);
       this.#queue.acknowledge(recordIds);
-      const successPersist = this.#runtime.onTransportSuccess?.();
+      this.#runtime.onTransportSuccess?.();
       await this.#removePersisted(recordIds);
-      if (successPersist !== undefined) {
-        await this.#enqueuePersistence(successPersist);
+      const persistTransportSuccess = this.#runtime.persistTransportSuccess;
+      if (persistTransportSuccess !== undefined) {
+        await this.#enqueuePersistence(() => persistTransportSuccess());
       }
       return { sent: result.accepted, remaining: this.#queue.size };
     } catch (error) {
@@ -338,9 +342,10 @@ export class SpectroClient implements SpectroClientPublic {
           .filter(({ priority }) => priority === 'immediate')
           .map(({ event }) => event.id),
       );
-      const failurePersist = this.#runtime.onTransportFailure?.(error, options);
-      if (failurePersist !== undefined) {
-        void this.#enqueuePersistence(failurePersist);
+      this.#runtime.onTransportFailure?.(error, options);
+      const persistTransportFailure = this.#runtime.persistTransportFailure;
+      if (persistTransportFailure !== undefined) {
+        void this.#enqueuePersistence(() => persistTransportFailure(error, options));
       }
       await this.#persistenceWrites;
       this.#report(error);
@@ -358,6 +363,10 @@ export class SpectroClient implements SpectroClientPublic {
     }
     try {
       const records = await durableQueue.load(this.#scope);
+      const expiredOnLoad = this.#runtime.consumeExpiredOnLoad?.() ?? 0;
+      if (expiredOnLoad > 0) {
+        this.#report(new Error(`Spectro dropped ${expiredOnLoad} expired event(s) after 24 hours`));
+      }
       const valid = records.filter(({ event }) => {
         const result = validateEvent(event);
         return result.success && serializedByteLength(result.data) <= MAX_EVENT_BYTES;

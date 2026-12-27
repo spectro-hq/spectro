@@ -149,6 +149,7 @@ class BrowserClient implements BrowserClientPublic {
       ...(options.user === undefined ? {} : { initialUser: options.user }),
       report: (error) => reportSafely(options.onError, error),
     });
+    let pendingServerCooldown: number | undefined;
     this.#core = new SpectroClient(
       { ...options, user: this.#identity.context() },
       new FetchTransport(options),
@@ -164,9 +165,17 @@ class BrowserClient implements BrowserClientPublic {
                   this.#nextRetryAt = Math.max(this.#nextRetryAt, this.#serverRetryNotBefore);
                 }
               },
+              consumeExpiredOnLoad: () => durableQueue.consumeLastExpiredCount(scope),
               saveDurable: (queueScope, records, resolveStoredAt) =>
                 durableQueue.save(queueScope, records, resolveStoredAt),
               storedAt: (eventId: string) => durableQueue.getStoredAt(scope, eventId),
+              persistTransportSuccess: () => durableQueue.clearRetryNotBefore(scope),
+              persistTransportFailure: async (error) => {
+                const retryUntil = pendingServerCooldown;
+                pendingServerCooldown = undefined;
+                if (extractRetryAfterMs(error) === undefined || retryUntil === undefined) return;
+                await durableQueue.saveRetryNotBefore(scope, retryUntil);
+              },
             }),
         canSend: (flushOptions) => {
           if (this.#destroyed) return false;
@@ -179,15 +188,13 @@ class BrowserClient implements BrowserClientPublic {
         onImmediateEvent: () => this.#scheduleUrgentFlush(),
         onBatchReady: () => this.#scheduleBatchFlush(),
         onTransportSuccess: () => {
+          pendingServerCooldown = undefined;
           this.#resetRetry();
-          return durableQueue === undefined
-            ? undefined
-            : () => durableQueue.clearRetryNotBefore(scope);
         },
         onTransportFailure: (error, flushOptions) => {
-          const persistedUntil = this.#scheduleRetry(error, flushOptions);
-          if (durableQueue === undefined || persistedUntil === undefined) return undefined;
-          return () => durableQueue.saveRetryNotBefore(scope, persistedUntil);
+          this.#scheduleRetry(error, flushOptions);
+          pendingServerCooldown =
+            extractRetryAfterMs(error) === undefined ? undefined : this.#serverRetryNotBefore;
         },
       },
     );
@@ -455,8 +462,8 @@ class BrowserClient implements BrowserClientPublic {
     this.#pendingRetryOptions = nextPriority === undefined ? {} : { priority: nextPriority };
   }
 
-  #scheduleRetry(error: unknown, options: FlushOptions): number | undefined {
-    if (this.#destroyed) return undefined;
+  #scheduleRetry(error: unknown, options: FlushOptions): void {
+    if (this.#destroyed) return;
     const now = Date.now();
     const backoffDelayMs = this.#retryDelayMs;
     this.#retryDelayMs = Math.min(this.#retryDelayMs * 2, MAX_RETRY_BACKOFF_MS);
@@ -465,19 +472,16 @@ class BrowserClient implements BrowserClientPublic {
       serverDelayMs !== undefined ? Math.max(backoffDelayMs, serverDelayMs) : backoffDelayMs;
     const jitterMs = computeRetryJitterMs(baseDelayMs);
     this.#nextRetryAt = Math.max(this.#nextRetryAt, now + baseDelayMs + jitterMs);
-    let persistedUntil: number | undefined;
     if (serverDelayMs !== undefined) {
       this.#serverRetryNotBefore = Math.max(
         this.#serverRetryNotBefore,
         now + serverDelayMs + jitterMs,
       );
-      persistedUntil = this.#serverRetryNotBefore;
     }
     this.#mergePendingRetryOptions(options);
-    if (!this.#isOnline() || this.#core.queueSize === 0) return persistedUntil;
+    if (!this.#isOnline() || this.#core.queueSize === 0) return;
     this.#clearTimer('retry');
     this.#armRetryTimer(this.#pendingRetryOptions);
-    return persistedUntil;
   }
 
   #armRetryTimer(options?: FlushOptions): void {

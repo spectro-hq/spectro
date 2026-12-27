@@ -34,6 +34,144 @@ function listenNodeServer(server) {
   });
 }
 
+const LEGACY_SDK_SOURCE = `
+// Self-contained pre-PR4 (@spectro/browser 0.1.0-alpha.1) transport and retry harness
+// used for real-browser comparison without requiring git history or registry access.
+class LegacySpectroTransportError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'SpectroTransportError';
+  }
+}
+
+export class LegacyFetchTransport {
+  #apiKey;
+  #endpoint;
+  #fetch;
+
+  constructor({ endpoint, apiKey, fetch: fetchFn }) {
+    this.#endpoint = endpoint.replace(/\\/$/, '');
+    this.#apiKey = apiKey;
+    this.#fetch = fetchFn ?? globalThis.fetch.bind(globalThis);
+  }
+
+  async send(envelope, options = {}) {
+    const response = await this.#fetch(this.#endpoint + '/v1/envelope', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-spectro-key': this.#apiKey,
+      },
+      body: JSON.stringify(envelope),
+      ...(options.keepalive ? { keepalive: true } : {}),
+    });
+    if (!response.ok) {
+      throw new LegacySpectroTransportError(
+        'Spectro ingestion rejected the envelope with HTTP ' + response.status,
+      );
+    }
+    const body = await response.json();
+    if (typeof body.accepted !== 'number') {
+      throw new LegacySpectroTransportError('Spectro ingestion returned an invalid response');
+    }
+    return { accepted: body.accepted };
+  }
+}
+
+export class LegacyBrowserRetryClient {
+  #transport;
+  #projectId;
+  #environment;
+  #onError;
+  #queue = [];
+  #retryDelayMs = 1_000;
+  #nextRetryAt = 0;
+  #onlineListener = () => {
+    this.#retryDelayMs = 1_000;
+    this.#nextRetryAt = 0;
+    void this.#flushSafely({ priority: 'immediate' });
+  };
+
+  constructor({ endpoint, apiKey, projectId, environment, onError }) {
+    this.#transport = new LegacyFetchTransport({ endpoint, apiKey });
+    this.#projectId = projectId;
+    this.#environment = environment;
+    this.#onError = onError;
+    window.addEventListener('online', this.#onlineListener);
+  }
+
+  track(name, properties = {}) {
+    const id = '01994f34-b106-79a3-9865-' + String(Math.floor(Math.random() * 1e12)).padStart(12, '0');
+    this.#queue.push({
+      attempts: 0,
+      event: {
+        id,
+        type: 'custom',
+        name,
+        version: 1,
+        timestamp: Date.now(),
+        context: {
+          sdk: { name: '@spectro/browser', version: '0.1.0-alpha.1' },
+          project: { id: this.#projectId },
+          environment: this.#environment,
+        },
+        payload: { properties },
+      },
+    });
+    return id;
+  }
+
+  async flush(options = {}) {
+    if (options.keepalive !== true && Date.now() < this.#nextRetryAt) {
+      return { sent: 0, remaining: this.#queue.length };
+    }
+    if (this.#queue.length === 0) return { sent: 0, remaining: 0 };
+    const batch = this.#queue.splice(0, 100);
+    const envelope = {
+      version: 1,
+      sentAt: Date.now(),
+      items: batch.map(({ event }) => ({ type: 'event', payload: event })),
+    };
+    try {
+      const result = await this.#transport.send(envelope, options);
+      this.#retryDelayMs = 1_000;
+      this.#nextRetryAt = 0;
+      return { sent: result.accepted, remaining: this.#queue.length };
+    } catch (error) {
+      const retried = [];
+      let dropped = 0;
+      for (const record of batch) {
+        const attempts = record.attempts + 1;
+        if (attempts >= 8) {
+          dropped += 1;
+        } else {
+          retried.push({ event: record.event, attempts });
+        }
+      }
+      this.#queue.unshift(...retried);
+      if (dropped > 0) {
+        this.#onError?.(new Error('Spectro stopped retrying ' + dropped + ' event(s) after repeated failures'));
+      }
+      this.#nextRetryAt = Date.now() + this.#retryDelayMs;
+      this.#retryDelayMs = Math.min(this.#retryDelayMs * 2, 60_000);
+      this.#onError?.(error);
+      return { sent: 0, remaining: this.#queue.length };
+    }
+  }
+
+  #flushSafely(options) {
+    return this.flush(options).catch((error) => {
+      this.#onError?.(error);
+      return { sent: 0, remaining: this.#queue.length };
+    });
+  }
+
+  destroy() {
+    window.removeEventListener('online', this.#onlineListener);
+  }
+}
+`;
+
 function createStaticAppServer() {
   return createServer((request, response) => {
     const path = new URL(request.url ?? '/', 'http://app.local').pathname;
@@ -43,6 +181,14 @@ function createStaticAppServer() {
         'cache-control': 'no-store',
       });
       response.end(standaloneSource);
+      return;
+    }
+    if (path === '/legacy-sdk-0.1.0-alpha.1.js') {
+      response.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      response.end(LEGACY_SDK_SOURCE);
       return;
     }
     response.writeHead(200, {
@@ -533,14 +679,22 @@ try {
     }
   }
 
-  // 2c. Legacy SDK (<= 0.1.0-alpha.1) behavior comparison against exposed 429 Retry-After: 5.
+  // 2c. Legacy SDK (<= 0.1.0-alpha.1) behavior comparison against exposed 429 Retry-After.
+  // Part A: pre-PR4 client collapses 429 into a generic SpectroTransportError, ignores Retry-After
+  // on online reconnect, and retries early (< 5s). Part B: stays bounded by the 8-attempt ceiling.
   {
     const legacyRequests = [];
+    let legacyMode = 'once_429';
     const legacyApp = createContractServer({
       exposeRetryAfter: true,
       handler: async (request, reply) => {
-        legacyRequests.push({ receivedAt: Date.now(), body: request.body });
-        if (legacyRequests.length === 1) {
+        const validation = validateEnvelope(request.body);
+        assert.equal(validation.success, true);
+        legacyRequests.push({
+          receivedAt: Date.now(),
+          eventIds: validation.data.items.map((item) => item.payload.id),
+        });
+        if (legacyMode === 'once_429' && legacyRequests.length === 1) {
           return reply
             .code(429)
             .header('Retry-After', '5')
@@ -553,36 +707,97 @@ try {
               },
             });
         }
-        return reply.code(202).send({ accepted: 1 });
+        if (legacyMode === 'always_429') {
+          return reply
+            .code(429)
+            .header('Retry-After', '30')
+            .send({
+              error: {
+                code: 'rate_limited',
+                scope: 'project',
+                window: 'burst',
+                resource: 'events',
+              },
+            });
+        }
+        return reply.code(202).send({ accepted: validation.data.items.length });
       },
     });
     const legacyOrigin = await legacyApp.listen({ port: 0, host: '127.0.0.1' });
     const page = await browser.newPage();
     await page.goto(appOrigin);
-    const legacyComparison = await page.evaluate(
+
+    const legacyReconnect = await page.evaluate(
       async ({ endpoint }) => {
-        // Legacy <= 0.1.0-alpha.1 client behavior: treats 429 as generic retryable error, ignores
-        // Retry-After, and resets retry gate on online reconnect.
-        const first = await fetch(`${endpoint}/v1/envelope`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-spectro-key': 'spk_legacy' },
-          body: JSON.stringify({ version: 1, sentAt: Date.now(), items: [] }),
+        const { LegacyBrowserRetryClient } = await import('/legacy-sdk-0.1.0-alpha.1.js');
+        const errors = [];
+        const client = new LegacyBrowserRetryClient({
+          projectId: 'prj_legacy',
+          environment: 'production',
+          apiKey: 'spk_legacy',
+          endpoint,
+          onError: (error) =>
+            errors.push({
+              name: error.name,
+              message: error.message,
+              status: error.status,
+              code: error.code,
+              retryAfterMs: error.retryAfterMs,
+              classification: error.classification,
+            }),
         });
-        const retryAfterVisible = first.headers.get('retry-after');
-        // Legacy client ignores retryAfterVisible and retries immediately on reconnect.
-        const second = await fetch(`${endpoint}/v1/envelope`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-spectro-key': 'spk_legacy' },
-          body: JSON.stringify({ version: 1, sentAt: Date.now(), items: [] }),
-        });
-        return { firstStatus: first.status, retryAfterVisible, secondStatus: second.status };
+        const id = client.track('legacy_rate_limited', { safe: true });
+        const firstFlush = await client.flush();
+        // Legacy reconnect clears backoff and ignores Retry-After: 5.
+        window.dispatchEvent(new Event('online'));
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        client.destroy();
+        return { id, firstFlush, errors };
       },
       { endpoint: legacyOrigin },
     );
-    assert.equal(legacyComparison.firstStatus, 429);
-    assert.equal(legacyComparison.retryAfterVisible, '5');
-    assert.equal(legacyComparison.secondStatus, 202);
+    assert.deepEqual(legacyReconnect.firstFlush, { sent: 0, remaining: 1 });
+    assert.equal(legacyReconnect.errors[0].name, 'SpectroTransportError');
+    assert.equal(legacyReconnect.errors[0].status, undefined);
+    assert.equal(legacyReconnect.errors[0].code, undefined);
+    assert.equal(legacyReconnect.errors[0].retryAfterMs, undefined);
+    assert.equal(legacyReconnect.errors[0].classification, undefined);
+    assert.equal(legacyRequests.length, 2);
     assert.ok(legacyRequests[1].receivedAt - legacyRequests[0].receivedAt < 5_000);
+    assert.deepEqual(legacyRequests[1].eventIds, [legacyReconnect.id]);
+
+    // Part B: persistent 429 still stops strictly at 8 attempts and reports drop via onError.
+    legacyMode = 'always_429';
+    legacyRequests.length = 0;
+    const legacyBound = await page.evaluate(
+      async ({ endpoint }) => {
+        const { LegacyBrowserRetryClient } = await import('/legacy-sdk-0.1.0-alpha.1.js');
+        const errors = [];
+        const client = new LegacyBrowserRetryClient({
+          projectId: 'prj_legacy',
+          environment: 'production',
+          apiKey: 'spk_legacy',
+          endpoint,
+          onError: (error) => errors.push(error.message),
+        });
+        client.track('legacy_bounded_attempts');
+        let lastResult;
+        for (let attempt = 0; attempt < 8; attempt += 1) {
+          lastResult = await client.flush({ keepalive: true });
+        }
+        const ninthResult = await client.flush({ keepalive: true });
+        client.destroy();
+        return { lastResult, ninthResult, errors };
+      },
+      { endpoint: legacyOrigin },
+    );
+    assert.equal(legacyRequests.length, 8);
+    assert.deepEqual(legacyBound.lastResult, { sent: 0, remaining: 0 });
+    assert.deepEqual(legacyBound.ninthResult, { sent: 0, remaining: 0 });
+    assert.equal(
+      legacyBound.errors.some((message) => message.includes('stopped retrying 1 event(s)')),
+      true,
+    );
     await page.close();
     await legacyApp.close();
   }

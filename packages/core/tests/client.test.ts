@@ -712,4 +712,41 @@ describe('SpectroClient', () => {
     expect(keptSaveDone).toBeGreaterThanOrEqual(0);
     expect(rejectedRemove).toBeGreaterThan(keptSaveDone);
   });
+
+  it('keeps onTransportFailure and onTransportSuccess compatible with callbacks returning non-void values', async () => {
+    const failures: unknown[] = [];
+    const successes: number[] = [];
+    let failOnce = true;
+    const transport: Transport = {
+      async send(envelope) {
+        if (failOnce) {
+          failOnce = false;
+          throw new SpectroTransportError('temporary failure', {
+            status: 503,
+            classification: 'retryable',
+          });
+        }
+        return { accepted: envelope.items.length };
+      },
+    };
+    const client = new SpectroClient(
+      {
+        projectId: 'prj_checkout',
+        apiKey: 'sp_local_dev',
+        environment: 'production',
+        endpoint: 'http://localhost:4401',
+      },
+      transport,
+      {
+        onTransportFailure: (error) => failures.push(error),
+        onTransportSuccess: () => successes.push(1),
+      },
+    );
+
+    client.track('compat_event');
+    await expect(client.flush()).resolves.toEqual({ sent: 0, remaining: 1 });
+    await expect(client.flush()).resolves.toEqual({ sent: 1, remaining: 0 });
+    expect(failures).toHaveLength(1);
+    expect(successes).toEqual([1]);
+  });
 });
