@@ -2,7 +2,7 @@
 
 Spectro's ESM-only React adapter. It delegates to one application-resolved `@spectro/browser` peer; React and the browser SDK are never bundled into this package.
 
-This is an alpha release. The following synchronized `0.1.0-alpha.1` command is a **post-publication candidate example**; `@spectro/react` is not available before its first publication. Do not use this command until all five candidate packages are confirmed on npm:
+This is an alpha release published on npm under the `alpha` dist-tag:
 
 ```sh
 npm install @spectro/browser@0.1.0-alpha.1 @spectro/react@0.1.0-alpha.1

@@ -36,7 +36,9 @@ These commands make public, immutable npm releases. Run only after artifact revi
 
 ## Subsequent automated publication
 
-Configure a trusted publisher in each package's npm settings: GitHub owner `spectro-hq`, repository `spectro`, workflow filename `sdk-release.yml`, environment `npm`, with direct `npm publish` permission. Configure the GitHub `npm` environment with appropriate release reviewers. The workflow uses Node 24 and npm OIDC/provenance without stored npm write tokens. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
+Configure a trusted publisher in each package's npm settings: GitHub owner `spectro-hq`, repository `spectro`, workflow filename `sdk-release.yml`, environment `npm`, with direct `npm publish` permission. Configure the GitHub `npm` environment with appropriate release reviewers. The workflow uses Node 24 and npm OIDC/provenance without stored npm write tokens. Keep `actions/setup-node` free of `registry-url` in the publish job, and leave `NODE_AUTH_TOKEN` unset, so npm 11 can complete the OIDC token exchange. A placeholder `_authToken` makes the registry return 404. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
+
+A newly created trusted publisher configuration must complete its first successful publish within 2 days, or npm expires it and the owner must recreate it. `0.1.0-alpha.1` is already on npm for all five packages; the next automated publish needs a new synchronized version.
 
 Update all five package versions and core's emitted SDK version together; the consumer smoke test checks their agreement. Commit/review changes. Run SDK alpha release manually on main, initially with `publish=false` to review artifacts. After review, run with `publish=true` to build, verify and publish in protocol/types/core/browser/react order. Avoid changing source between review and publication. The `alpha` tag keeps prereleases away from unqualified latest installs. Never publish another npm scope, app, service, or platform package through this workflow.
 

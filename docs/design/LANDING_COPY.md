@@ -39,51 +39,51 @@ Spectro logo and wordmark. Product → `#product`; SDK → `#developers`; Privac
 
 **Workflow descriptions:** Start with the error message and source. Keep the session, page and release in view. Inspect other captured events in the same session.
 
-**Capture caption:** The event explorer, with a selected checkout error and its context. A "Sample data" capsule is right-aligned at the end of the caption row.
+**Capture caption:** The event explorer, with volume trends, multi-dimensional filters, and a selected checkout error with its context. A "Sample data" capsule is right-aligned at the end of the caption row.
 
-Proof: existing real event-explorer capture; focused context crop on phones. The hero's native radio controls let visitors inspect different events without a login or live ingestion.
+Proof: real event-explorer capture (desktop shows volume trend chart, filter bar, ledger and inspector; phones show focused event context). The hero's native radio controls let visitors inspect different events without a login or live ingestion.
 
 ## Error groups
 
 **Headline:** Find errors that keep coming back
 
-**Body:** See occurrences and affected sessions for each error group. Open the matching events to investigate individual reports.
+**Body:** Upload Source Map v3 artifacts from CI to resolve minified frames back to original source files and line numbers. Track error occurrence trends, affected sessions and lifecycle state across releases.
 
-**Supporting copy:** Track open, resolved and ignored issues as your team investigates.
+**Supporting copy:** Catch regressions and threshold spikes proactively with Webhook, Slack and email alerts.
 
-**Capture caption:** 28 occurrences, 17 affected sessions and an entry to matching events. View full-size capture. A "Sample data" capsule is right-aligned at the end of the caption row.
+**Capture caption:** Error occurrence trends, 28 occurrences across 17 affected sessions, and an entry to matching events. View full-size capture. A "Sample data" capsule is right-aligned at the end of the caption row.
 
-Proof: existing real issue detail, preserving the illustrative fixture's values and investigation control.
+Proof: real issues workspace capture (trend chart, filter bar, error groups and issue detail), preserving the illustrative fixture's values and investigation control.
 
 ## Performance
 
 **Headline:** Inspect page performance
 
-**Body:** Read Web Vitals by page. Compare percentiles and rating distributions, then open the contributing events with their context.
+**Body:** Read Web Vitals trends and rating breakdowns by page. Compare percentiles and sample distributions, then open the contributing events with their context.
 
-**Capture caption:** Checkout LCP with percentiles and rating distribution. View full-size capture. A "Sample data" capsule is right-aligned at the end of the caption row.
+**Capture caption:** Performance sample trends and checkout LCP percentiles. View full-size capture. A "Sample data" capsule is right-aligned at the end of the caption row.
 
-Proof: existing real performance detail; no synthetic score, benchmark, or unsupported diagnostic promise.
+Proof: real performance workspace capture (rating trend chart, metric groups and LCP detail); no synthetic score, benchmark, or unsupported diagnostic promise.
 
 ## Requests
 
 **Headline:** Inspect the request
 
-**Body:** Compare request duration, failures and response status by target and page. Move from a request group to individual network events.
+**Body:** Compare request volume, latency trends, failures and response status by target and page. Move from a request group to individual network events.
 
 **Supporting copy:** Timing and status help you investigate. Request and response bodies are excluded by default.
 
-**Capture caption:** Request timing, failures and response status. View full-size capture. A "Sample data" capsule is right-aligned at the end of the caption row.
+**Capture caption:** Request volume, P75/P95 latency trends and response status. View full-size capture. A "Sample data" capsule is right-aligned at the end of the caption row.
 
-Proof: existing real network detail. No claim that a successful neighboring request caused an error.
+Proof: real network workspace capture (volume/latency trend chart, request groups and checkout detail). No claim that a successful neighboring request caused an error.
 
 ## SDK setup
 
 **Headline:** Connect your browser app
 
-**Body:** Initialize the browser SDK with your project and environment. Errors, Web Vitals, requests and page lifecycles share the same event context.
+**Body:** Initialize the browser SDK with your project and environment, or connect a React app with `@spectro/react` (Provider, hooks and `SpectroErrorBoundary`). Control volume with per-event-type sampling and `beforeSend`, attach user context with `identify()`, correlate requests with W3C `traceparent`, and ship under Strict CSP with precompiled standalone builds.
 
-**Second paragraph:** Add your own product events with `track()`. Inspect them in the same event explorer.
+**Second paragraph:** Add your own product events with `track()`, and inspect everything in the Console or through scoped `telemetry:read` `spk_` API tokens (SHA-256 verified via HTTP API, with deterministic agent/CLI tooling in the repo).
 
 **Third paragraph:** Working with a coding agent? The brief gives it everything it needs — install, init, and instrumentation in one pass.
 
@@ -93,7 +93,7 @@ Proof: existing real network detail. No claim that a successful neighboring requ
 
 > Integrate the Spectro browser SDK into this app.
 >
-> Install @spectro/browser@0.1.0-alpha.0, call init() once at startup with our projectId, environment, browser write key, ingestion origin (no /v1/envelope — the SDK appends it) and release, then instrument the key product actions with track(). Follow the SDK guide for the API: https://github.com/spectro-hq/spectro/blob/main/packages/browser/README.md
+> Install @spectro/browser@0.1.0-alpha.1 (and @spectro/react@0.1.0-alpha.1 for React apps), call init() once at startup with our projectId, environment, browser write key, ingestion origin (no /v1/envelope — the SDK appends it) and release, then instrument key product actions with track(). Follow the SDK guide for the API: https://github.com/spectro-hq/spectro/blob/main/packages/browser/README.md
 
 **Agent note:** Paste it into Claude Code, Cursor, Codex or any agent that can edit your repo. It performs the same steps below with your real project settings.
 
@@ -102,7 +102,7 @@ Proof: existing real network detail. No claim that a successful neighboring requ
 **Install:**
 
 ```sh
-npm install @spectro/browser@0.1.0-alpha.0
+npm install @spectro/browser@0.1.0-alpha.1
 ```
 
 **Browser setup:**
@@ -141,11 +141,11 @@ No compliance certification, blanket safety, or platform-wide MIT licensing clai
 
 **Headline:** Common questions
 
-**What can I investigate today?** Browser errors, performance, network activity and sessions, plus custom events. Release views and the shared event explorer connect these signals to captured evidence.
+**What can I investigate today?** Symbolicated browser errors (via CI Source Map v3 uploads), Web Vitals performance, network activity, sessions and custom events. Trend charts, multi-dimensional filters, Webhook/Slack/email alerts, release views and scoped read-only API tokens connect these signals to captured evidence.
 
 **Does Spectro record the screen?** No. Spectro captures structured events and their context. Session timelines show those events; they do not record screens or take DOM snapshots.
 
-**Is the browser SDK open source?** Yes. The browser, core, types and protocol packages are MIT-licensed and currently in alpha. The hosted platform's license is separate and has not been finalized. Link: Explore the SDK source.
+**Is the browser SDK open source?** Yes. The react, browser, core, types and protocol packages are MIT-licensed and published as `0.1.0-alpha.1` on npm. The hosted platform's license and repository MCP package licensing are separate and have not been finalized. Link: Explore the SDK source.
 
 **How does early access work?** Submit a public request on GitHub with your frontend stack and what you want to investigate. Do not include credentials, private project details or customer data. The team can follow up in that issue; a request is not a confirmed invitation.
 

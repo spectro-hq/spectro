@@ -45,16 +45,20 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+      # Omit registry-url. actions/setup-node@v4 writes
+      # //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN} plus a placeholder
+      # NODE_AUTH_TOKEN, which makes npm publish fall back to token auth and
+      # fail Trusted Publishing with E404.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@v4
         with:
           name: sdk-alpha-tarballs
           path: .local/sdk-release
       - name: Publish dependencies before browser and React SDKs
         run: |
+          unset NODE_AUTH_TOKEN NPM_TOKEN
           for package in protocol types core browser react; do
             version=$(node -p "require('./packages/$package/package.json').version")
             npm publish ".local/sdk-release/spectro-$package-$version.tgz" --access public --tag alpha --provenance

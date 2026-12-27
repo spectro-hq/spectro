@@ -417,4 +417,174 @@ describe('URL search-state parsers and query builders for enriched filters and c
       }),
     ).toContain('/events/timeseries?');
   });
+
+  it.each([
+    ['/issues?source=illustrative', /^49 error occurrences\b/u],
+    ['/performance?source=illustrative', /Sample rating breakdown/u],
+    ['/network?source=illustrative', /Requests, failures, and P75/u],
+    ['/releases?source=illustrative', /Top 3 releases by error volume/u],
+  ] as const)(
+    'populates illustrative trend panel on initial mount for %s without stale empty closures',
+    async (entry, expectedSubtitle) => {
+      vi.stubEnv('PROD', false);
+      const [
+        { QueryClient, QueryClientProvider },
+        { createMemoryHistory, RouterProvider },
+        { createConsoleRouter },
+      ] = await Promise.all([
+        import('@tanstack/react-query'),
+        import('@tanstack/react-router'),
+        import('./console-app.js'),
+      ]);
+
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+      const router = createConsoleRouter({
+        history: createMemoryHistory({ initialEntries: [entry] }),
+        isServer: false,
+      });
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const container = document.createElement('div');
+      document.body.append(container);
+      const root = createRoot(container);
+
+      try {
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={queryClient}>
+              <RouterProvider router={router} />
+            </QueryClientProvider>,
+          );
+        });
+
+        await vi.waitFor(
+          async () => {
+            await act(async () => {
+              await new Promise((resolvePromise) => setTimeout(resolvePromise, 0));
+            });
+            const panel = container.querySelector('.trend-panel');
+            expect(panel).not.toBeNull();
+            const subtitle = panel?.querySelector('p')?.textContent?.trim() ?? '';
+            expect(subtitle).not.toMatch(/^0 error occurrences\b/u);
+            expect(subtitle).toMatch(expectedSubtitle);
+            const numericCells = Array.from(panel?.querySelectorAll('.trend-table tbody td') ?? [])
+              .map((cell) => Number(cell.textContent?.trim().replace(/,/gu, '') ?? ''))
+              .filter((value) => Number.isFinite(value));
+            expect(numericCells.some((value) => value > 0)).toBe(true);
+          },
+          { timeout: 4000, interval: 25 },
+        );
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+        queryClient.clear();
+        vi.unstubAllEnvs();
+        delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+      }
+    },
+  );
+
+  it('updates illustrative issues trend when lifecycle status filter changes without remounting', async () => {
+    vi.stubEnv('PROD', false);
+    const [
+      { QueryClient, QueryClientProvider },
+      { createMemoryHistory, RouterProvider },
+      { createConsoleRouter },
+    ] = await Promise.all([
+      import('@tanstack/react-query'),
+      import('@tanstack/react-router'),
+      import('./console-app.js'),
+    ]);
+
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const router = createConsoleRouter({
+      history: createMemoryHistory({ initialEntries: ['/issues?source=illustrative'] }),
+      isServer: false,
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <RouterProvider router={router} />
+          </QueryClientProvider>,
+        );
+      });
+
+      await vi.waitFor(
+        async () => {
+          await act(async () => {
+            await new Promise((resolvePromise) => setTimeout(resolvePromise, 0));
+          });
+          const subtitle = container.querySelector('.trend-panel p')?.textContent?.trim() ?? '';
+          expect(subtitle).toMatch(/^49 error occurrences\b/u);
+        },
+        { timeout: 4000, interval: 25 },
+      );
+
+      // Navigate status filter to resolved without remounting (ResourceError is resolved with 7 occurrences).
+      await act(async () => {
+        await router.navigate({
+          to: '/issues',
+          search: parseIssueSearch({ source: 'illustrative', status: 'resolved' }),
+        });
+      });
+
+      await vi.waitFor(
+        async () => {
+          await act(async () => {
+            await new Promise((resolvePromise) => setTimeout(resolvePromise, 0));
+          });
+          const subtitle = container.querySelector('.trend-panel p')?.textContent?.trim() ?? '';
+          expect(subtitle).toMatch(/^7 error occurrences\b/u);
+        },
+        { timeout: 4000, interval: 25 },
+      );
+
+      // Narrow to TypeError + resolved (0 matching illustrative issues).
+      await act(async () => {
+        await router.navigate({
+          to: '/issues',
+          search: parseIssueSearch({
+            source: 'illustrative',
+            query: 'TypeError',
+            status: 'resolved',
+          }),
+        });
+      });
+
+      await vi.waitFor(
+        async () => {
+          await act(async () => {
+            await new Promise((resolvePromise) => setTimeout(resolvePromise, 0));
+          });
+          const panel = container.querySelector('.trend-panel');
+          const subtitle = panel?.querySelector('p')?.textContent?.trim() ?? '';
+          expect(subtitle).toMatch(/^0 error occurrences\b/u);
+          expect(panel?.querySelector('[role="alert"]')).toBeNull();
+          const rows = Array.from(panel?.querySelectorAll('.trend-table tbody tr') ?? []);
+          expect(rows.length).toBeGreaterThan(0);
+          const occurrenceSum = rows.reduce((sum, row) => {
+            const firstMetric = Number(row.querySelector('td')?.textContent?.trim() ?? Number.NaN);
+            return sum + firstMetric;
+          }, 0);
+          expect(occurrenceSum).toBe(0);
+        },
+        { timeout: 4000, interval: 25 },
+      );
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      queryClient.clear();
+      vi.unstubAllEnvs();
+      delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    }
+  });
 });

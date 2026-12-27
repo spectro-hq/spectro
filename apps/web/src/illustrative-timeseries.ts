@@ -108,16 +108,47 @@ export function createIllustrativeIssuesTimeseries(input: {
   const timeline = bucketTimeline(input.from, input.to);
   const sampleStarts = timeline.starts.slice(-Math.min(18, timeline.starts.length));
   const totalOccurrences = input.issues.reduce((sum, issue) => sum + issue.occurrenceCount, 0);
+  const weights: number[] = sampleStarts.map((_, index) =>
+    index % 5 === 2 ? 0 : index % 4 === 0 ? 1.5 : index % 3 === 0 ? 0.6 : 1,
+  );
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+  const occurrenceCounts = weights.map(() => 0);
+  if (totalOccurrences > 0 && totalWeight > 0) {
+    const exact = weights.map((w) => (totalOccurrences * w) / totalWeight);
+    let assigned = 0;
+    for (let i = 0; i < exact.length; i += 1) {
+      const floorVal = Math.floor(exact[i] ?? 0);
+      occurrenceCounts[i] = floorVal;
+      assigned += floorVal;
+    }
+    const remainders = exact.map((val, idx) =>
+      (weights[idx] ?? 0) > 0 ? val - Math.floor(val) : -1,
+    );
+    let remaining = totalOccurrences - assigned;
+    while (remaining > 0) {
+      let bestIdx = -1;
+      let bestRem = -1;
+      for (let i = 0; i < remainders.length; i += 1) {
+        const rem = remainders[i] ?? -1;
+        if (rem > bestRem) {
+          bestRem = rem;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx === -1) break;
+      occurrenceCounts[bestIdx] = (occurrenceCounts[bestIdx] ?? 0) + 1;
+      remainders[bestIdx] = -1;
+      remaining -= 1;
+    }
+  }
   const buckets = sampleStarts.map((timestamp, index) => {
-    const wave = index % 4 === 0 ? 1.5 : index % 3 === 0 ? 0.6 : 1;
-    const empty = index % 5 === 2;
-    const occurrenceCount =
-      totalOccurrences === 0 || empty
-        ? 0
-        : Math.max(1, Math.round((totalOccurrences / Math.max(sampleStarts.length, 1)) * wave));
-    const issueCount = occurrenceCount === 0 ? 0 : Math.min(input.issues.length, (index % 3) + 1);
+    const occurrenceCount = occurrenceCounts[index] ?? 0;
+    const issueCount =
+      occurrenceCount === 0 ? 0 : Math.min(input.issues.length, occurrenceCount, (index % 3) + 1);
     const affectedSessionCount =
-      occurrenceCount === 0 ? 0 : Math.max(1, Math.round(occurrenceCount * 0.72));
+      occurrenceCount === 0
+        ? 0
+        : Math.min(occurrenceCount, Math.max(1, Math.round(occurrenceCount * 0.72)));
     return { timestamp, occurrenceCount, issueCount, affectedSessionCount };
   });
   const byBucket = new Map(buckets.map((bucket) => [bucket.timestamp, bucket]));

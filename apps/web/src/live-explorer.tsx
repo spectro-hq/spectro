@@ -344,6 +344,7 @@ function LiveObservation({
               </option>
             ))}
           </select>
+          <SpectroIcon name="chevron" size={16} />
         </label>
         <label className="search-field" htmlFor="live-name">
           <SpectroIcon name="search" size={16} />

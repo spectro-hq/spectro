@@ -211,7 +211,7 @@ Write-key POST and DELETE require the exact Console `Origin` and session-bound `
 
 `SPECTRO_INGEST_PUBLIC_ENDPOINT` is the public Browser SDK base URL. Production must provide it over HTTPS; local hosted-auth mode proxies `https://localhost:5188/ingest` to the local ingestion service. The ingestion service needs `SPECTRO_INGEST_KEY_POSTGRES_URL`, configured with a dedicated read-only role that has `SELECT` only on `project_write_keys`. The product API keeps using its write-capable `SPECTRO_POSTGRES_URL`; never share the API credential with ingestion.
 
-Ingest verifies the submitted key, optional `Origin` policy, and every event's project and environment before admission. Scope mismatch rejects the entire envelope. A database lookup outage fails closed with 503. Browser keys are admission scopes, not user identities or read/admin credentials. The SDK source package is currently in this repository; publication to a package registry remains a separate release step.
+Ingest verifies the submitted key, optional `Origin` policy, and every event's project and environment before admission. Scope mismatch rejects the entire envelope. A database lookup outage fails closed with 503. Browser keys are admission scopes, not user identities or read/admin credentials. The five MIT SDK packages (`@spectro/protocol`, `@spectro/types`, `@spectro/core`, `@spectro/browser`, `@spectro/react`) are published on npm under the `alpha` tag (`0.1.0-alpha.1`).
 
 ## Project admission quota schema (default off)
 
