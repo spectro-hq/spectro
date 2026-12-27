@@ -2,7 +2,7 @@
 
 Spectro's browser SDK captures errors, performance, network signals, session/page lifecycles, explicitly marked interactions, and custom events.
 
-This is an alpha release. The following `0.1.0-alpha.1` command is a **post-publication candidate example**; do not use it until that exact version is confirmed on npm. Until then, install the currently published `0.1.0-alpha.0`:
+This is an alpha release published on npm under the `alpha` dist-tag:
 
 ```sh
 npm install @spectro/browser@0.1.0-alpha.1

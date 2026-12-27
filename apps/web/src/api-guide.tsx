@@ -135,7 +135,6 @@ export function ApiGuide(): ReactNode {
       <main className="event-workspace schema-workspace api-guide-workspace">
         <header className="schema-page-heading">
           <div>
-            <p className="workspace-eyebrow">PRODUCT API</p>
             <h1>Automate with scoped credentials</h1>
             <p>
               Query implemented telemetry routes with an expiring machine token. Keep credentials in

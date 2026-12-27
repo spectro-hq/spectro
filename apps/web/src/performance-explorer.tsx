@@ -169,7 +169,7 @@ export function PerformanceExplorer() {
           from: queryWindow.from,
           to: queryWindow.to,
           ...(search.metric ? { metric: search.metric } : {}),
-          groups,
+          groups: createIllustrativePerformance(queryAnchor, search).data,
         });
       }
       return fetchPerformanceTimeseries({
@@ -408,6 +408,7 @@ export function PerformanceExplorer() {
                 </option>
               ))}
             </select>
+            <SpectroIcon name="chevron" size={16} />
           </label>
           <label className="search-field" htmlFor="performance-page-filter">
             <SpectroIcon name="search" />
@@ -567,18 +568,37 @@ export function PerformanceExplorer() {
                 </div>
               </dl>
               <section className="rating-distribution" aria-label="Captured rating distribution">
-                <div>
-                  <span>Good</span>
-                  <strong>{selected.goodCount}</strong>
-                </div>
-                <div>
-                  <span>Needs improvement</span>
-                  <strong>{selected.needsImprovementCount}</strong>
-                </div>
-                <div>
-                  <span>Poor</span>
-                  <strong>{selected.poorCount}</strong>
-                </div>
+                <h3 className="distribution-title">Rating distribution</h3>
+                {(
+                  [
+                    { label: 'Good', count: selected.goodCount, tone: 'good' },
+                    {
+                      label: 'Needs improvement',
+                      count: selected.needsImprovementCount,
+                      tone: 'neutral',
+                    },
+                    { label: 'Poor', count: selected.poorCount, tone: 'danger' },
+                  ] as const
+                ).map((item) => {
+                  const total =
+                    selected.goodCount + selected.needsImprovementCount + selected.poorCount;
+                  const pct = total > 0 ? Math.round((item.count / total) * 100) : 0;
+                  return (
+                    <div className="distribution-row" data-tone={item.tone} key={item.label}>
+                      <span className="distribution-label">
+                        <span className="distribution-dot" aria-hidden="true" />
+                        <span>{item.label}</span>
+                      </span>
+                      <span className="distribution-track" aria-hidden="true">
+                        <span
+                          className="distribution-fill"
+                          style={{ width: `${item.count > 0 ? Math.max(pct, 2) : 0}%` }}
+                        />
+                      </span>
+                      <strong>{item.count.toLocaleString()}</strong>
+                    </div>
+                  );
+                })}
               </section>
               <Link
                 className="occurrence-link"

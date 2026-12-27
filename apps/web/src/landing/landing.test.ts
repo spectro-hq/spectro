@@ -29,7 +29,9 @@ describe('public landing page', () => {
     expect(page.querySelectorAll('input[type="radio"][name="signal"]')).toHaveLength(3);
     expect(page.querySelector('#signal-error')?.hasAttribute('checked')).toBe(true);
     expect(page.querySelectorAll('details[name="questions"]')).toHaveLength(4);
-    expect(page.querySelector('details[open]')?.textContent).toContain('Browser errors');
+    expect(page.querySelector('details[open]')?.textContent).toContain(
+      'Symbolicated browser errors',
+    );
     for (const button of page.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
       expect(button.hidden).toBe(true);
     }
@@ -142,7 +144,7 @@ describe('public landing page', () => {
   it('matches the alpha SDK setup, privacy boundary and original brand assets', () => {
     const page = renderLanding();
     // Registry-published install version; deliberately independent of the workspace candidate.
-    const publishedBrowserVersion = '0.1.0-alpha.0';
+    const publishedBrowserVersion = '0.1.0-alpha.1';
     expect(page.querySelector('.install-command')?.textContent).toBe(
       `npm install @spectro/browser@${publishedBrowserVersion}`,
     );
@@ -155,6 +157,7 @@ describe('public landing page', () => {
     expect(setup).not.toContain('/v1/envelope');
     const brief = page.querySelector('#agent-brief-text')?.textContent;
     expect(brief).toContain(`@spectro/browser@${publishedBrowserVersion}`);
+    expect(brief).toContain(`@spectro/react@${publishedBrowserVersion}`);
     expect(brief).toContain('init()');
     expect(brief).toContain('track()');
     expect(brief).toContain('/v1/envelope');
@@ -164,6 +167,17 @@ describe('public landing page', () => {
     expect(brief).not.toContain('sk_');
     expect(page.querySelector('[data-copy-target="agent-brief-text"]')).not.toBeNull();
     expect(setup).not.toContain('staging.spectro');
+    const developers = page.querySelector('#developers')?.textContent.replace(/\s+/gu, ' ');
+    expect(developers).toContain('@spectro/react');
+    expect(developers).toContain('traceparent');
+    expect(developers).toContain('Strict CSP');
+    expect(developers).toContain('telemetry:read');
+    expect(developers).toContain('spk_');
+    const issuesCopy = page.querySelector('#issues-title')?.closest('.split-copy')?.textContent;
+    expect(issuesCopy).toContain('Source Map v3');
+    expect(issuesCopy).toContain('Webhook, Slack and email');
+    const faq = page.querySelector('#questions')?.textContent.replace(/\s+/gu, ' ');
+    expect(faq).toContain('react, browser, core, types and protocol');
     const privacy = page.querySelector('#privacy')?.textContent.replace(/\s+/gu, ' ');
     for (const exclusion of [
       'passwords',
@@ -221,7 +235,7 @@ describe('landing clipboard enhancement', () => {
       '[data-copy-target="install-command"]',
       '#install-command',
       'Install command copied.',
-      'npm install @spectro/browser@0.1.0-alpha.0',
+      'npm install @spectro/browser@0.1.0-alpha.1',
     ],
     [
       '[data-copy-target="sdk-example"]',
