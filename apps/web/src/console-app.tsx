@@ -1692,6 +1692,7 @@ function IssuesExplorer() {
               <option value="resolved">Resolved</option>
               <option value="ignored">Ignored</option>
             </select>
+            <SpectroIcon name="chevron" size={16} />
           </label>
           <details className="more-filters">
             <summary>

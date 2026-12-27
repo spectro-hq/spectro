@@ -29,10 +29,10 @@ All images in `apps/web/public/landing/` are captures of this repository's actua
 | Asset                | Source surface                                   | Crop                                  | Intrinsic size |
 | -------------------- | ------------------------------------------------ | ------------------------------------- | -------------- |
 | `events.webp`        | `/app/?source=illustrative&range=30m`            | `.trend-panel` + `.focus-bench`       | 2396×2322      |
-| `event-context.webp` | `/app/?source=illustrative&range=30m`            | `.event-detail`                       | 966×1450       |
-| `issues.webp`        | `/app/issues?source=illustrative&range=30m`      | `.trend-panel` + `.issue-bench`       | 2396×2310      |
-| `performance.webp`   | `/app/performance?source=illustrative&range=30m` | `.trend-panel` + `.performance-bench` | 2396×2112      |
-| `network.webp`       | `/app/network?source=illustrative&range=30m`     | `.trend-panel` + `.performance-bench` | 2396×2216      |
+| `event-context.webp` | `/app/?source=illustrative&range=30m`            | `.event-detail`                       | 964×1428       |
+| `issues.webp`        | `/app/issues?source=illustrative&range=30m`      | `.trend-panel` + `.issue-bench`       | 2396×2218      |
+| `performance.webp`   | `/app/performance?source=illustrative&range=30m` | `.trend-panel` + `.performance-bench` | 2396×2090      |
+| `network.webp`       | `/app/network?source=illustrative&range=30m`     | `.trend-panel` + `.performance-bench` | 2396×2208      |
 | `og.png`             | Redesigned hero, rendered at 1200×630            | `og:image` + `twitter:card`           | 1200×630       |
 
 Creator: Spectro project UI, captured locally for this page. No external photographs, stock imagery, generated imagery, fonts, or footage are used. These assets retain the repository's existing platform/brand licensing status; no new license is granted. Every proof figure carries a right-aligned "Sample data" capsule in its caption row — never over the capture — and each links to the full-size capture.

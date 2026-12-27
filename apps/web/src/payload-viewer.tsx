@@ -124,7 +124,7 @@ export function PayloadViewer({
         <h3>{title}</h3>
         <div className="payload-actions">
           {allowYaml ? (
-            <label>
+            <label className="payload-format-select">
               <span className="sr-only">Payload format</span>
               <select
                 aria-label="Payload format"
@@ -137,6 +137,7 @@ export function PayloadViewer({
                 <option value="json">JSON</option>
                 <option value="yaml">YAML</option>
               </select>
+              <SpectroIcon name="chevron" size={14} />
             </label>
           ) : null}
           <button

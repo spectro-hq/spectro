@@ -369,6 +369,7 @@ export function NetworkExplorer() {
                 </option>
               ))}
             </select>
+            <SpectroIcon name="chevron" size={16} />
           </label>
           <label className="release-filter" htmlFor="network-method-filter">
             <span>Method</span>
@@ -400,6 +401,7 @@ export function NetworkExplorer() {
               <option value="true">Successful</option>
               <option value="false">Failed</option>
             </select>
+            <SpectroIcon name="chevron" size={16} />
           </label>
           <details className="more-filters">
             <summary>
@@ -529,23 +531,23 @@ export function NetworkExplorer() {
               <dl className="performance-readout">
                 <div>
                   <dt>Average</dt>
-                  <dd>{Math.round(selected.averageDuration)} ms</dd>
+                  <dd>{Math.round(selected.averageDuration).toLocaleString()} ms</dd>
                 </div>
                 <div>
                   <dt>P75</dt>
-                  <dd>{Math.round(selected.p75Duration)} ms</dd>
+                  <dd>{Math.round(selected.p75Duration).toLocaleString()} ms</dd>
                 </div>
                 <div>
                   <dt>P95</dt>
-                  <dd>{Math.round(selected.p95Duration)} ms</dd>
+                  <dd>{Math.round(selected.p95Duration).toLocaleString()} ms</dd>
                 </div>
                 <div>
                   <dt>Requests</dt>
-                  <dd>{selected.requestCount}</dd>
+                  <dd>{selected.requestCount.toLocaleString()}</dd>
                 </div>
                 <div>
                   <dt>Failures</dt>
-                  <dd>{selected.failureCount}</dd>
+                  <dd>{selected.failureCount.toLocaleString()}</dd>
                 </div>
                 <div>
                   <dt>Last status</dt>
@@ -553,26 +555,43 @@ export function NetworkExplorer() {
                 </div>
               </dl>
               <section className="rating-distribution" aria-label="Response distribution">
-                <div>
-                  <span>2xx</span>
-                  <strong>{selected.status2xxCount}</strong>
-                </div>
-                <div>
-                  <span>3xx</span>
-                  <strong>{selected.status3xxCount}</strong>
-                </div>
-                <div>
-                  <span>4xx</span>
-                  <strong>{selected.status4xxCount}</strong>
-                </div>
-                <div>
-                  <span>5xx</span>
-                  <strong>{selected.status5xxCount}</strong>
-                </div>
-                <div>
-                  <span>Transport failures</span>
-                  <strong>{selected.transportFailureCount}</strong>
-                </div>
+                <h3 className="distribution-title">Response distribution</h3>
+                {(
+                  [
+                    { label: '2xx', count: selected.status2xxCount, tone: 'good' },
+                    { label: '3xx', count: selected.status3xxCount, tone: 'neutral' },
+                    { label: '4xx', count: selected.status4xxCount, tone: 'warn' },
+                    { label: '5xx', count: selected.status5xxCount, tone: 'danger' },
+                    {
+                      label: 'Transport failures',
+                      count: selected.transportFailureCount,
+                      tone: 'danger',
+                    },
+                  ] as const
+                ).map((item) => {
+                  const total =
+                    selected.status2xxCount +
+                    selected.status3xxCount +
+                    selected.status4xxCount +
+                    selected.status5xxCount +
+                    selected.transportFailureCount;
+                  const pct = total > 0 ? Math.round((item.count / total) * 100) : 0;
+                  return (
+                    <div className="distribution-row" data-tone={item.tone} key={item.label}>
+                      <span className="distribution-label">
+                        <span className="distribution-dot" aria-hidden="true" />
+                        <span>{item.label}</span>
+                      </span>
+                      <span className="distribution-track" aria-hidden="true">
+                        <span
+                          className="distribution-fill"
+                          style={{ width: `${item.count > 0 ? Math.max(pct, 2) : 0}%` }}
+                        />
+                      </span>
+                      <strong>{item.count.toLocaleString()}</strong>
+                    </div>
+                  );
+                })}
               </section>
               <Link
                 className="occurrence-link"
