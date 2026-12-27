@@ -16,6 +16,7 @@ import {
   InMemoryEventStore,
   PostgresIngestWriteKeyAuthorizer,
 } from '@spectro/ingest';
+
 import { ENVELOPE_VERSION, EVENT_VERSION, type Envelope } from '@spectro/protocol';
 
 const describeIntegration = process.env.SPECTRO_INTEGRATION === '1' ? describe : describe.skip;
@@ -187,6 +188,16 @@ describeIntegration('hosted write-key flow across API, PostgreSQL, and Ingest', 
     expect(stored).toBeDefined();
     expect(stored?.verifier.equals(createHash('sha256').update(first.key).digest())).toBe(true);
     expect(stored?.key_hint).not.toBe(first.key);
+
+    const grant = await new PostgresIngestWriteKeyAuthorizer(sql).authorize(first.key);
+    expect(grant).toEqual({
+      writeKeyId: first.metadata.id,
+      projectId: project.id,
+      environment: 'production',
+      allowedOrigins: ['https://app.example.com'],
+    });
+    expect(JSON.stringify(grant)).not.toContain(first.key);
+    expect(JSON.stringify(grant)).not.toContain(stored?.verifier.toString('hex') ?? '');
 
     const listed = await apiApp.inject({ method: 'GET', url: keysPath, headers: ownerHeaders });
     expect(listed.statusCode).toBe(200);
