@@ -10,6 +10,7 @@ import type { QuotaAdmissionPort, QuotaRejectionDetail } from './quota-admission
 
 const DEFAULT_LEASE_MS = 60_000;
 const DEFAULT_PUBLISH_TIMEOUT_MS = 15_000;
+const DEFAULT_LEASE_SAFETY_MARGIN_MS = 1_000;
 
 export interface FencedQuotaAdmissionRequest {
   readonly writeKeyId: string;
@@ -55,8 +56,9 @@ export interface FencedQuotaAdmissionOptions {
   readonly publisher: FencedAdmissionPublisher;
   readonly leaseMs?: number;
   readonly publishTimeoutMs?: number;
+  readonly leaseSafetyMarginMs?: number;
   readonly minRemainingLeaseMs?: number;
-  readonly clock?: () => number;
+  readonly monotonicNow?: () => number;
   readonly onAccountingFailure?: (notice: QuotaAccountingFailureNotice) => void;
 }
 
@@ -67,7 +69,7 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
   readonly #leaseMs: number;
   readonly #publishTimeoutMs: number;
   readonly #minRemainingLeaseMs: number;
-  readonly #clock: () => number;
+  readonly #monotonicNow: () => number;
   readonly #onAccountingFailure: ((notice: QuotaAccountingFailureNotice) => void) | undefined;
 
   constructor(options: FencedQuotaAdmissionOptions) {
@@ -83,13 +85,25 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
     ) {
       throw new Error('Publish timeout must be positive and strictly shorter than the lease.');
     }
-    const minRemainingLeaseMs = options.minRemainingLeaseMs ?? publishTimeoutMs;
+    const leaseSafetyMarginMs = options.leaseSafetyMarginMs ?? DEFAULT_LEASE_SAFETY_MARGIN_MS;
+    if (!Number.isSafeInteger(leaseSafetyMarginMs) || leaseSafetyMarginMs < 1) {
+      throw new Error('Lease safety margin must be a positive integer.');
+    }
+    const minimumAllowedLeaseMs = publishTimeoutMs + leaseSafetyMarginMs;
+    if (minimumAllowedLeaseMs >= leaseMs) {
+      throw new Error(
+        'Publish timeout plus lease safety margin must be strictly shorter than the lease.',
+      );
+    }
+    const minRemainingLeaseMs = options.minRemainingLeaseMs ?? minimumAllowedLeaseMs;
     if (
       !Number.isSafeInteger(minRemainingLeaseMs) ||
-      minRemainingLeaseMs < 1 ||
-      minRemainingLeaseMs > publishTimeoutMs
+      minRemainingLeaseMs < minimumAllowedLeaseMs ||
+      minRemainingLeaseMs >= leaseMs
     ) {
-      throw new Error('Minimum remaining lease must be positive and at most the publish timeout.');
+      throw new Error(
+        'Minimum remaining lease must be at least publish timeout plus safety margin and shorter than the lease.',
+      );
     }
     this.#custody = options.custody;
     this.#quotaAdmission = options.quotaAdmission;
@@ -97,7 +111,7 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
     this.#leaseMs = leaseMs;
     this.#publishTimeoutMs = publishTimeoutMs;
     this.#minRemainingLeaseMs = minRemainingLeaseMs;
-    this.#clock = options.clock ?? Date.now;
+    this.#monotonicNow = options.monotonicNow ?? (() => performance.now());
     this.#onAccountingFailure = options.onAccountingFailure;
   }
 
@@ -121,6 +135,7 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
       return { status: 'quota_unavailable' };
     }
 
+    const reserveStartedAtMs = this.#monotonicNow();
     let reservation: Awaited<ReturnType<QuotaAdmissionPort['reserve']>>;
     try {
       reservation = await this.#quotaAdmission.reserve({
@@ -177,8 +192,14 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
         break;
     }
 
-    // Never dispatch when the remaining lease cannot cover the publish timeout.
-    const remainingLeaseMs = reservation.leaseExpiresAtMs - this.#clock();
+    // Bound remaining lease with local monotonic elapsed time since reserve()
+    // started rather than comparing DB and app wall clocks across hosts.
+    const grantedLeaseMs =
+      reservation.leaseDurationMs === undefined
+        ? this.#leaseMs
+        : Math.min(this.#leaseMs, reservation.leaseDurationMs);
+    const elapsedMs = Math.max(0, this.#monotonicNow() - reserveStartedAtMs);
+    const remainingLeaseMs = grantedLeaseMs - elapsedMs;
     if (remainingLeaseMs < this.#minRemainingLeaseMs) {
       const outcome = remainingLeaseMs <= 0 ? 'uncertain' : 'refused';
       try {

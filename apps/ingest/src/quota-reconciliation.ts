@@ -5,6 +5,7 @@ import { QuotaAdmissionResponseError } from './quota-admission.js';
 
 const SUBMISSION_ID_PATTERN = /^[0-9a-f]{64}$/u;
 const DEFAULT_RECONCILE_LIMIT = 100;
+const DEFAULT_ATTEMPT_LIMIT = 16;
 
 export type ReservationAttemptState =
   | 'publishing'
@@ -47,6 +48,7 @@ export interface UnresolvedReservation {
   readonly createdAtMs: number;
   readonly ageMs: number;
   readonly hasAttemptPositiveEvidence: boolean;
+  readonly attemptsTruncated: boolean;
   readonly attempts: readonly UnresolvedReservationAttempt[];
 }
 
@@ -63,8 +65,7 @@ export interface QuotaReconciliationMetrics {
   readonly oldestAgeMs: number;
 }
 
-export interface UnresolvedReservationsSnapshot {
-  readonly metrics: QuotaReconciliationMetrics;
+export interface UnresolvedReservationsPage {
   readonly reservations: readonly UnresolvedReservation[];
   readonly hasMore: boolean;
   readonly nextCursorCycleId: number | null;
@@ -74,6 +75,7 @@ export interface ListUnresolvedOptions {
   readonly limit?: number;
   readonly afterCycleId?: number | null;
   readonly positiveOnly?: boolean;
+  readonly attemptLimit?: number;
 }
 
 export interface ReconcileAckRequest {
@@ -104,7 +106,8 @@ export interface OperatorReleaseResult {
 }
 
 export interface QuotaReconciliationPort {
-  listUnresolved(options?: number | ListUnresolvedOptions): Promise<UnresolvedReservationsSnapshot>;
+  listUnresolved(options?: number | ListUnresolvedOptions): Promise<UnresolvedReservationsPage>;
+  readMetrics?(): Promise<QuotaReconciliationMetrics>;
   reconcileAck(request: ReconcileAckRequest): Promise<ReconcileAckResult>;
 }
 
@@ -264,15 +267,33 @@ function parseReservation(raw: unknown): UnresolvedReservation {
     createdAtMs: requireNonNegativeInteger(raw, 'created_at_ms'),
     ageMs: requireNonNegativeInteger(raw, 'age_ms'),
     hasAttemptPositiveEvidence: requireBoolean(raw, 'has_attempt_positive_evidence'),
+    attemptsTruncated: requireBoolean(raw, 'attempts_truncated'),
     attempts: attemptsRaw.map(parseAttempt),
   };
 }
 
-export function parseUnresolvedReservationsSnapshot(raw: unknown): UnresolvedReservationsSnapshot {
-  if (!isRecord(raw) || !isRecord(raw.summary) || !Array.isArray(raw.reservations)) {
-    throw new QuotaAdmissionResponseError('Quota reconciliation snapshot has an invalid shape.');
+export function parseQuotaReconciliationMetrics(raw: unknown): QuotaReconciliationMetrics {
+  if (!isRecord(raw)) {
+    throw new QuotaAdmissionResponseError('Quota reconciliation metrics has an invalid shape.');
   }
-  const summary = raw.summary;
+  return {
+    totalCount: requireNonNegativeInteger(raw, 'total_count'),
+    reservedCount: requireNonNegativeInteger(raw, 'reserved_count'),
+    publishingCount: requireNonNegativeInteger(raw, 'publishing_count'),
+    uncertainCount: requireNonNegativeInteger(raw, 'uncertain_count'),
+    expiredLeaseCount: requireNonNegativeInteger(raw, 'expired_lease_count'),
+    totalReservedEvents: requireNonNegativeInteger(raw, 'total_reserved_events'),
+    totalReservedBytes: requireNonNegativeInteger(raw, 'total_reserved_bytes'),
+    uncertainReservedEvents: requireNonNegativeInteger(raw, 'uncertain_reserved_events'),
+    uncertainReservedBytes: requireNonNegativeInteger(raw, 'uncertain_reserved_bytes'),
+    oldestAgeMs: requireNonNegativeInteger(raw, 'oldest_age_ms'),
+  };
+}
+
+export function parseUnresolvedReservationsPage(raw: unknown): UnresolvedReservationsPage {
+  if (!isRecord(raw) || !Array.isArray(raw.reservations)) {
+    throw new QuotaAdmissionResponseError('Quota reconciliation page has an invalid shape.');
+  }
   const hasMore = requireBoolean(raw, 'has_more');
   const nextCursorCycleId = requireNullablePositiveInteger(raw, 'next_cursor_cycle_id');
   if (hasMore !== (nextCursorCycleId !== null)) {
@@ -281,18 +302,6 @@ export function parseUnresolvedReservationsSnapshot(raw: unknown): UnresolvedRes
     );
   }
   return {
-    metrics: {
-      totalCount: requireNonNegativeInteger(summary, 'total_count'),
-      reservedCount: requireNonNegativeInteger(summary, 'reserved_count'),
-      publishingCount: requireNonNegativeInteger(summary, 'publishing_count'),
-      uncertainCount: requireNonNegativeInteger(summary, 'uncertain_count'),
-      expiredLeaseCount: requireNonNegativeInteger(summary, 'expired_lease_count'),
-      totalReservedEvents: requireNonNegativeInteger(summary, 'total_reserved_events'),
-      totalReservedBytes: requireNonNegativeInteger(summary, 'total_reserved_bytes'),
-      uncertainReservedEvents: requireNonNegativeInteger(summary, 'uncertain_reserved_events'),
-      uncertainReservedBytes: requireNonNegativeInteger(summary, 'uncertain_reserved_bytes'),
-      oldestAgeMs: requireNonNegativeInteger(summary, 'oldest_age_ms'),
-    },
     reservations: raw.reservations.map(parseReservation),
     hasMore,
     nextCursorCycleId,
@@ -333,8 +342,9 @@ export function parseOperatorReleaseResult(raw: unknown): OperatorReleaseResult 
 
 /**
  * Least-privilege repository for the `spectro_quota_reconciler` role. It calls
- * only `quota.list_unresolved_reservations` and `quota.reconcile_ack` and has
- * no access to `quota.operator_release` or direct table writes.
+ * only `quota.list_unresolved_reservations`, `quota.unresolved_reservation_metrics`,
+ * and `quota.reconcile_ack` and has no access to `quota.operator_release` or
+ * direct table writes.
  */
 export class PostgresQuotaReconciliationRepository implements QuotaReconciliationPort {
   readonly #sql: Sql | TransactionSql;
@@ -345,20 +355,30 @@ export class PostgresQuotaReconciliationRepository implements QuotaReconciliatio
 
   async listUnresolved(
     options: number | ListUnresolvedOptions = DEFAULT_RECONCILE_LIMIT,
-  ): Promise<UnresolvedReservationsSnapshot> {
+  ): Promise<UnresolvedReservationsPage> {
     const resolved = typeof options === 'number' ? { limit: options } : options;
     const limit = resolved.limit ?? DEFAULT_RECONCILE_LIMIT;
     const afterCycleId = resolved.afterCycleId ?? null;
     const positiveOnly = resolved.positiveOnly ?? false;
+    const attemptLimit = resolved.attemptLimit ?? DEFAULT_ATTEMPT_LIMIT;
     const sql = this.#sql;
     const [row] = await sql<{ readonly result: unknown }[]>`
       SELECT quota.list_unresolved_reservations(
         ${limit}::integer,
         ${afterCycleId}::bigint,
-        ${positiveOnly}::boolean
+        ${positiveOnly}::boolean,
+        ${attemptLimit}::integer
       ) AS result
     `;
-    return parseUnresolvedReservationsSnapshot(row?.result);
+    return parseUnresolvedReservationsPage(row?.result);
+  }
+
+  async readMetrics(): Promise<QuotaReconciliationMetrics> {
+    const sql = this.#sql;
+    const [row] = await sql<{ readonly result: unknown }[]>`
+      SELECT quota.unresolved_reservation_metrics() AS result
+    `;
+    return parseQuotaReconciliationMetrics(row?.result);
   }
 
   async reconcileAck(request: ReconcileAckRequest): Promise<ReconcileAckResult> {
@@ -406,6 +426,7 @@ export interface QuotaReconciliationWorkerOptions {
   readonly reconciliation: QuotaReconciliationPort;
   readonly actorId?: string;
   readonly limit?: number;
+  readonly attemptLimit?: number;
   readonly findBrokerEvidence?: (
     submissionId: string,
   ) => Promise<JetStreamSubmissionEvidence | undefined>;
@@ -413,7 +434,7 @@ export interface QuotaReconciliationWorkerOptions {
 }
 
 export interface QuotaReconciliationRunResult {
-  readonly metrics: QuotaReconciliationMetrics;
+  readonly metrics?: QuotaReconciliationMetrics;
   readonly confirmed: number;
   readonly skipped: number;
   readonly errors: number;
@@ -426,15 +447,17 @@ export interface QuotaReconciliationRunOptions {
 }
 
 /**
- * Bounded reconciliation worker that emits age/usage metrics, prioritizes
- * reservations that already have positive ACK evidence, and advances a keyset
- * cursor fairly so permanently unresolved rows cannot starve later cycles.
- * Absence from JetStream or ClickHouse never triggers release.
+ * Bounded reconciliation worker that optionally emits age/usage metrics via
+ * a separate aggregate query, prioritizes reservations that already have
+ * positive ACK evidence, and advances a keyset cursor fairly so permanently
+ * unresolved rows cannot starve later cycles. Absence from JetStream or
+ * ClickHouse never triggers release.
  */
 export class QuotaReconciliationWorker {
   readonly #reconciliation: QuotaReconciliationPort;
   readonly #actorId: string;
   readonly #limit: number;
+  readonly #attemptLimit: number;
   readonly #findBrokerEvidence:
     | ((submissionId: string) => Promise<JetStreamSubmissionEvidence | undefined>)
     | undefined;
@@ -445,6 +468,7 @@ export class QuotaReconciliationWorker {
     this.#reconciliation = options.reconciliation;
     this.#actorId = options.actorId ?? 'quota-reconciler';
     this.#limit = options.limit ?? DEFAULT_RECONCILE_LIMIT;
+    this.#attemptLimit = options.attemptLimit ?? DEFAULT_ATTEMPT_LIMIT;
     this.#findBrokerEvidence = options.findBrokerEvidence;
     this.#onMetrics = options.onMetrics;
   }
@@ -484,22 +508,28 @@ export class QuotaReconciliationWorker {
   async runOnce(
     options: QuotaReconciliationRunOptions = {},
   ): Promise<QuotaReconciliationRunResult> {
-    const prioritySnapshot = await this.#reconciliation.listUnresolved({
+    let metrics: QuotaReconciliationMetrics | undefined;
+    if (this.#onMetrics !== undefined && this.#reconciliation.readMetrics !== undefined) {
+      try {
+        metrics = await this.#reconciliation.readMetrics();
+        this.#onMetrics(metrics);
+      } catch {
+        // Metrics queries and hooks must never disrupt reconciliation.
+      }
+    }
+
+    const priorityPage = await this.#reconciliation.listUnresolved({
       limit: this.#limit,
       positiveOnly: true,
+      attemptLimit: this.#attemptLimit,
     });
-    try {
-      this.#onMetrics?.(prioritySnapshot.metrics);
-    } catch {
-      // Metrics hooks must never disrupt reconciliation.
-    }
 
     let confirmed = 0;
     let skipped = 0;
     let errors = 0;
     const priorityConfirmed = new Set<number>();
 
-    for (const reservation of prioritySnapshot.reservations) {
+    for (const reservation of priorityPage.reservations) {
       try {
         // oxlint-disable-next-line no-await-in-loop -- bounded sequential reconciliation keeps DB load predictable.
         const outcome = await this.#reconcileReservation(reservation);
@@ -520,6 +550,7 @@ export class QuotaReconciliationWorker {
       limit: this.#limit,
       afterCycleId: startCursor,
       positiveOnly: false,
+      attemptLimit: this.#attemptLimit,
     });
 
     for (const reservation of page.reservations) {
@@ -542,7 +573,7 @@ export class QuotaReconciliationWorker {
     this.#cursorCycleId = page.hasMore ? page.nextCursorCycleId : null;
 
     return {
-      metrics: prioritySnapshot.metrics,
+      ...(metrics === undefined ? {} : { metrics }),
       confirmed,
       skipped,
       errors,

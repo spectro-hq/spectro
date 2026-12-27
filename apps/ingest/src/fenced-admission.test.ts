@@ -88,6 +88,40 @@ describe('FencedQuotaAdmissionCoordinator', () => {
           publishTimeoutMs: 10,
         }),
     ).toThrow(/between 50 and 300000/);
+    expect(
+      () =>
+        new FencedQuotaAdmissionCoordinator({
+          custody,
+          quotaAdmission,
+          publisher,
+          leaseMs: 10_000,
+          publishTimeoutMs: 2_000,
+          leaseSafetyMarginMs: 0,
+        }),
+    ).toThrow(/positive integer/);
+    expect(
+      () =>
+        new FencedQuotaAdmissionCoordinator({
+          custody,
+          quotaAdmission,
+          publisher,
+          leaseMs: 3_000,
+          publishTimeoutMs: 2_000,
+          leaseSafetyMarginMs: 1_000,
+        }),
+    ).toThrow(/strictly shorter than the lease/);
+    expect(
+      () =>
+        new FencedQuotaAdmissionCoordinator({
+          custody,
+          quotaAdmission,
+          publisher,
+          leaseMs: 10_000,
+          publishTimeoutMs: 2_000,
+          leaseSafetyMarginMs: 1_000,
+          minRemainingLeaseMs: 2_999,
+        }),
+    ).toThrow(/at least publish timeout plus safety margin/);
   });
 
   it('publishes with legacy defaults when global/project quota mode is off', async () => {
@@ -314,33 +348,46 @@ describe('FencedQuotaAdmissionCoordinator', () => {
     });
   });
 
-  it('refuses to dispatch when remaining lease time is insufficient or already expired', async () => {
-    const publish = vi.fn<FencedAdmissionPublisher['publish']>();
+  it('refuses to dispatch when monotonic remaining lease cannot cover publishTimeoutMs + safetyMarginMs and ignores wall-clock skew', async () => {
+    const publish = vi.fn<FencedAdmissionPublisher['publish']>(async () => ({
+      stream: 'SPECTRO_ADMITTED',
+      sequence: 99,
+      duplicate: false,
+    }));
     const finishAttempt = vi.fn<QuotaAdmissionPort['finishAttempt']>(async () => ({
       status: 'uncertain' as const,
       cycleId: 13,
       fence: 1,
     }));
+
+    // 1. Stalled reserve() consuming the entire lease fails closed as uncertain
+    // even when DB wall-clock leaseExpiresAtMs is hours in the future.
+    let mono = 1_000;
     const expiredCoordinator = new FencedQuotaAdmissionCoordinator({
       custody,
       quotaAdmission: {
-        reserve: async () => ({
-          status: 'reserved',
-          cycleId: 13,
-          fence: 1,
-          attemptToken: TOKEN,
-          leaseExpiresAtMs: 1_000,
-          candidateMs: 900,
-          periodMs: 0,
-          mode: 'enforce',
-          takeover: false,
-        }),
+        reserve: async () => {
+          mono += 10_000;
+          return {
+            status: 'reserved',
+            cycleId: 13,
+            fence: 1,
+            attemptToken: TOKEN,
+            leaseExpiresAtMs: Date.now() + 3_600_000,
+            leaseDurationMs: 10_000,
+            candidateMs: 900,
+            periodMs: 0,
+            mode: 'enforce',
+            takeover: false,
+          };
+        },
         finishAttempt,
       },
       publisher: { publish },
       leaseMs: 10_000,
       publishTimeoutMs: 2_000,
-      clock: () => 1_000,
+      leaseSafetyMarginMs: 1_000,
+      monotonicNow: () => mono,
     });
     await expect(expiredCoordinator.admit(requestInput())).resolves.toEqual({
       status: 'admission_unavailable',
@@ -353,26 +400,34 @@ describe('FencedQuotaAdmissionCoordinator', () => {
       outcome: 'uncertain',
     });
 
+    // 2. Remaining lease below publishTimeoutMs + safetyMarginMs (2500 < 3000)
+    // refuses dispatch with outcome 'refused' without publishing.
+    mono = 1_000;
     const tightCoordinator = new FencedQuotaAdmissionCoordinator({
       custody,
       quotaAdmission: {
-        reserve: async () => ({
-          status: 'reserved',
-          cycleId: 14,
-          fence: 1,
-          attemptToken: TOKEN,
-          leaseExpiresAtMs: 2_500,
-          candidateMs: 900,
-          periodMs: 0,
-          mode: 'enforce',
-          takeover: false,
-        }),
+        reserve: async () => {
+          mono += 7_500;
+          return {
+            status: 'reserved',
+            cycleId: 14,
+            fence: 1,
+            attemptToken: TOKEN,
+            leaseExpiresAtMs: Date.now() + 3_600_000,
+            leaseDurationMs: 10_000,
+            candidateMs: 900,
+            periodMs: 0,
+            mode: 'enforce',
+            takeover: false,
+          };
+        },
         finishAttempt,
       },
       publisher: { publish },
       leaseMs: 10_000,
       publishTimeoutMs: 2_000,
-      clock: () => 1_000,
+      leaseSafetyMarginMs: 1_000,
+      monotonicNow: () => mono,
     });
     await expect(tightCoordinator.admit(requestInput())).resolves.toEqual({
       status: 'admission_unavailable',
@@ -384,6 +439,89 @@ describe('FencedQuotaAdmissionCoordinator', () => {
       attemptToken: TOKEN,
       outcome: 'refused',
     });
+
+    // 3. DB-returned leaseDurationMs shorter than configured leaseMs is honored conservatively.
+    mono = 1_000;
+    const shortGrantCoordinator = new FencedQuotaAdmissionCoordinator({
+      custody,
+      quotaAdmission: {
+        reserve: async () => {
+          mono += 100;
+          return {
+            status: 'reserved',
+            cycleId: 15,
+            fence: 1,
+            attemptToken: TOKEN,
+            leaseExpiresAtMs: Date.now() + 3_600_000,
+            leaseDurationMs: 2_500,
+            candidateMs: 900,
+            periodMs: 0,
+            mode: 'enforce',
+            takeover: false,
+          };
+        },
+        finishAttempt,
+      },
+      publisher: { publish },
+      leaseMs: 10_000,
+      publishTimeoutMs: 2_000,
+      leaseSafetyMarginMs: 1_000,
+      monotonicNow: () => mono,
+    });
+    await expect(shortGrantCoordinator.admit(requestInput())).resolves.toEqual({
+      status: 'admission_unavailable',
+    });
+    expect(publish).not.toHaveBeenCalled();
+    expect(finishAttempt).toHaveBeenLastCalledWith({
+      cycleId: 15,
+      fence: 1,
+      attemptToken: TOKEN,
+      outcome: 'refused',
+    });
+
+    // 4. Fast reserve() still dispatches even if DB wall-clock leaseExpiresAtMs
+    // appears far in the past due to host clock skew.
+    mono = 1_000;
+    const skewedFinish = vi.fn<QuotaAdmissionPort['finishAttempt']>(async () => ({
+      status: 'confirmed' as const,
+      cycleId: 16,
+      fence: 1,
+    }));
+    const skewedCoordinator = new FencedQuotaAdmissionCoordinator({
+      custody,
+      quotaAdmission: {
+        reserve: async () => {
+          mono += 20;
+          return {
+            status: 'reserved',
+            cycleId: 16,
+            fence: 1,
+            attemptToken: TOKEN,
+            leaseExpiresAtMs: 1_000,
+            leaseDurationMs: 10_000,
+            candidateMs: 900,
+            periodMs: 0,
+            mode: 'enforce',
+            takeover: false,
+          };
+        },
+        finishAttempt: skewedFinish,
+      },
+      publisher: { publish },
+      leaseMs: 10_000,
+      publishTimeoutMs: 2_000,
+      leaseSafetyMarginMs: 1_000,
+      monotonicNow: () => mono,
+    });
+    await expect(skewedCoordinator.admit(requestInput())).resolves.toEqual({
+      status: 'accepted',
+      accepted: 1,
+      cycleId: 16,
+      duplicate: false,
+      accountingConfirmed: true,
+    });
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(skewedFinish).toHaveBeenCalledTimes(1);
   });
 
   it('never publishes on duplicate, admission_in_progress, rate_limited, conflict, or outage', async () => {

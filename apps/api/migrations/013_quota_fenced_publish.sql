@@ -121,6 +121,10 @@ CREATE TABLE quota.admission_attempts (
   )
 );
 
+CREATE INDEX admission_attempts_positive_cycle_idx
+  ON quota.admission_attempts (cycle_id, fence DESC)
+  WHERE positive_evidence;
+
 CREATE TABLE quota.reconciliation_events (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   cycle_id bigint NOT NULL
@@ -520,6 +524,7 @@ BEGIN
         'fence', v_fence,
         'attempt_token', v_attempt_token,
         'lease_expires_at_ms', floor(extract(epoch FROM v_lease_expires_at) * 1000)::bigint,
+        'lease_duration_ms', p_lease_ms,
         'candidate_ms', v_existing_reservation.candidate_ms,
         'period_ms', floor(extract(epoch FROM v_existing_reservation.period_start) * 1000)::bigint,
         'mode', v_existing_reservation.mode,
@@ -581,6 +586,12 @@ BEGIN
     'key', p_write_key_id, 'bytes',
     v_policy.key_byte_capacity, v_policy.key_byte_refill, v_now
   );
+
+  -- If bucket lock waits crossed a UTC month boundary, abort this
+  -- subtransaction so no usage or bucket deduction survives on the old month.
+  IF quota.period_for(clock_timestamp()) <> v_period THEN
+    RAISE EXCEPTION 'quota_unavailable';
+  END IF;
 
   -- Compute the next UTC month boundary without session-timezone conversion.
   v_month_reset := greatest(1, ceil(extract(epoch FROM (
@@ -797,8 +808,12 @@ BEGIN
 
   -- Establish the returned publish lease after all blocking locks (including
   -- every event_admission_index row) are acquired so contention cannot return
-  -- an already-expired lease to the winning caller.
+  -- an already-expired lease to the winning caller. If lock waits crossed a
+  -- UTC month boundary, abort so the entire reservation rolls back cleanly.
   v_lease_now := clock_timestamp();
+  IF quota.period_for(v_lease_now) <> v_period THEN
+    RAISE EXCEPTION 'quota_unavailable';
+  END IF;
   v_lease_expires_at := v_lease_now + make_interval(secs => (p_lease_ms / 1000.0)::double precision);
 
   UPDATE quota.admission_reservations
@@ -829,6 +844,7 @@ BEGIN
       'fence', 1,
       'attempt_token', v_attempt_token,
       'lease_expires_at_ms', floor(extract(epoch FROM v_lease_expires_at) * 1000)::bigint,
+      'lease_duration_ms', p_lease_ms,
       'candidate_ms', v_candidate_ms,
       'period_ms', floor(extract(epoch FROM v_period) * 1000)::bigint,
       'mode', v_effective_mode,
@@ -841,6 +857,7 @@ BEGIN
     'fence', 1,
     'attempt_token', v_attempt_token,
     'lease_expires_at_ms', floor(extract(epoch FROM v_lease_expires_at) * 1000)::bigint,
+    'lease_duration_ms', p_lease_ms,
     'candidate_ms', v_candidate_ms,
     'period_ms', floor(extract(epoch FROM v_period) * 1000)::bigint,
     'mode', v_effective_mode,
@@ -1343,7 +1360,8 @@ $fn$;
 CREATE OR REPLACE FUNCTION quota.list_unresolved_reservations(
   p_limit integer DEFAULT 100,
   p_after_cycle_id bigint DEFAULT NULL,
-  p_positive_only boolean DEFAULT false
+  p_positive_only boolean DEFAULT false,
+  p_attempt_limit integer DEFAULT 16
 ) RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
@@ -1352,19 +1370,151 @@ SET search_path = pg_catalog
 AS $fn$
 DECLARE
   v_now timestamptz;
-  v_summary jsonb;
+  v_candidate_ids bigint[];
+  v_page_ids bigint[];
   v_reservations jsonb;
-  v_page_count integer;
   v_has_more boolean;
   v_next_cursor_cycle_id bigint;
 BEGIN
   IF p_limit IS NULL OR p_limit < 1 OR p_limit > 500
     OR (p_after_cycle_id IS NOT NULL AND p_after_cycle_id <= 0)
-    OR p_positive_only IS NULL THEN
+    OR p_positive_only IS NULL
+    OR p_attempt_limit IS NULL OR p_attempt_limit < 1 OR p_attempt_limit > 50 THEN
     RAISE EXCEPTION 'invalid_request';
   END IF;
   v_now := clock_timestamp();
 
+  IF p_positive_only THEN
+    SELECT array_agg(sub.cycle_id ORDER BY sub.cycle_id)
+    INTO v_candidate_ids
+    FROM (
+      SELECT DISTINCT r.cycle_id
+      FROM quota.admission_attempts AS a
+      JOIN quota.admission_reservations AS r
+        ON r.cycle_id = a.cycle_id
+      WHERE a.positive_evidence
+        AND r.state IN ('reserved', 'publishing', 'uncertain')
+        AND (p_after_cycle_id IS NULL OR r.cycle_id > p_after_cycle_id)
+      ORDER BY r.cycle_id
+      LIMIT p_limit + 1
+    ) AS sub;
+  ELSE
+    SELECT array_agg(sub.cycle_id ORDER BY sub.cycle_id)
+    INTO v_candidate_ids
+    FROM (
+      SELECT r.cycle_id
+      FROM quota.admission_reservations AS r
+      WHERE r.state IN ('reserved', 'publishing', 'uncertain')
+        AND (p_after_cycle_id IS NULL OR r.cycle_id > p_after_cycle_id)
+      ORDER BY r.cycle_id
+      LIMIT p_limit + 1
+    ) AS sub;
+  END IF;
+
+  v_has_more := coalesce(array_length(v_candidate_ids, 1), 0) > p_limit;
+  v_page_ids := coalesce(v_candidate_ids[1:p_limit], ARRAY[]::bigint[]);
+  v_next_cursor_cycle_id := CASE
+    WHEN v_has_more THEN v_page_ids[array_length(v_page_ids, 1)]
+    ELSE NULL
+  END;
+
+  SELECT coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'cycle_id', r.cycle_id,
+        'project_id', r.project_id,
+        'environment', r.environment,
+        'submission_id', r.submission_id,
+        'cycle_seq', r.cycle_seq,
+        'period_ms', floor(extract(epoch FROM r.period_start) * 1000)::bigint,
+        'candidate_ms', r.candidate_ms,
+        'reserved_events', r.reserved_events,
+        'reserved_bytes', r.reserved_bytes,
+        'mode', r.mode,
+        'state', r.state,
+        'sticky_uncertainty', r.sticky_uncertainty,
+        'fence', r.fence,
+        'positive_evidence', r.positive_evidence,
+        'lease_active', (
+          r.attempt_token IS NOT NULL
+          AND r.lease_expires_at IS NOT NULL
+          AND r.lease_expires_at > v_now
+        ),
+        'lease_expires_at_ms', CASE
+          WHEN r.lease_expires_at IS NULL THEN NULL
+          ELSE floor(extract(epoch FROM r.lease_expires_at) * 1000)::bigint
+        END,
+        'created_at_ms', floor(extract(epoch FROM r.created_at) * 1000)::bigint,
+        'age_ms', greatest(0::bigint, floor(extract(epoch FROM (v_now - r.created_at)) * 1000)::bigint),
+        'has_attempt_positive_evidence', EXISTS (
+          SELECT 1
+          FROM quota.admission_attempts AS a
+          WHERE a.cycle_id = r.cycle_id
+            AND a.positive_evidence
+        ),
+        'attempts_truncated', coalesce(att.attempts_truncated, false),
+        'attempts', coalesce(att.attempts_json, '[]'::jsonb)
+      )
+      ORDER BY r.cycle_id
+    ),
+    '[]'::jsonb
+  ) INTO v_reservations
+  FROM quota.admission_reservations AS r
+  LEFT JOIN LATERAL (
+    SELECT
+      coalesce(
+        jsonb_agg(
+          jsonb_build_object(
+            'fence', recent.fence,
+            'outcome', recent.outcome,
+            'positive_evidence', recent.positive_evidence,
+            'broker_stream', recent.broker_stream,
+            'broker_sequence', recent.broker_sequence,
+            'broker_duplicate', recent.broker_duplicate,
+            'updated_at_ms', floor(extract(epoch FROM recent.updated_at) * 1000)::bigint
+          )
+          ORDER BY recent.fence
+        ) FILTER (WHERE recent.rn <= p_attempt_limit),
+        '[]'::jsonb
+      ) AS attempts_json,
+      coalesce(bool_or(recent.rn > p_attempt_limit), false) AS attempts_truncated
+    FROM (
+      SELECT
+        a.fence,
+        a.outcome,
+        a.positive_evidence,
+        a.broker_stream,
+        a.broker_sequence,
+        a.broker_duplicate,
+        a.updated_at,
+        row_number() OVER (ORDER BY a.fence DESC) AS rn
+      FROM quota.admission_attempts AS a
+      WHERE a.cycle_id = r.cycle_id
+      ORDER BY a.fence DESC
+      LIMIT p_attempt_limit + 1
+    ) AS recent
+  ) AS att ON true
+  WHERE r.cycle_id = ANY(v_page_ids);
+
+  RETURN jsonb_build_object(
+    'reservations', v_reservations,
+    'has_more', v_has_more,
+    'next_cursor_cycle_id', v_next_cursor_cycle_id
+  );
+END;
+$fn$;
+
+CREATE OR REPLACE FUNCTION quota.unresolved_reservation_metrics() RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $fn$
+DECLARE
+  v_now timestamptz;
+  v_summary jsonb;
+BEGIN
+  v_now := clock_timestamp();
   SELECT jsonb_build_object(
     'total_count', count(*)::bigint,
     'reserved_count', count(*) FILTER (WHERE r.state = 'reserved')::bigint,
@@ -1393,120 +1543,7 @@ BEGIN
   FROM quota.admission_reservations AS r
   WHERE r.state IN ('reserved', 'publishing', 'uncertain');
 
-  WITH candidates AS (
-    SELECT
-      r.cycle_id,
-      r.project_id,
-      r.environment,
-      r.submission_id,
-      r.cycle_seq,
-      r.period_start,
-      r.candidate_ms,
-      r.reserved_events,
-      r.reserved_bytes,
-      r.mode,
-      r.state,
-      r.sticky_uncertainty,
-      r.fence,
-      r.positive_evidence,
-      r.attempt_token,
-      r.lease_expires_at,
-      r.created_at
-    FROM quota.admission_reservations AS r
-    WHERE r.state IN ('reserved', 'publishing', 'uncertain')
-      AND (p_after_cycle_id IS NULL OR r.cycle_id > p_after_cycle_id)
-      AND (
-        NOT p_positive_only
-        OR EXISTS (
-          SELECT 1
-          FROM quota.admission_attempts AS a
-          WHERE a.cycle_id = r.cycle_id
-            AND a.positive_evidence
-        )
-      )
-    ORDER BY r.cycle_id
-    LIMIT p_limit + 1
-  ),
-  bounded AS (
-    SELECT *
-    FROM candidates
-    ORDER BY cycle_id
-    LIMIT p_limit
-  )
-  SELECT
-    (SELECT count(*)::integer FROM candidates),
-    (SELECT max(cycle_id) FROM bounded),
-    coalesce(
-      (
-        SELECT jsonb_agg(
-          jsonb_build_object(
-            'cycle_id', r.cycle_id,
-            'project_id', r.project_id,
-            'environment', r.environment,
-            'submission_id', r.submission_id,
-            'cycle_seq', r.cycle_seq,
-            'period_ms', floor(extract(epoch FROM r.period_start) * 1000)::bigint,
-            'candidate_ms', r.candidate_ms,
-            'reserved_events', r.reserved_events,
-            'reserved_bytes', r.reserved_bytes,
-            'mode', r.mode,
-            'state', r.state,
-            'sticky_uncertainty', r.sticky_uncertainty,
-            'fence', r.fence,
-            'positive_evidence', r.positive_evidence,
-            'lease_active', (
-              r.attempt_token IS NOT NULL
-              AND r.lease_expires_at IS NOT NULL
-              AND r.lease_expires_at > v_now
-            ),
-            'lease_expires_at_ms', CASE
-              WHEN r.lease_expires_at IS NULL THEN NULL
-              ELSE floor(extract(epoch FROM r.lease_expires_at) * 1000)::bigint
-            END,
-            'created_at_ms', floor(extract(epoch FROM r.created_at) * 1000)::bigint,
-            'age_ms', greatest(0::bigint, floor(extract(epoch FROM (v_now - r.created_at)) * 1000)::bigint),
-            'has_attempt_positive_evidence', EXISTS (
-              SELECT 1
-              FROM quota.admission_attempts AS a
-              WHERE a.cycle_id = r.cycle_id
-                AND a.positive_evidence
-            ),
-            'attempts', coalesce((
-              SELECT jsonb_agg(
-                jsonb_build_object(
-                  'fence', a.fence,
-                  'outcome', a.outcome,
-                  'positive_evidence', a.positive_evidence,
-                  'broker_stream', a.broker_stream,
-                  'broker_sequence', a.broker_sequence,
-                  'broker_duplicate', a.broker_duplicate,
-                  'updated_at_ms', floor(extract(epoch FROM a.updated_at) * 1000)::bigint
-                )
-                ORDER BY a.fence
-              )
-              FROM quota.admission_attempts AS a
-              WHERE a.cycle_id = r.cycle_id
-            ), '[]'::jsonb)
-          )
-          ORDER BY r.cycle_id
-        )
-        FROM bounded AS r
-      ),
-      '[]'::jsonb
-    )
-  INTO v_page_count, v_next_cursor_cycle_id, v_reservations;
-
-  v_has_more := v_page_count > p_limit;
-  IF NOT v_has_more THEN
-    v_next_cursor_cycle_id := NULL;
-  END IF;
-
-  RETURN jsonb_build_object(
-    'summary', v_summary,
-    'reservations', v_reservations,
-    'has_more', v_has_more,
-    'next_cursor_cycle_id', v_next_cursor_cycle_id
-  );
+  RETURN v_summary;
 END;
 $fn$;
 
@@ -1946,8 +1983,10 @@ GRANT EXECUTE ON FUNCTION quota.resolve_event_admissions(jsonb)
 
 GRANT USAGE ON SCHEMA quota TO spectro_quota_reconciler;
 GRANT EXECUTE ON FUNCTION quota.list_unresolved_reservations(
-  integer, bigint, boolean
+  integer, bigint, boolean, integer
 ) TO spectro_quota_reconciler;
+GRANT EXECUTE ON FUNCTION quota.unresolved_reservation_metrics()
+  TO spectro_quota_reconciler;
 GRANT EXECUTE ON FUNCTION quota.reconcile_ack(
   bigint, text, text, text, text, bigint
 ) TO spectro_quota_reconciler;

@@ -15,18 +15,17 @@ CREATE ROLE spectro_quota_reserver NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE N
 CREATE ROLE spectro_quota_processor NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE spectro_quota_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE spectro_quota_reconciler NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
--- Only the dedicated migration account holds database CREATE and SET ROLE
--- membership in spectro_quota_owner. Runtime roles (spectro_api and
--- spectro_ingest) never hold quota-owner membership or database CREATE.
+-- Only the dedicated migration account holds database CREATE, public schema
+-- ownership, migration ledger ownership, and SET ROLE membership in
+-- spectro_quota_owner. Runtime roles (spectro_api and spectro_ingest) never
+-- hold quota-owner membership, schema ownership, or database CREATE.
 GRANT CONNECT, CREATE ON DATABASE spectro TO spectro_migrator;
-GRANT spectro_api TO spectro_migrator WITH INHERIT TRUE, SET TRUE;
 GRANT spectro_quota_owner TO spectro_migrator WITH INHERIT FALSE, SET TRUE;
 REVOKE ALL ON DATABASE spectro FROM PUBLIC;
 GRANT CONNECT ON DATABASE spectro TO spectro_api, spectro_ingest;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
-ALTER SCHEMA public OWNER TO spectro_api;
-GRANT ALL ON SCHEMA public TO spectro_migrator;
-GRANT USAGE ON SCHEMA public TO spectro_ingest;
+ALTER SCHEMA public OWNER TO spectro_migrator;
+GRANT USAGE ON SCHEMA public TO spectro_api, spectro_ingest;
 ALTER DEFAULT PRIVILEGES FOR ROLE spectro_migrator IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO spectro_api;
 ALTER DEFAULT PRIVILEGES FOR ROLE spectro_migrator IN SCHEMA public

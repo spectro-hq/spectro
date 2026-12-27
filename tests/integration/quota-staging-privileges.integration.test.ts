@@ -315,8 +315,51 @@ async function verifyPrivilegeIsolation(
     const migrationRows = await adminSql<{ readonly name: string }[]>`
       SELECT name FROM control_plane_migrations ORDER BY name
     `;
+    const [ownership] = await adminSql<
+      {
+        readonly public_schema_owner: string;
+        readonly ledger_owner: string;
+        readonly api_owned_public_objects: number;
+      }[]
+    >`
+      SELECT
+        (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'public') AS public_schema_owner,
+        (
+          SELECT pg_get_userbyid(c.relowner)
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname = 'control_plane_migrations'
+        ) AS ledger_owner,
+        (
+          SELECT count(*)::int
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          JOIN pg_roles r ON r.oid = c.relowner
+          WHERE n.nspname = 'public'
+            AND r.rolname = 'spectro_api'
+            AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
+        ) AS api_owned_public_objects
+    `;
+    expect(ownership).toEqual({
+      public_schema_owner: 'spectro_migrator',
+      ledger_owner: 'spectro_migrator',
+      api_owned_public_objects: 0,
+    });
 
-    // Verify spectro_api cannot assume quota owner, invoke operator_release, read quota tables, or create schemas.
+    const [migratorInheritsApi] = await adminSql<{ readonly inherits_api: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1
+        FROM pg_auth_members m
+        JOIN pg_roles granted ON granted.oid = m.roleid
+        JOIN pg_roles member ON member.oid = m.member
+        WHERE granted.rolname = 'spectro_api'
+          AND member.rolname = 'spectro_migrator'
+      ) AS inherits_api
+    `;
+    expect(migratorInheritsApi?.inherits_api).toBe(false);
+
+    // Verify spectro_api cannot assume quota owner, invoke operator_release, read quota tables,
+    // create/alter objects in public, or read/modify the migration ledger.
     await expect(
       apiSql.begin(async (tx) => {
         await tx.unsafe('SET LOCAL ROLE spectro_quota_owner');
@@ -331,6 +374,26 @@ async function verifyPrivilegeIsolation(
     await expect(apiSql.unsafe('CREATE SCHEMA unauthorized_runtime_schema')).rejects.toThrow(
       /permission denied/i,
     );
+    await expect(
+      apiSql.unsafe('CREATE TABLE public.unauthorized_api_table (id int)'),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      apiSql.unsafe('ALTER TABLE public.organizations ADD COLUMN unauthorized_col text'),
+    ).rejects.toThrow(/must be owner/i);
+    await expect(
+      apiSql.unsafe('ALTER TABLE public.control_plane_migrations ADD COLUMN unauthorized_col text'),
+    ).rejects.toThrow(/must be owner/i);
+    await expect(
+      apiSql.unsafe("INSERT INTO public.control_plane_migrations (name) VALUES ('999_tamper.sql')"),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      apiSql.unsafe(
+        "UPDATE public.control_plane_migrations SET name = '999_tamper.sql' WHERE false",
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      apiSql.unsafe('DELETE FROM public.control_plane_migrations WHERE false'),
+    ).rejects.toThrow(/permission denied/i);
 
     // Verify spectro_api retains normal public DML inside a rolled-back transaction.
     const rollbackMarker = new Error('expected_rollback');
@@ -345,7 +408,8 @@ async function verifyPrivilegeIsolation(
       }),
     ).rejects.toBe(rollbackMarker);
 
-    // Verify spectro_ingest cannot assume quota owner, invoke operator_release, read quota tables, or create schemas.
+    // Verify spectro_ingest cannot assume quota owner, invoke operator_release, read quota tables,
+    // create schemas/tables in public, or touch the migration ledger even if transaction_read_only is disabled.
     await expect(
       ingestSql.begin(async (tx) => {
         await tx.unsafe('SET LOCAL ROLE spectro_quota_owner');
@@ -361,6 +425,18 @@ async function verifyPrivilegeIsolation(
       ingestSql.begin(async (tx) => {
         await tx.unsafe('SET LOCAL transaction_read_only = off');
         await tx.unsafe('CREATE SCHEMA unauthorized_runtime_schema');
+      }),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      ingestSql.begin(async (tx) => {
+        await tx.unsafe('SET LOCAL transaction_read_only = off');
+        await tx.unsafe('CREATE TABLE public.unauthorized_ingest_table (id int)');
+      }),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      ingestSql.begin(async (tx) => {
+        await tx.unsafe('SET LOCAL transaction_read_only = off');
+        await tx`DELETE FROM public.control_plane_migrations WHERE false`;
       }),
     ).rejects.toThrow(/permission denied/i);
 

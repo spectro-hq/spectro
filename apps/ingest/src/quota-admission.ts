@@ -32,6 +32,7 @@ export type QuotaReservationResult =
       readonly fence: number;
       readonly attemptToken: string;
       readonly leaseExpiresAtMs: number;
+      readonly leaseDurationMs?: number;
       readonly candidateMs: number;
       readonly periodMs: number;
       readonly mode: QuotaAdmissionMode;
@@ -226,6 +227,7 @@ export function parseQuotaReservationResult(raw: unknown): QuotaReservationResul
         fence: requirePositiveInteger(raw, 'fence'),
         attemptToken: requireAttemptToken(raw, 'attempt_token'),
         leaseExpiresAtMs: requireNonNegativeInteger(raw, 'lease_expires_at_ms'),
+        leaseDurationMs: requirePositiveInteger(raw, 'lease_duration_ms'),
         candidateMs: requireNonNegativeInteger(raw, 'candidate_ms'),
         periodMs: requireNonNegativeInteger(raw, 'period_ms'),
         mode: requireMode(raw),

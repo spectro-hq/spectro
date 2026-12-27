@@ -740,12 +740,13 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         'admit/8',
         'admit/9',
         'finish_attempt/7',
-        'list_unresolved_reservations/3',
+        'list_unresolved_reservations/4',
         'operator_release/5',
         'period_for/1',
         'reconcile_ack/6',
         'refill_bucket/6',
         'resolve_event_admissions/1',
+        'unresolved_reservation_metrics/0',
       ]);
       for (const fn of functions) {
         expect(fn.public_execute).toBe(false);
@@ -754,7 +755,9 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         expect(fn.reserver_execute).toBe(fn.proname === 'admit' || fn.proname === 'finish_attempt');
         expect(fn.processor_execute).toBe(fn.proname === 'resolve_event_admissions');
         expect(fn.reconciler_execute).toBe(
-          fn.proname === 'list_unresolved_reservations' || fn.proname === 'reconcile_ack',
+          fn.proname === 'list_unresolved_reservations' ||
+            fn.proname === 'unresolved_reservation_metrics' ||
+            fn.proname === 'reconcile_ack',
         );
       }
       expect(functions.find((fn) => fn.proname === 'operator_release')).toMatchObject({

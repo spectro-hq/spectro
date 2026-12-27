@@ -95,6 +95,25 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
+async function waitForBlockedWaiter(blockerPid: number, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    // oxlint-disable-next-line no-await-in-loop -- poll pg_stat_activity sequentially until blocked.
+    const [row] = await sql<{ readonly waiting: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1
+        FROM pg_stat_activity
+        WHERE wait_event_type = 'Lock'
+          AND ${blockerPid}::int = ANY(pg_blocking_pids(pid))
+      ) AS waiting
+    `;
+    if (row?.waiting) return;
+    // oxlint-disable-next-line no-await-in-loop -- short backoff while waiter enters lock wait.
+    await sleep(10);
+  }
+  throw new Error(`Timed out waiting for a backend blocked on PID ${String(blockerPid)}`);
+}
+
 function makeCustomEvent(
   id: string,
   projectId: string,
@@ -476,6 +495,10 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
     );
     await expectPrivilegeDenied(
       'spectro_quota_reader',
+      'SELECT quota.unresolved_reservation_metrics()',
+    );
+    await expectPrivilegeDenied(
+      'spectro_quota_reader',
       "SELECT quota.resolve_event_admissions('[]'::jsonb)",
     );
 
@@ -524,10 +547,12 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
     await sql.begin(async (tx) => {
       await tx.unsafe('SET LOCAL ROLE spectro_quota_reconciler');
       const repo = new PostgresQuotaReconciliationRepository(tx);
-      const snapshot = await repo.listUnresolved(100);
-      expect(snapshot.reservations.some((item) => item.cycleId === reserverReserved.cycleId)).toBe(
+      const page = await repo.listUnresolved(100);
+      expect(page.reservations.some((item) => item.cycleId === reserverReserved.cycleId)).toBe(
         true,
       );
+      const metrics = await repo.readMetrics();
+      expect(metrics.totalCount).toBeGreaterThanOrEqual(1);
       const confirmed = await repo.reconcileAck({
         cycleId: reserverReserved.cycleId,
         actorId: 'reconciler-role-test',
@@ -826,6 +851,7 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
       },
       leaseMs: 120,
       publishTimeoutMs: 60,
+      leaseSafetyMarginMs: 20,
       onAccountingFailure: (notice) => expiredAckNotices.push(notice),
     });
     const expiredAckApp = createIngestApp({
@@ -1564,30 +1590,33 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
     const indexLockGate = new Promise<void>((resolve) => {
       releaseIndexLock = resolve;
     });
-    let indexLocked!: () => void;
-    const indexLockHeld = new Promise<void>((resolve) => {
+    let indexLocked!: (pid: number) => void;
+    const indexLockHeld = new Promise<number>((resolve) => {
       indexLocked = resolve;
     });
     const blocker = sql.begin(async (tx) => {
+      const [pidRow] = await tx<{ readonly pid: number }[]>`SELECT pg_backend_pid() AS pid`;
       await tx`
         SELECT event_id FROM quota.event_admission_index
         WHERE project_id = ${fixture.projectId} AND event_id = ${sharedEvent.id}::uuid
         FOR UPDATE
       `;
-      indexLocked();
+      indexLocked(pidRow?.pid ?? -1);
       await indexLockGate;
     });
-    await indexLockHeld;
+    const blockerPid = await indexLockHeld;
     const acquirePromise = reservationRepo.reserve({
       writeKeyId: fixture.writeKeyId,
       ...newIdentity,
       leaseMs: 200,
     });
+    await waitForBlockedWaiter(blockerPid);
     await sleep(320);
     releaseIndexLock();
     await blocker;
     const acquired = await acquirePromise;
     if (acquired.status !== 'reserved') throw new Error('Expected post-lock reservation');
+    expect(acquired.leaseDurationMs).toBe(200);
     expect(acquired.leaseExpiresAtMs).toBeGreaterThan(Date.now());
     await expect(
       reservationRepo.finishAttempt({
@@ -1615,21 +1644,23 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
     const takeoverGate = new Promise<void>((resolve) => {
       releaseTakeoverLock = resolve;
     });
-    let takeoverLocked!: () => void;
-    const takeoverLockHeld = new Promise<void>((resolve) => {
+    let takeoverLocked!: (pid: number) => void;
+    const takeoverLockHeld = new Promise<number>((resolve) => {
       takeoverLocked = resolve;
     });
     const takeoverBlocker = sql.begin(async (tx) => {
+      const [pidRow] = await tx<{ readonly pid: number }[]>`SELECT pg_backend_pid() AS pid`;
       await tx`
         SELECT event_id FROM quota.event_admission_index
         WHERE project_id = ${fixture.projectId} AND event_id = ${takeoverEvent.id}::uuid
         FOR UPDATE
       `;
-      takeoverLocked();
+      takeoverLocked(pidRow?.pid ?? -1);
       await takeoverGate;
     });
-    await takeoverLockHeld;
+    const takeoverBlockerPid = await takeoverLockHeld;
     const takeoverPromise = reserveWithIdentity(fixture, takeoverEnvelope, { leaseMs: 200 });
+    await waitForBlockedWaiter(takeoverBlockerPid);
     await sleep(320);
     releaseTakeoverLock();
     await takeoverBlocker;
@@ -1637,6 +1668,7 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
     if (takenOver.result.status !== 'reserved') throw new Error('Expected post-lock takeover');
     expect(takenOver.result.fence).toBe(2);
     expect(takenOver.result.takeover).toBe(true);
+    expect(takenOver.result.leaseDurationMs).toBe(200);
     expect(takenOver.result.leaseExpiresAtMs).toBeGreaterThan(Date.now());
     await expect(
       reservationRepo.finishAttempt({
@@ -1665,26 +1697,28 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
     const finishGate = new Promise<void>((resolve) => {
       releaseFinishLock = resolve;
     });
-    let finishLocked!: () => void;
-    const finishLockHeld = new Promise<void>((resolve) => {
+    let finishLocked!: (pid: number) => void;
+    const finishLockHeld = new Promise<number>((resolve) => {
       finishLocked = resolve;
     });
     const finishBlocker = sql.begin(async (tx) => {
+      const [pidRow] = await tx<{ readonly pid: number }[]>`SELECT pg_backend_pid() AS pid`;
       await tx`
         SELECT cycle_id FROM quota.admission_reservations
         WHERE cycle_id = ${finishOwner.cycleId}
         FOR UPDATE
       `;
-      finishLocked();
+      finishLocked(pidRow?.pid ?? -1);
       await finishGate;
     });
-    await finishLockHeld;
+    const finishBlockerPid = await finishLockHeld;
     const finishPromise = reservationRepo.finishAttempt({
       cycleId: finishOwner.cycleId,
       fence: 1,
       attemptToken: finishOwner.attemptToken,
       outcome: 'ack',
     });
+    await waitForBlockedWaiter(finishBlockerPid);
     await sleep(280);
     releaseFinishLock();
     await finishBlocker;
@@ -1978,6 +2012,238 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
       SELECT state FROM quota.admission_reservations WHERE cycle_id IN ${sql(cycleIds)}
     `;
     expect(stuckRows.every((row) => row.state === 'uncertain')).toBe(true);
+
+    // Bounded attempt fetching caps returned rows to the latest attemptLimit attempts.
+    const multiFenceEnvelope = makeEnvelope([
+      makeCustomEvent(nextEventId(), fixture.projectId, 'production', 'five_fences'),
+    ]);
+    let lastCycleId = 0;
+    for (let fence = 1; fence <= 5; fence += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- step through sequential lease takeovers.
+      const res = await reserveWithIdentity(fixture, multiFenceEnvelope, { leaseMs: 60 });
+      if (res.result.status !== 'reserved') throw new Error(`Expected fence ${String(fence)}`);
+      expect(res.result.fence).toBe(fence);
+      lastCycleId = res.result.cycleId;
+      if (fence < 5) {
+        // oxlint-disable-next-line no-await-in-loop -- wait for lease expiry before next fence takeover.
+        await sleep(100);
+      }
+    }
+    const boundedPage = await reconciliationRepo.listUnresolved({
+      limit: 10,
+      afterCycleId: lastCycleId - 1,
+      attemptLimit: 2,
+    });
+    const multiFenceItem = boundedPage.reservations.find((row) => row.cycleId === lastCycleId);
+    expect(multiFenceItem?.attemptsTruncated).toBe(true);
+    expect(multiFenceItem?.attempts.map((att) => att.fence)).toEqual([4, 5]);
+  }, 20_000);
+
+  it('aborts and rolls back without charging old month when UTC month rolls over during bucket or event-index lock waits (P1-1a)', async () => {
+    const fixture = await createFixture('month_rollover_lock_wait');
+    const [origPeriodDef] = await sql<{ readonly def: string }[]>`
+      SELECT pg_get_functiondef('quota.period_for(timestamptz)'::regprocedure) AS def
+    `;
+    if (!origPeriodDef?.def) {
+      throw new Error('Could not read original quota.period_for definition');
+    }
+
+    await sql`
+      CREATE TABLE public._test_quota_rollover_boundary (
+        singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+        offset_months integer NOT NULL DEFAULT 0
+      )
+    `;
+    await sql`INSERT INTO public._test_quota_rollover_boundary (singleton, offset_months) VALUES (true, 0)`;
+    await sql`GRANT SELECT ON public._test_quota_rollover_boundary TO spectro_quota_owner`;
+    await sql.begin(async (tx) => {
+      await tx.unsafe('SET LOCAL ROLE spectro_quota_owner');
+      await tx.unsafe(`
+        CREATE OR REPLACE FUNCTION quota.period_for(p_now timestamptz)
+        RETURNS timestamptz
+        LANGUAGE sql
+        VOLATILE
+        SET search_path = pg_catalog
+        AS $fn$
+          SELECT (
+            (
+              date_trunc('month', p_now AT TIME ZONE 'UTC')
+              + make_interval(
+                months => coalesce(
+                  (SELECT offset_months FROM public._test_quota_rollover_boundary WHERE singleton),
+                  0
+                )
+              )
+            ) AT TIME ZONE 'UTC'
+          );
+        $fn$;
+      `);
+    });
+
+    try {
+      const sharedEvent = makeCustomEvent(
+        nextEventId(),
+        fixture.projectId,
+        'production',
+        'rollover_seed',
+      );
+      const seed = await reserveWithIdentity(fixture, makeEnvelope([sharedEvent]), {
+        leaseMs: 5_000,
+      });
+      if (seed.result.status !== 'reserved') throw new Error('Expected seed reservation');
+      const month0Iso = new Date(seed.result.periodMs).toISOString();
+      await reservationRepo.finishAttempt({
+        cycleId: seed.result.cycleId,
+        fence: 1,
+        attemptToken: seed.result.attemptToken,
+        outcome: 'ack',
+      });
+
+      // Sub-case 1: month rolls over while blocked on admission_rate_buckets.
+      const [bucketBefore] = await sql<{ readonly tokens: string }[]>`
+        SELECT tokens::text AS tokens
+        FROM quota.admission_rate_buckets
+        WHERE scope_type = 'key' AND scope_id = ${fixture.writeKeyId} AND resource = 'bytes'
+      `;
+      const bucketEnv = makeEnvelope([
+        makeCustomEvent(nextEventId(), fixture.projectId, 'production', 'rollover_bucket'),
+      ]);
+      const bucketIdentity = await createQuotaSubmissionIdentity(custodyV1, {
+        projectId: fixture.projectId,
+        environment: fixture.environment,
+        envelope: bucketEnv,
+      });
+      let releaseBucket!: () => void;
+      const bucketGate = new Promise<void>((resolve) => {
+        releaseBucket = resolve;
+      });
+      let bucketLocked!: (pid: number) => void;
+      const bucketLockHeld = new Promise<number>((resolve) => {
+        bucketLocked = resolve;
+      });
+      const bucketBlocker = sql.begin(async (tx) => {
+        const [pidRow] = await tx<{ readonly pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+        await tx`
+          SELECT tokens FROM quota.admission_rate_buckets
+          WHERE scope_type = 'key' AND scope_id = ${fixture.writeKeyId} AND resource = 'bytes'
+          FOR UPDATE
+        `;
+        bucketLocked(pidRow?.pid ?? -1);
+        await bucketGate;
+      });
+      const bucketBlockerPid = await bucketLockHeld;
+      const bucketReservePromise = reservationRepo.reserve({
+        writeKeyId: fixture.writeKeyId,
+        ...bucketIdentity,
+        leaseMs: 5_000,
+      });
+      await waitForBlockedWaiter(bucketBlockerPid);
+      await sql`UPDATE public._test_quota_rollover_boundary SET offset_months = 1 WHERE singleton`;
+      releaseBucket();
+      await bucketBlocker;
+
+      await expect(bucketReservePromise).resolves.toEqual({ status: 'quota_unavailable' });
+      expect(await projectUsageEvents(fixture.projectId, month0Iso)).toBe(1);
+      const [bucketAfterAbort] = await sql<{ readonly tokens: string }[]>`
+        SELECT tokens::text AS tokens
+        FROM quota.admission_rate_buckets
+        WHERE scope_type = 'key' AND scope_id = ${fixture.writeKeyId} AND resource = 'bytes'
+      `;
+      expect(bucketAfterAbort?.tokens).toBe(bucketBefore?.tokens);
+      const [bucketReservations] = await sql<{ readonly count: number }[]>`
+        SELECT count(*)::int AS count
+        FROM quota.admission_reservations
+        WHERE project_id = ${fixture.projectId} AND submission_id = ${bucketIdentity.submissionId}
+      `;
+      expect(bucketReservations?.count).toBe(0);
+
+      // Immediate retry charges only the new UTC month (M+1).
+      const bucketRetry = await reservationRepo.reserve({
+        writeKeyId: fixture.writeKeyId,
+        ...bucketIdentity,
+        leaseMs: 5_000,
+      });
+      if (bucketRetry.status !== 'reserved') throw new Error('Expected retry reservation in M+1');
+      const month1Iso = new Date(bucketRetry.periodMs).toISOString();
+      expect(bucketRetry.periodMs).toBeGreaterThan(seed.result.periodMs);
+      expect(await projectUsageEvents(fixture.projectId, month0Iso)).toBe(1);
+      expect(await projectUsageEvents(fixture.projectId, month1Iso)).toBe(1);
+
+      // Sub-case 2: month rolls over while blocked on event_admission_index.
+      const indexSibling = makeCustomEvent(
+        nextEventId(),
+        fixture.projectId,
+        'production',
+        'rollover_index_sibling',
+      );
+      const indexEnv = makeEnvelope([sharedEvent, indexSibling]);
+      const indexIdentity = await createQuotaSubmissionIdentity(custodyV1, {
+        projectId: fixture.projectId,
+        environment: fixture.environment,
+        envelope: indexEnv,
+      });
+      let releaseIndex!: () => void;
+      const indexGate = new Promise<void>((resolve) => {
+        releaseIndex = resolve;
+      });
+      let indexLocked!: (pid: number) => void;
+      const indexLockHeld = new Promise<number>((resolve) => {
+        indexLocked = resolve;
+      });
+      const indexBlocker = sql.begin(async (tx) => {
+        const [pidRow] = await tx<{ readonly pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+        await tx`
+          SELECT event_id FROM quota.event_admission_index
+          WHERE project_id = ${fixture.projectId} AND event_id = ${sharedEvent.id}::uuid
+          FOR UPDATE
+        `;
+        indexLocked(pidRow?.pid ?? -1);
+        await indexGate;
+      });
+      const indexBlockerPid = await indexLockHeld;
+      const indexReservePromise = reservationRepo.reserve({
+        writeKeyId: fixture.writeKeyId,
+        ...indexIdentity,
+        leaseMs: 5_000,
+      });
+      await waitForBlockedWaiter(indexBlockerPid);
+      await sql`UPDATE public._test_quota_rollover_boundary SET offset_months = 2 WHERE singleton`;
+      releaseIndex();
+      await indexBlocker;
+
+      await expect(indexReservePromise).resolves.toEqual({ status: 'quota_unavailable' });
+      expect(await projectUsageEvents(fixture.projectId, month1Iso)).toBe(1);
+      const [indexReservations] = await sql<{ readonly count: number }[]>`
+        SELECT count(*)::int AS count
+        FROM quota.admission_reservations
+        WHERE project_id = ${fixture.projectId} AND submission_id = ${indexIdentity.submissionId}
+      `;
+      expect(indexReservations?.count).toBe(0);
+      const [siblingRows] = await sql<{ readonly count: number }[]>`
+        SELECT count(*)::int AS count
+        FROM quota.event_admission_index
+        WHERE project_id = ${fixture.projectId} AND event_id = ${indexSibling.id}::uuid
+      `;
+      expect(siblingRows?.count).toBe(0);
+
+      // Immediate retry reserves cleanly in M+2 leaving M+1 untouched.
+      const indexRetry = await reservationRepo.reserve({
+        writeKeyId: fixture.writeKeyId,
+        ...indexIdentity,
+        leaseMs: 5_000,
+      });
+      if (indexRetry.status !== 'reserved') throw new Error('Expected retry reservation in M+2');
+      const month2Iso = new Date(indexRetry.periodMs).toISOString();
+      expect(indexRetry.periodMs).toBeGreaterThan(bucketRetry.periodMs);
+      expect(await projectUsageEvents(fixture.projectId, month1Iso)).toBe(1);
+      expect(await projectUsageEvents(fixture.projectId, month2Iso)).toBe(2);
+    } finally {
+      await sql.begin(async (tx) => {
+        await tx.unsafe('SET LOCAL ROLE spectro_quota_owner');
+        await tx.unsafe(origPeriodDef.def);
+      });
+      await sql`DROP TABLE IF EXISTS public._test_quota_rollover_boundary`;
+    }
   }, 20_000);
 
   it('rejects fenced deliveries without EventAdmissionPort with zero writes, observations, or ACKs (P1-7)', async () => {
