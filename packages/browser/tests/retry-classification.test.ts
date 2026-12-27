@@ -354,25 +354,141 @@ describe('FetchTransport failure classification', () => {
     });
     expect(streamCancelSpy).toHaveBeenCalledOnce();
 
-    const badCodeTransport = new FetchTransport({
+    const unknownCodes = ['INVALID CODE WITH SPACES', 'spk_super_secret', 'custom_unlisted_code'];
+    for (const unknownCode of unknownCodes) {
+      const badCodeTransport = new FetchTransport({
+        endpoint: 'https://ingest.example',
+        apiKey: 'spk_secret',
+        fetch: vi.fn<typeof fetch>().mockResolvedValue(
+          new Response(JSON.stringify({ error: { code: unknownCode } }), {
+            status: 429,
+          }),
+        ),
+      });
+      // oxlint-disable-next-line no-await-in-loop -- exercise each unlisted error code sequentially.
+      await expect(badCodeTransport.send(sampleEnvelope)).rejects.toMatchObject({
+        status: 429,
+        code: undefined,
+        classification: 'retryable',
+        message: 'Spectro ingestion rejected the envelope with HTTP 429',
+      });
+    }
+  });
+
+  it('rejects malformed 202 accepted counts (zero, fractional, partial, excessive) as retryable invalid_response', async () => {
+    const firstItem = sampleEnvelope.items[0];
+    if (firstItem === undefined) throw new Error('Missing sample event');
+    const twoItemEnvelope: Envelope = {
+      ...sampleEnvelope,
+      items: [
+        firstItem,
+        {
+          type: 'event',
+          payload: {
+            ...firstItem.payload,
+            id: '01994f34-b106-79a3-9865-d835ac0347aa',
+          },
+        },
+      ],
+    };
+
+    for (const accepted of [0, 0.5, 1, 3]) {
+      const transport = new FetchTransport({
+        endpoint: 'https://ingest.example',
+        apiKey: 'spk_secret',
+        fetch: vi
+          .fn<typeof fetch>()
+          .mockResolvedValue(new Response(JSON.stringify({ accepted }), { status: 202 })),
+      });
+      // oxlint-disable-next-line no-await-in-loop -- test each malformed count independently.
+      await expect(transport.send(twoItemEnvelope)).rejects.toMatchObject({
+        status: 202,
+        code: 'invalid_response',
+        classification: 'retryable',
+      });
+    }
+  });
+
+  it('times out stalled error streams without awaiting cancel and skips non-streaming response.text()', async () => {
+    installFakeTimersWithRealImmediate();
+    const cancelSpy = vi.fn<() => Promise<void>>(() => new Promise(() => undefined));
+    const stalledStream = new ReadableStream({
+      pull() {
+        return new Promise(() => undefined);
+      },
+      cancel: cancelSpy,
+    });
+    const stalledTransport = new FetchTransport({
       endpoint: 'https://ingest.example',
       apiKey: 'spk_secret',
       fetch: vi.fn<typeof fetch>().mockResolvedValue(
-        new Response(JSON.stringify({ error: { code: 'INVALID CODE WITH SPACES' } }), {
+        new Response(stalledStream, {
           status: 429,
+          headers: { 'retry-after': '12' },
         }),
       ),
     });
-    await expect(badCodeTransport.send(sampleEnvelope)).rejects.toMatchObject({
+
+    const caughtPromise = stalledTransport.send(sampleEnvelope).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(caughtPromise).resolves.toMatchObject({
       status: 429,
       code: undefined,
-      classification: 'retryable',
+      retryAfterMs: 12_000,
+      classification: 'retryable_with_delay',
     });
+    expect(cancelSpy).toHaveBeenCalledOnce();
+
+    const textSpy = vi.fn<() => Promise<string>>(async () => '{"error":{"code":"rate_limited"}}');
+    const nonStreamingResponse = {
+      ok: false,
+      status: 503,
+      headers: new Headers({ 'retry-after': '9' }),
+      body: null,
+      text: textSpy,
+    } as unknown as Response;
+    const nonStreamingTransport = new FetchTransport({
+      endpoint: 'https://ingest.example',
+      apiKey: 'spk_secret',
+      fetch: vi.fn<typeof fetch>().mockResolvedValue(nonStreamingResponse),
+    });
+    await expect(nonStreamingTransport.send(sampleEnvelope)).rejects.toMatchObject({
+      status: 503,
+      code: undefined,
+      retryAfterMs: 9_000,
+      classification: 'retryable_with_delay',
+    });
+    expect(textSpy).not.toHaveBeenCalled();
+  });
+
+  it('type-checks SpectroTransportError legacy and cause overloads under strict TS7', () => {
+    const cause = new Error('root');
+    const errors = [
+      new SpectroTransportError(),
+      new SpectroTransportError('msg'),
+      new SpectroTransportError('msg', { cause }),
+      new SpectroTransportError('msg', {
+        cause,
+        status: 429,
+        code: 'rate_limited',
+        retryAfterMs: 2_000,
+        classification: 'retryable_with_delay',
+      }),
+    ];
+    expect(errors.map((error) => error.name)).toEqual([
+      'SpectroTransportError',
+      'SpectroTransportError',
+      'SpectroTransportError',
+      'SpectroTransportError',
+    ]);
   });
 });
 
 describe('BrowserClient retry scheduling and failure classes', () => {
-  it('honors 429 rate_limited Retry-After across all send lanes and adds jitter strictly after the bound', async () => {
+  it('honors 429 rate_limited Retry-After across all send lanes and adds strictly positive jitter', async () => {
     installFakeTimersWithRealImmediate();
     const { windowEvents, documentEvents, setVisibility } = installBrowserEnvironment();
     vi.stubGlobal('indexedDB', new IDBFactory());
@@ -429,8 +545,8 @@ describe('BrowserClient retry scheduling and failure classes', () => {
     const originalIds = calls[0]?.envelope.items.map((item) => item.payload.id);
     expect(JSON.stringify(calls[0]?.envelope)).not.toContain('secret-value');
 
-    // Jitter for 17,000 ms is floor(0.5 * min(max(ceil(17000*0.2), 250), 5000)) = floor(0.5 * 3400) = 1700 ms.
-    const expectedRetryAt = (calls[0]?.at ?? 0) + 17_000 + 1_700;
+    // Jitter for 17,000 ms is min(3400, floor(0.5 * 3400) + 1) = 1701 ms.
+    const expectedRetryAt = (calls[0]?.at ?? 0) + 17_000 + 1_701;
 
     // Exercise every send lane during the active cooldown:
     // - 5s periodic interval
@@ -462,7 +578,61 @@ describe('BrowserClient retry scheduling and failure classes', () => {
     expect(JSON.stringify(calls[1]?.envelope)).not.toContain('secret-value');
   });
 
-  it('honors 503 Retry-After and applies max(exponential backoff, Retry-After) with safe jitter clamping', async () => {
+  it('always applies strictly positive jitter (>= 1ms) for zero, near-zero, invalid, and max random samples', async () => {
+    for (const randomValue of [0, 1e-9, -1, Number.NaN, Number.POSITIVE_INFINITY, 1]) {
+      installFakeTimersWithRealImmediate();
+      installBrowserEnvironment();
+      vi.spyOn(Math, 'random').mockReturnValue(randomValue);
+      const callTimes: number[] = [];
+      let failedOnce = false;
+      const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, initOptions) => {
+        callTimes.push(Date.now());
+        if (!failedOnce) {
+          failedOnce = true;
+          return new Response(JSON.stringify({ error: { code: 'rate_limited' } }), {
+            status: 429,
+            headers: { 'retry-after': '10' },
+          });
+        }
+        const parsed = parseSentEnvelope(initOptions?.body);
+        return new Response(JSON.stringify({ accepted: parsed?.items.length ?? 0 }), {
+          status: 202,
+        });
+      });
+      const client = init({
+        projectId: 'prj_jitter',
+        environment: 'production',
+        endpoint: 'https://ingest.example',
+        apiKey: 'spk_test',
+        persistence: false,
+        fetch: fetchMock,
+        lifecycle: false,
+        errors: false,
+        interactions: false,
+        network: false,
+        performance: false,
+      });
+      client?.track('jitter_event');
+      // oxlint-disable-next-line no-await-in-loop -- isolate fake timers per random sample.
+      await client?.flush();
+      // oxlint-disable-next-line no-await-in-loop -- isolate fake timers per random sample.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(callTimes).toHaveLength(1);
+      const expectedJitter = randomValue === 1 ? 2_000 : 1;
+      // oxlint-disable-next-line no-await-in-loop -- isolate fake timers per random sample.
+      await vi.advanceTimersByTimeAsync(expectedJitter);
+      // oxlint-disable-next-line no-await-in-loop -- isolate fake timers per random sample.
+      await vi.waitFor(() => expect(callTimes).toHaveLength(2));
+      expect((callTimes[1] ?? 0) - (callTimes[0] ?? 0)).toBeGreaterThanOrEqual(10_001);
+      expect((callTimes[1] ?? 0) - (callTimes[0] ?? 0)).toBeLessThanOrEqual(12_000);
+      client?.destroy();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('blocks explicit flush() during headerless exponential backoff and server delay shorter than backoff, while online resets local backoff only', async () => {
     installFakeTimersWithRealImmediate();
     const { windowEvents } = installBrowserEnvironment();
     const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(-1);
@@ -505,24 +675,255 @@ describe('BrowserClient retry scheduling and failure classes', () => {
     });
 
     client?.track('backoff_test');
-    // Attempt 1 fails -> backoff 1s (next backoff 2s)
+    // Attempt 1 fails -> backoff 1s + 1ms jitter
     await client?.flush();
-    await vi.advanceTimersByTimeAsync(1_000);
-    // Attempt 2 fails -> backoff 2s (next backoff 4s)
-    await vi.advanceTimersByTimeAsync(2_000);
-    // Attempt 3 fails -> backoff 4s (next backoff 8s)
-    await vi.advanceTimersByTimeAsync(4_000);
+    await expect(client?.flush()).resolves.toEqual({ sent: 0, remaining: 1 });
+    await expect(client?.flush({ priority: 'immediate' })).resolves.toEqual({
+      sent: 0,
+      remaining: 1,
+    });
+    await expect(client?.flush({ keepalive: true })).resolves.toEqual({
+      sent: 0,
+      remaining: 1,
+    });
+    expect(callTimes).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_001);
+    // Attempt 2 fails -> backoff 2s + 1ms jitter
+    await vi.advanceTimersByTimeAsync(2_001);
+    // Attempt 3 fails -> backoff 4s + 1ms jitter
+    await vi.advanceTimersByTimeAsync(4_001);
     expect(callTimes).toHaveLength(4);
     const fourthAt = callTimes[3] ?? 0;
 
-    // Attempt 4 returned Retry-After: 2s, but exponential backoff is 8s, so max(8s, 2s) = 8s.
-    // random = NaN clamps to 0 jitter.
-    await vi.advanceTimersByTimeAsync(7_999);
+    // Attempt 4 returned Retry-After: 2s, but exponential backoff is 8s (+1ms jitter).
+    // Explicit flush and keepalive must both stay blocked until 8,001 ms.
+    await expect(client?.flush()).resolves.toEqual({ sent: 0, remaining: 1 });
+    await expect(client?.flush({ keepalive: true })).resolves.toEqual({
+      sent: 0,
+      remaining: 1,
+    });
+    await vi.advanceTimersByTimeAsync(8_000);
     windowEvents.dispatchEvent(new Event('pagehide'));
+    await expect(client?.flush()).resolves.toEqual({ sent: 0, remaining: 1 });
     expect(callTimes).toHaveLength(4);
     await vi.advanceTimersByTimeAsync(1);
     await vi.waitFor(() => expect(callTimes).toHaveLength(5));
-    expect((callTimes[4] ?? 0) - fourthAt).toBe(8_000);
+    expect((callTimes[4] ?? 0) - fourthAt).toBe(8_001);
+  });
+
+  it('lets online reset headerless local backoff without shortening an active server Retry-After', async () => {
+    installFakeTimersWithRealImmediate();
+    const { windowEvents } = installBrowserEnvironment();
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+
+    let attempt = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, initOptions) => {
+      attempt += 1;
+      if (attempt === 1) return new Response('{}', { status: 503 });
+      if (attempt === 2) {
+        return new Response(JSON.stringify({ error: { code: 'rate_limited' } }), {
+          status: 429,
+          headers: { 'retry-after': '5' },
+        });
+      }
+      const parsed = parseSentEnvelope(initOptions?.body);
+      return new Response(JSON.stringify({ accepted: parsed?.items.length ?? 0 }), {
+        status: 202,
+      });
+    });
+
+    const client = init({
+      projectId: 'prj_online_split',
+      environment: 'production',
+      endpoint: 'https://ingest.example',
+      apiKey: 'spk_test',
+      persistence: false,
+      fetch: fetchMock,
+      lifecycle: false,
+      errors: false,
+      interactions: false,
+      network: false,
+      performance: false,
+    });
+
+    client?.track('reconnect_split');
+    await client?.flush();
+    expect(attempt).toBe(1);
+    // Headerless 503 backoff is bypassed by online reconnect.
+    windowEvents.dispatchEvent(new Event('online'));
+    await vi.waitFor(() => expect(attempt).toBe(2));
+    // Active 429 Retry-After: 5s must NOT be cleared by online reconnect.
+    await vi.advanceTimersByTimeAsync(1_000);
+    windowEvents.dispatchEvent(new Event('online'));
+    await expect(client?.flush()).resolves.toEqual({ sent: 0, remaining: 1 });
+    expect(attempt).toBe(2);
+    await vi.advanceTimersByTimeAsync(4_001);
+    await vi.waitFor(() => expect(attempt).toBe(3));
+  });
+
+  it.each([429, 503])(
+    'persists HTTP %i Retry-After cooldown across SDK reload/reinit and clamps corrupted values',
+    async (status) => {
+      installFakeTimersWithRealImmediate();
+      const { windowEvents } = installBrowserEnvironment();
+      vi.stubGlobal('indexedDB', new IDBFactory());
+      vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+      vi.spyOn(Math, 'random').mockReturnValue(0);
+
+      const calls: number[] = [];
+      let failOnce = true;
+      const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, initOptions) => {
+        calls.push(Date.now());
+        if (failOnce) {
+          failOnce = false;
+          return new Response(
+            JSON.stringify({
+              error: { code: status === 429 ? 'rate_limited' : 'capacity_unavailable' },
+            }),
+            { status, headers: { 'retry-after': '10' } },
+          );
+        }
+        const parsed = parseSentEnvelope(initOptions?.body);
+        return new Response(JSON.stringify({ accepted: parsed?.items.length ?? 0 }), {
+          status: 202,
+        });
+      });
+
+      const sharedOptions = {
+        projectId: `prj_reload_${status}`,
+        environment: 'production',
+        endpoint: 'https://ingest.example',
+        apiKey: 'spk_test',
+        fetch: fetchMock,
+        lifecycle: false as const,
+        interactions: false as const,
+        network: false as const,
+        performance: false as const,
+      };
+      const activeFirst = init(sharedOptions);
+      dispatchRuntimeError(windowEvents, 'persisted_cooldown_error');
+      const firstFlush = activeFirst?.flush({ priority: 'immediate' });
+      await vi.advanceTimersByTimeAsync(50);
+      await expect(firstFlush).resolves.toEqual({
+        sent: 0,
+        remaining: 1,
+      });
+      expect(calls).toHaveLength(1);
+      activeFirst?.destroy();
+
+      // Reload/reinit immediately: restored urgent event must NOT fire before persisted cooldown.
+      const reloaded = init(sharedOptions);
+      await vi.advanceTimersByTimeAsync(150);
+      await expect(reloaded?.flush({ priority: 'immediate' })).resolves.toEqual({
+        sent: 0,
+        remaining: 1,
+      });
+      expect(calls).toHaveLength(1);
+
+      const expectedRetryAt = (calls[0] ?? 0) + 10_001;
+      await vi.advanceTimersByTimeAsync(Math.max(0, expectedRetryAt - Date.now() - 1));
+      expect(calls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(calls).toHaveLength(2));
+      expect((calls[1] ?? 0) - (calls[0] ?? 0)).toBeGreaterThanOrEqual(10_001);
+
+      // Verify corrupted/excessive stored cooldown is clamped to max bound (32d + 5s).
+      const outbox = new IndexedDbEventOutbox();
+      const now = Date.now();
+      await outbox.saveRetryNotBefore(
+        { projectId: sharedOptions.projectId, environment: sharedOptions.environment },
+        now + 365 * 24 * 60 * 60 * 1_000,
+      );
+      const loaded = await outbox.loadRetryNotBefore({
+        projectId: sharedOptions.projectId,
+        environment: sharedOptions.environment,
+      });
+      expect(loaded).toBeLessThanOrEqual(now + 32 * 24 * 60 * 60 * 1_000 + 5_000);
+      reloaded?.destroy();
+    },
+  );
+
+  it('preserves original 24-hour age when an evicted outbox event is re-saved on retry', async () => {
+    const startMs = Date.UTC(2026, 11, 27, 0, 0, 0);
+    installFakeTimersWithRealImmediate(startMs);
+    const { windowEvents } = installBrowserEnvironment();
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response('{}', { status: 503 }));
+    const scope = { projectId: 'prj_evict_age', environment: 'production' };
+    const client = init({
+      ...scope,
+      endpoint: 'https://ingest.example',
+      apiKey: 'spk_test',
+      persistence: { maxEvents: 2 },
+      fetch: fetchMock,
+      lifecycle: false,
+      interactions: false,
+      network: false,
+      performance: false,
+    });
+
+    // E1 is captured at t=0.
+    dispatchRuntimeError(windowEvents, 'e1_original');
+    await vi.advanceTimersByTimeAsync(150);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    // At t=10h, capture E2 and E3 to evict E1 from the 2-event outbox while E1 remains in memory.
+    vi.setSystemTime(startMs + 10 * 60 * 60 * 1_000);
+    dispatchRuntimeError(windowEvents, 'e2_evictor');
+    dispatchRuntimeError(windowEvents, 'e3_evictor');
+    await vi.advanceTimersByTimeAsync(150);
+    await vi.waitFor(async () => {
+      const afterEviction = await new IndexedDbEventOutbox({ maxEvents: 2 }).load(scope);
+      expect(afterEviction).toHaveLength(2);
+      expect(
+        afterEviction.some(
+          ({ event }) => event.type === 'error' && event.payload.message === 'e1_original',
+        ),
+      ).toBe(false);
+    });
+
+    // At t=20h, retry fails and re-saves E1 into IndexedDB; its storedAt must stay at t=0.
+    vi.setSystemTime(startMs + 20 * 60 * 60 * 1_000);
+    const retryFlush = client?.flush({ priority: 'immediate' });
+    await vi.advanceTimersByTimeAsync(50);
+    await retryFlush;
+    client?.destroy();
+
+    // Reload at t=24h+1ms: E1 must NOT survive past its original 24-hour age.
+    vi.setSystemTime(startMs + 24 * 60 * 60 * 1_000 + 1);
+    const reloaded = await new IndexedDbEventOutbox({ maxEvents: 2 }).load(scope);
+    expect(
+      reloaded.some(
+        ({ event }) => event.type === 'error' && event.payload.message === 'e1_original',
+      ),
+    ).toBe(false);
+
+    // Direct outbox save with resolveStoredAt proves evicted re-insertion preserves original timestamp:
+    // unexpired just before t=24h, expired at t=24h+1ms rather than reset to t=20h.
+    const evictedScope = { projectId: 'prj_evict_direct', environment: 'production' };
+    const directOutbox = new IndexedDbEventOutbox({ maxEvents: 2 });
+    const baseItem = sampleEnvelope.items[0];
+    if (baseItem === undefined) throw new Error('Missing sample event');
+    const dummyEvent = {
+      ...baseItem.payload,
+      type: 'error' as const,
+      name: 'runtime_error',
+      payload: { mechanism: 'runtime' as const, message: 'direct_e1', handled: false },
+    };
+    const originalTimestamp = startMs;
+    vi.setSystemTime(startMs + 20 * 60 * 60 * 1_000);
+    await directOutbox.save(
+      evictedScope,
+      [{ event: dummyEvent, priority: 'immediate', attempts: 1 }],
+      () => originalTimestamp,
+    );
+    vi.setSystemTime(startMs + 24 * 60 * 60 * 1_000 - 1);
+    await expect(directOutbox.load(evictedScope)).resolves.toHaveLength(1);
+    vi.setSystemTime(startMs + 24 * 60 * 60 * 1_000 + 1);
+    await expect(directOutbox.load(evictedScope)).resolves.toEqual([]);
   });
 
   it('caps timers at 60s on monthly Retry-After, never sends early, and expires outbox records after 24 hours', async () => {
@@ -596,9 +997,15 @@ describe('BrowserClient retry scheduling and failure classes', () => {
     ).resolves.toEqual([]);
   });
 
-  it.each([400, 401, 403, 409, 413])(
-    'removes only the rejected batch on permanent HTTP %i from memory and IndexedDB',
-    async (status) => {
+  it.each([
+    [400, 'invalid_envelope'],
+    [401, 'unauthorized'],
+    [403, 'origin_denied'],
+    [409, 'admission_conflict'],
+    [413, 'event_too_large'],
+  ] as const)(
+    'removes only the rejected batch on permanent HTTP %i (%s) from memory and IndexedDB',
+    async (status, code) => {
       const { windowEvents } = installBrowserEnvironment();
       vi.stubGlobal('indexedDB', new IDBFactory());
       vi.stubGlobal('IDBKeyRange', IDBKeyRange);
@@ -610,13 +1017,10 @@ describe('BrowserClient retry scheduling and failure classes', () => {
         const parsed = parseSentEnvelope(initOptions?.body);
         if (rejectFirst) {
           rejectFirst = false;
-          return new Response(
-            JSON.stringify({ error: { code: 'rejected_batch', message: 'DO_NOT_LEAK' } }),
-            {
-              status,
-              headers: { 'retry-after': '30' },
-            },
-          );
+          return new Response(JSON.stringify({ error: { code, message: 'DO_NOT_LEAK' } }), {
+            status,
+            headers: { 'retry-after': '30' },
+          });
         }
         if (parsed !== undefined) {
           deliveredIds.push(...parsed.items.map((item) => item.payload.id));
@@ -649,6 +1053,7 @@ describe('BrowserClient retry scheduling and failure classes', () => {
       });
       expect(errors).toHaveLength(1);
       expect(errors[0]).toBeInstanceOf(SpectroTransportError);
+      expect((errors[0] as SpectroTransportError).code).toBe(code);
       expect(errors[0]?.message).not.toContain('DO_NOT_LEAK');
       expect(errors[0]?.message).not.toContain('spk_secret');
       await expect(
@@ -665,6 +1070,7 @@ describe('BrowserClient retry scheduling and failure classes', () => {
     installBrowserEnvironment();
     vi.stubGlobal('indexedDB', new IDBFactory());
     vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    vi.spyOn(Math, 'random').mockReturnValue(0);
 
     const seen: Envelope[] = [];
     let attempt = 0;
@@ -699,11 +1105,17 @@ describe('BrowserClient retry scheduling and failure classes', () => {
     expect(secondId).toBeDefined();
 
     await expect(client?.flush()).resolves.toEqual({ sent: 0, remaining: 2 });
+    // Explicit flush during backoff stays gated.
     await expect(client?.flush()).resolves.toEqual({ sent: 0, remaining: 2 });
-    await expect(client?.flush()).resolves.toEqual({ sent: 0, remaining: 2 });
-    await expect(client?.flush()).resolves.toEqual({ sent: 2, remaining: 0 });
+    expect(seen).toHaveLength(1);
 
-    expect(seen).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(1_001);
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(2_001);
+    await vi.waitFor(() => expect(seen).toHaveLength(3));
+    await vi.advanceTimersByTimeAsync(4_001);
+    await vi.waitFor(() => expect(seen).toHaveLength(4));
+
     for (const envelope of seen) {
       expect(envelope.items.map((item) => item.payload.id)).toEqual([firstId, secondId]);
       expect(JSON.stringify(envelope)).not.toContain('secret');

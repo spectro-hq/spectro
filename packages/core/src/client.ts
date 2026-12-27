@@ -35,12 +35,19 @@ import type { Transport } from './transport.js';
 
 export interface SpectroClientRuntimeOptions {
   durableQueue?: DurableEventQueue;
+  beforeRestore?: () => Promise<void>;
+  saveDurable?: (
+    scope: EventQueueScope,
+    records: readonly QueuedEventRecord[],
+    resolveStoredAt: (eventId: string) => number | undefined,
+  ) => Promise<number>;
   canSend?: (options: FlushOptions) => boolean;
   maxEventAgeMs?: number;
   storedAt?: (eventId: string) => number | undefined;
   onImmediateEvent?: () => void;
   onBatchReady?: () => void;
-  onTransportFailure?: (error: unknown, options: FlushOptions) => void;
+  onTransportSuccess?: () => (() => Promise<void>) | void;
+  onTransportFailure?: (error: unknown, options: FlushOptions) => (() => Promise<void>) | void;
 }
 
 const BATCH_FLUSH_THRESHOLD = 50;
@@ -287,25 +294,34 @@ export class SpectroClient implements SpectroClientPublic {
 
     try {
       const result = await this.#transport.send(envelope, options);
+      if (
+        typeof result?.accepted !== 'number' ||
+        !Number.isSafeInteger(result.accepted) ||
+        result.accepted !== records.length
+      ) {
+        throw new SpectroTransportError('Spectro ingestion returned an invalid response', {
+          code: 'invalid_response',
+          classification: 'retryable',
+        });
+      }
       const recordIds = records.map(({ event }) => event.id);
       this.#queue.acknowledge(recordIds);
-      await this.#runtime.durableQueue
-        ?.remove(this.#scope, recordIds)
-        .catch((error: unknown) => this.#report(error));
+      const successPersist = this.#runtime.onTransportSuccess?.();
+      await this.#removePersisted(recordIds);
+      if (successPersist !== undefined) {
+        await this.#enqueuePersistence(successPersist);
+      }
       return { sent: result.accepted, remaining: this.#queue.size };
     } catch (error) {
       const isPermanent =
         error instanceof SpectroTransportError && error.classification === 'permanent';
       if (isPermanent) {
-        this.#queue.discard(records.map(({ event }) => event.id));
+        const recordIds = records.map(({ event }) => event.id);
+        this.#queue.discard(recordIds);
         const immediateIds = records
           .filter(({ priority }) => priority === 'immediate')
           .map(({ event }) => event.id);
-        if (immediateIds.length > 0) {
-          await this.#runtime.durableQueue
-            ?.remove(this.#scope, immediateIds)
-            .catch((removeError: unknown) => this.#report(removeError));
-        }
+        await this.#removePersisted(immediateIds);
         this.#report(error);
         return { sent: 0, remaining: this.#queue.size };
       }
@@ -317,12 +333,16 @@ export class SpectroClient implements SpectroClientPublic {
         );
       }
       this.#persist(failure.retried.filter(({ priority }) => priority === 'immediate'));
-      this.#removePersisted(
+      void this.#removePersisted(
         failure.droppedRecords
           .filter(({ priority }) => priority === 'immediate')
           .map(({ event }) => event.id),
       );
-      this.#runtime.onTransportFailure?.(error, options);
+      const failurePersist = this.#runtime.onTransportFailure?.(error, options);
+      if (failurePersist !== undefined) {
+        void this.#enqueuePersistence(failurePersist);
+      }
+      await this.#persistenceWrites;
       this.#report(error);
       return { sent: 0, remaining: this.#queue.size };
     }
@@ -331,6 +351,11 @@ export class SpectroClient implements SpectroClientPublic {
   async #restoreQueue(): Promise<void> {
     const durableQueue = this.#runtime.durableQueue;
     if (durableQueue === undefined) return;
+    try {
+      await this.#runtime.beforeRestore?.();
+    } catch (error) {
+      this.#report(error);
+    }
     try {
       const records = await durableQueue.load(this.#scope);
       const valid = records.filter(({ event }) => {
@@ -357,32 +382,43 @@ export class SpectroClient implements SpectroClientPublic {
     }
   }
 
+  #enqueuePersistence(operation: () => Promise<void>): Promise<void> {
+    this.#persistenceWrites = this.#persistenceWrites
+      .then(async () => {
+        await this.#ready;
+        await operation();
+      })
+      .catch((error: unknown) => this.#report(error));
+    return this.#persistenceWrites;
+  }
+
   #persist(records: readonly QueuedEventRecord[]): void {
     const durableQueue = this.#runtime.durableQueue;
     if (durableQueue === undefined || records.length === 0) return;
-    this.#persistenceWrites = this.#persistenceWrites
-      .then(async () => {
-        await this.#ready;
-        const dropped = await durableQueue.save(this.#scope, records);
-        if (dropped > 0) {
-          this.#report(
-            new Error(`Spectro persistent outbox dropped ${dropped} event(s) at capacity`),
-          );
-        }
-      })
-      .catch((error: unknown) => this.#report(error));
+    const queuedAtById = new Map<string, number>();
+    for (const record of records) {
+      const queuedAt = this.#queue.getQueuedAt(record.event.id);
+      if (queuedAt !== undefined) queuedAtById.set(record.event.id, queuedAt);
+    }
+    const saveDurable = this.#runtime.saveDurable;
+    void this.#enqueuePersistence(async () => {
+      const dropped =
+        saveDurable !== undefined
+          ? await saveDurable(this.#scope, records, (eventId) => queuedAtById.get(eventId))
+          : await durableQueue.save(this.#scope, records);
+      if (dropped > 0) {
+        this.#report(
+          new Error(`Spectro persistent outbox dropped ${dropped} event(s) at capacity`),
+        );
+      }
+    });
   }
 
-  #removePersisted(eventIds: readonly string[]): void {
-    if (eventIds.length === 0) return;
+  #removePersisted(eventIds: readonly string[]): Promise<void> {
+    if (eventIds.length === 0) return Promise.resolve();
     const durableQueue = this.#runtime.durableQueue;
-    if (durableQueue === undefined) return;
-    this.#persistenceWrites = this.#persistenceWrites
-      .then(async () => {
-        await this.#ready;
-        await durableQueue.remove(this.#scope, eventIds);
-      })
-      .catch((error: unknown) => this.#report(error));
+    if (durableQueue === undefined) return Promise.resolve();
+    return this.#enqueuePersistence(() => durableQueue.remove(this.#scope, eventIds));
   }
 
   #report(error: unknown): void {

@@ -525,4 +525,191 @@ describe('SpectroClient', () => {
     expect(durableQueue.records).toEqual([]);
     expect(errors.some((error) => error.message.includes('dropped 1 expired event(s)'))).toBe(true);
   });
+
+  it('supports legacy SpectroTransportError constructor forms including cause', () => {
+    const rootCause = new TypeError('socket closed');
+    const empty = new SpectroTransportError();
+    expect(empty.name).toBe('SpectroTransportError');
+    expect(empty.message).toBe('');
+    expect(empty.classification).toBe('retryable');
+    expect(empty.cause).toBeUndefined();
+
+    const messageOnly = new SpectroTransportError('failed');
+    expect(messageOnly.message).toBe('failed');
+    expect(messageOnly.classification).toBe('retryable');
+    expect('cause' in messageOnly).toBe(false);
+
+    const withCause = new SpectroTransportError('network down', { cause: rootCause });
+    expect(withCause.message).toBe('network down');
+    expect(withCause.cause).toBe(rootCause);
+    expect(withCause.classification).toBe('retryable');
+
+    const withAll = new SpectroTransportError('rate limited', {
+      cause: rootCause,
+      status: 429,
+      code: 'rate_limited',
+      retryAfterMs: 5_000,
+      classification: 'retryable_with_delay',
+      scope: 'project',
+      window: 'burst',
+      resource: 'events',
+    });
+    expect(withAll).toMatchObject({
+      cause: rootCause,
+      status: 429,
+      code: 'rate_limited',
+      retryAfterMs: 5_000,
+      classification: 'retryable_with_delay',
+      scope: 'project',
+      window: 'burst',
+      resource: 'events',
+    });
+  });
+
+  it.each([0, 0.5, 1, 3])(
+    'treats malformed accepted count %s for a 2-event batch as retryable invalid_response',
+    async (accepted) => {
+      const errors: Error[] = [];
+      const durableQueue = new MemoryDurableQueue();
+      const transport: Transport = {
+        async send() {
+          return { accepted };
+        },
+      };
+      const client = new SpectroClient(
+        {
+          projectId: 'prj_checkout',
+          apiKey: 'sp_local_dev',
+          environment: 'production',
+          endpoint: 'http://localhost:4401',
+          onError: (error) => errors.push(error),
+        },
+        transport,
+        { durableQueue },
+      );
+
+      client.capture(
+        {
+          type: 'error',
+          name: 'runtime_error',
+          payload: { mechanism: 'runtime', message: 'one', handled: false },
+        },
+        { priority: 'immediate' },
+      );
+      client.capture(
+        {
+          type: 'error',
+          name: 'runtime_error',
+          payload: { mechanism: 'runtime', message: 'two', handled: false },
+        },
+        { priority: 'immediate' },
+      );
+
+      await expect(client.flush({ priority: 'immediate' })).resolves.toEqual({
+        sent: 0,
+        remaining: 2,
+      });
+      expect(durableQueue.records).toHaveLength(2);
+      expect(errors[0]).toBeInstanceOf(SpectroTransportError);
+      expect((errors[0] as SpectroTransportError).code).toBe('invalid_response');
+      expect((errors[0] as SpectroTransportError).classification).toBe('retryable');
+    },
+  );
+
+  it('serializes permanent rejection removals after deferred durable saves without resurrection', async () => {
+    const records: QueuedEventRecord[] = [];
+    const order: string[] = [];
+    let releaseFirstSave!: () => void;
+    let firstSaveDeferred = true;
+    const firstSaveGate = new Promise<void>((resolve) => {
+      releaseFirstSave = resolve;
+    });
+    const durableQueue: DurableEventQueue = {
+      async load() {
+        return records;
+      },
+      async save(_scope, incoming) {
+        const ids = incoming.map(({ event }) => event.id);
+        order.push(`save:start:${ids.join(',')}`);
+        if (firstSaveDeferred) {
+          firstSaveDeferred = false;
+          await firstSaveGate;
+        }
+        for (const item of incoming) {
+          const existingIndex = records.findIndex(({ event }) => event.id === item.event.id);
+          if (existingIndex >= 0) records.splice(existingIndex, 1);
+          records.push(item);
+        }
+        order.push(`save:done:${ids.join(',')}`);
+        return 0;
+      },
+      async remove(_scope, eventIds) {
+        order.push(`remove:${eventIds.join(',')}`);
+        for (const id of eventIds) {
+          const index = records.findIndex(({ event }) => event.id === id);
+          if (index >= 0) records.splice(index, 1);
+        }
+      },
+    };
+
+    let releaseTransport!: () => void;
+    const transportGate = new Promise<void>((resolve) => {
+      releaseTransport = resolve;
+    });
+    const transport: Transport = {
+      async send() {
+        await transportGate;
+        throw new SpectroTransportError('rejected', {
+          status: 400,
+          code: 'invalid_envelope',
+          classification: 'permanent',
+        });
+      },
+    };
+
+    const client = new SpectroClient(
+      {
+        projectId: 'prj_checkout',
+        apiKey: 'sp_local_dev',
+        environment: 'production',
+        endpoint: 'http://localhost:4401',
+      },
+      transport,
+      { durableQueue },
+    );
+
+    const rejectedId = client.capture(
+      {
+        type: 'error',
+        name: 'runtime_error',
+        payload: { mechanism: 'runtime', message: 'rejected', handled: false },
+      },
+      { priority: 'immediate' },
+    );
+    expect(rejectedId).toBeDefined();
+
+    // Start flush while first save is still deferred.
+    const flushPromise = client.flush({ priority: 'immediate' });
+    await Promise.resolve();
+    releaseFirstSave();
+    // Wait until transport is in flight, then capture a second urgent event concurrently.
+    await vi.waitFor(() => expect(order).toContain(`save:done:${rejectedId}`));
+    const keptId = client.capture(
+      {
+        type: 'error',
+        name: 'runtime_error',
+        payload: { mechanism: 'runtime', message: 'kept', handled: false },
+      },
+      { priority: 'immediate' },
+    );
+    expect(keptId).toBeDefined();
+    releaseTransport();
+
+    await expect(flushPromise).resolves.toEqual({ sent: 0, remaining: 1 });
+    expect(records.map(({ event }) => event.id)).toEqual([keptId]);
+    const keptSaveDone = order.indexOf(`save:done:${keptId}`);
+    const rejectedRemove = order.indexOf(`remove:${rejectedId}`);
+    expect(keptSaveDone).toBeGreaterThanOrEqual(0);
+    expect(rejectedRemove).toBeGreaterThan(keptSaveDone);
+  });
 });

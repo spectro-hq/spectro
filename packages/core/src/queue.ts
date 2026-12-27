@@ -236,6 +236,10 @@ export class EventQueue {
     return { dropped: droppedRecords.length, droppedRecords };
   }
 
+  getQueuedAt(eventId: string): number | undefined {
+    return this.#queuedAtById.get(eventId);
+  }
+
   get size(): number {
     return this.#events.length;
   }

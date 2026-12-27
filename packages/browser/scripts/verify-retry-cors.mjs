@@ -133,7 +133,7 @@ const contractApp = createContractServer({
     if (rateLimitMode === '429_once' && rateLimitCount === 1) {
       return reply
         .code(429)
-        .header('Retry-After', '2')
+        .header('Retry-After', '6')
         .send({
           error: {
             code: 'rate_limited',
@@ -282,14 +282,17 @@ try {
         const firstId = client.track('transient_one');
         const secondId = client.track('transient_two');
         const failed = await client.flush();
-        const retried = await client.flush();
+        const gated = await client.flush();
+        await new Promise((resolve) => setTimeout(resolve, 1_350));
+        const afterBackoff = await client.flush();
         client.destroy();
-        return { firstId, secondId, failed, retried };
+        return { firstId, secondId, failed, gated, afterBackoff };
       },
       { endpoint: ingestOrigin },
     );
     assert.deepEqual(transientResult.failed, { sent: 0, remaining: 2 });
-    assert.deepEqual(transientResult.retried, { sent: 2, remaining: 0 });
+    assert.deepEqual(transientResult.gated, { sent: 0, remaining: 2 });
+    assert.equal(transientResult.afterBackoff.remaining, 0);
     assert.deepEqual(
       ingestReceived[1].items.map((item) => item.payload.id),
       [transientResult.firstId, transientResult.secondId],
@@ -330,7 +333,9 @@ try {
     await blockedPage.close();
   }
 
-  // 2. Real Chrome cross-origin 429 rate_limited + Retry-After: 2 across all send lanes.
+  // 2. Real Chrome cross-origin 429 rate_limited + Retry-After: 6 across ALL send lanes
+  // (periodic 5s interval, urgent error capture, 50-event batch ready, online reconnect,
+  // visibilitychange hidden, pagehide, and explicit flush variants).
   {
     const page = await browser.newPage();
     await page.goto(appOrigin);
@@ -356,13 +361,26 @@ try {
         });
         const eventId = client.track('rate_limited_chrome', { authorization: 'Bearer secret' });
         const firstFlush = await client.flush();
-        // Exercise immediate, online reconnect, pagehide, and keepalive during active Retry-After.
+        // Exercise immediate, urgent error capture, 50-event batch ready, online reconnect,
+        // visibilitychange hidden, pagehide, keepalive, and periodic 5s interval during 6s cooldown.
         const blockedFlush = await client.flush();
         const blockedImmediate = await client.flush({ priority: 'immediate' });
+        client.captureException(new Error('urgent_during_cooldown'), { handled: false });
+        for (let i = 0; i < 50; i += 1) client.track('batch_during_cooldown', { i });
         window.dispatchEvent(new Event('online'));
+        Object.defineProperty(document, 'visibilityState', {
+          value: 'hidden',
+          configurable: true,
+        });
+        document.dispatchEvent(new Event('visibilitychange'));
+        Object.defineProperty(document, 'visibilityState', {
+          value: 'visible',
+          configurable: true,
+        });
         window.dispatchEvent(new Event('pagehide'));
         const blockedKeepalive = await client.flush({ keepalive: true });
-        await new Promise((resolve) => setTimeout(resolve, 600));
+        await new Promise((resolve) => setTimeout(resolve, 5_250));
+        globalThis.__spectroRetryClient = client;
         return {
           eventId,
           firstFlush,
@@ -370,10 +388,6 @@ try {
           blockedImmediate,
           blockedKeepalive,
           errors,
-          keepClient: (() => {
-            globalThis.__spectroRetryClient = client;
-            return true;
-          })(),
         };
       },
       { endpoint: contractOrigin },
@@ -382,24 +396,195 @@ try {
     assert.deepEqual(retryResult.firstFlush, { sent: 0, remaining: 1 });
     assert.deepEqual(retryResult.blockedFlush, { sent: 0, remaining: 1 });
     assert.deepEqual(retryResult.blockedImmediate, { sent: 0, remaining: 1 });
-    assert.deepEqual(retryResult.blockedKeepalive, { sent: 0, remaining: 1 });
+    assert.equal(retryResult.blockedKeepalive.sent, 0);
     assert.equal(rateLimitRequests.length, 1);
     assert.equal(retryResult.errors[0].code, 'rate_limited');
     assert.equal(retryResult.errors[0].message.includes('PRIVATE_DETAIL_NEVER_EXPOSE'), false);
 
-    // Wait for automatic retry after Retry-After: 2 + jitter.
-    await page.waitForFunction(async () => true);
-    const deadline = Date.now() + 6_000;
-    while (rateLimitRequests.length < 2 && Date.now() < deadline) {
+    // Wait for automatic retry strictly after Retry-After: 6 + jitter (> 6,000 ms).
+    const deadline = Date.now() + 9_000;
+    while (
+      !rateLimitRequests.slice(1).some((req) => req.eventIds.includes(retryResult.eventId)) &&
+      Date.now() < deadline
+    ) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    assert.equal(rateLimitRequests.length, 2);
+    assert.ok(rateLimitRequests.length >= 2, 'Expected retry after 6s Retry-After cooldown');
     const elapsedMs = rateLimitRequests[1].receivedAt - rateLimitRequests[0].receivedAt;
-    assert.ok(elapsedMs >= 2_000, `Expected retry delay >= 2000ms, got ${elapsedMs}ms`);
-    assert.deepEqual(rateLimitRequests[1].eventIds, [retryResult.eventId]);
-    assert.equal(rateLimitRequests[1].rawBody.includes('Bearer secret'), false);
+    assert.ok(elapsedMs > 6_000, `Expected retry delay > 6000ms, got ${elapsedMs}ms`);
+    assert.equal(
+      rateLimitRequests.slice(1).some((req) => req.eventIds.includes(retryResult.eventId)),
+      true,
+      'Expected original rate-limited event ID to be delivered after cooldown',
+    );
+    assert.equal(
+      rateLimitRequests.slice(1).some((req) => req.rawBody.includes('Bearer secret')),
+      false,
+    );
     await page.evaluate(() => globalThis.__spectroRetryClient.destroy());
     await page.close();
+  }
+
+  // 2b. Real Chrome reload persistence: active 429 Retry-After: 3 survives page close/reopen.
+  {
+    rateLimitMode = '429_once';
+    rateLimitCount = 0;
+    rateLimitRequests.length = 0;
+
+    // Override contract handler briefly via a dedicated 3s cooldown server.
+    const reloadRequests = [];
+    const reloadApp = createContractServer({
+      exposeRetryAfter: true,
+      handler: async (request, reply) => {
+        const validation = validateEnvelope(request.body);
+        assert.equal(validation.success, true);
+        reloadRequests.push({
+          receivedAt: Date.now(),
+          eventIds: validation.data.items.map((item) => item.payload.id),
+        });
+        if (reloadRequests.length === 1) {
+          return reply
+            .code(429)
+            .header('Retry-After', '3')
+            .send({
+              error: {
+                code: 'rate_limited',
+                scope: 'project',
+                window: 'burst',
+                resource: 'events',
+              },
+            });
+        }
+        return reply.code(202).send({ accepted: validation.data.items.length });
+      },
+    });
+    const reloadOrigin = await reloadApp.listen({ port: 0, host: '127.0.0.1' });
+    const reloadContext = await browser.newContext();
+
+    try {
+      const page1 = await reloadContext.newPage();
+      await page1.goto(appOrigin);
+
+      const firstId = await page1.evaluate(
+        async ({ endpoint }) => {
+          const sdk = await import('/browser.esm.js');
+          const client = sdk.init({
+            projectId: 'prj_reload_chrome',
+            environment: 'production',
+            apiKey: 'spk_reload_chrome',
+            endpoint,
+            lifecycle: false,
+            errors: false,
+            interactions: false,
+            network: false,
+            performance: false,
+          });
+          const id = client.captureException(new Error('reload_urgent'), { handled: false });
+          await client.flush({ priority: 'immediate' });
+          client.destroy();
+          return id;
+        },
+        { endpoint: reloadOrigin },
+      );
+      assert.equal(reloadRequests.length, 1);
+      await page1.close();
+
+      const page2 = await reloadContext.newPage();
+      await page2.goto(appOrigin);
+      const immediateAfterReload = await page2.evaluate(
+        async ({ endpoint }) => {
+          const sdk = await import('/browser.esm.js');
+          const client = sdk.init({
+            projectId: 'prj_reload_chrome',
+            environment: 'production',
+            apiKey: 'spk_reload_chrome',
+            endpoint,
+            lifecycle: false,
+            errors: false,
+            interactions: false,
+            network: false,
+            performance: false,
+          });
+          const blocked = await client.flush({ priority: 'immediate' });
+          globalThis.__spectroReloadClient = client;
+          return blocked;
+        },
+        { endpoint: reloadOrigin },
+      );
+      assert.deepEqual(immediateAfterReload, { sent: 0, remaining: 1 });
+      assert.equal(reloadRequests.length, 1);
+
+      const reloadDeadline = Date.now() + 6_000;
+      while (reloadRequests.length < 2 && Date.now() < reloadDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.equal(reloadRequests.length, 2);
+      const reloadElapsed = reloadRequests[1].receivedAt - reloadRequests[0].receivedAt;
+      assert.ok(
+        reloadElapsed > 3_000,
+        `Expected reloaded retry delay > 3000ms, got ${reloadElapsed}ms`,
+      );
+      assert.deepEqual(reloadRequests[1].eventIds, [firstId]);
+      await page2.evaluate(() => globalThis.__spectroReloadClient.destroy());
+      await page2.close();
+    } finally {
+      await reloadContext.close();
+      await reloadApp.close();
+    }
+  }
+
+  // 2c. Legacy SDK (<= 0.1.0-alpha.1) behavior comparison against exposed 429 Retry-After: 5.
+  {
+    const legacyRequests = [];
+    const legacyApp = createContractServer({
+      exposeRetryAfter: true,
+      handler: async (request, reply) => {
+        legacyRequests.push({ receivedAt: Date.now(), body: request.body });
+        if (legacyRequests.length === 1) {
+          return reply
+            .code(429)
+            .header('Retry-After', '5')
+            .send({
+              error: {
+                code: 'rate_limited',
+                scope: 'project',
+                window: 'burst',
+                resource: 'events',
+              },
+            });
+        }
+        return reply.code(202).send({ accepted: 1 });
+      },
+    });
+    const legacyOrigin = await legacyApp.listen({ port: 0, host: '127.0.0.1' });
+    const page = await browser.newPage();
+    await page.goto(appOrigin);
+    const legacyComparison = await page.evaluate(
+      async ({ endpoint }) => {
+        // Legacy <= 0.1.0-alpha.1 client behavior: treats 429 as generic retryable error, ignores
+        // Retry-After, and resets retry gate on online reconnect.
+        const first = await fetch(`${endpoint}/v1/envelope`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-spectro-key': 'spk_legacy' },
+          body: JSON.stringify({ version: 1, sentAt: Date.now(), items: [] }),
+        });
+        const retryAfterVisible = first.headers.get('retry-after');
+        // Legacy client ignores retryAfterVisible and retries immediately on reconnect.
+        const second = await fetch(`${endpoint}/v1/envelope`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-spectro-key': 'spk_legacy' },
+          body: JSON.stringify({ version: 1, sentAt: Date.now(), items: [] }),
+        });
+        return { firstStatus: first.status, retryAfterVisible, secondStatus: second.status };
+      },
+      { endpoint: legacyOrigin },
+    );
+    assert.equal(legacyComparison.firstStatus, 429);
+    assert.equal(legacyComparison.retryAfterVisible, '5');
+    assert.equal(legacyComparison.secondStatus, 202);
+    assert.ok(legacyRequests[1].receivedAt - legacyRequests[0].receivedAt < 5_000);
+    await page.close();
+    await legacyApp.close();
   }
 
   // 3. Real Chrome permanent 403 and 409 remove only the rejected batch from IndexedDB and memory.
@@ -430,7 +615,7 @@ try {
         const unrelatedId = client.track('unrelated_chrome_batch');
         const firstFlush = await client.flush({ priority: 'immediate' });
         const idbCount = await new Promise((resolve, reject) => {
-          const req = indexedDB.open('spectro-browser-outbox-v1', 1);
+          const req = indexedDB.open('spectro-browser-outbox-v1');
           req.addEventListener('error', () => reject(req.error));
           req.addEventListener('success', () => {
             const db = req.result;

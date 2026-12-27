@@ -20,8 +20,28 @@ export interface FetchTransportOptions {
 
 const MAX_RETRY_AFTER_MS = 32 * 24 * 60 * 60 * 1_000;
 const MAX_ERROR_BODY_BYTES = 4_096;
+const ERROR_BODY_READ_TIMEOUT_MS = 250;
 const PERMANENT_STATUS_CODES = new Set([400, 401, 403, 409, 413]);
-const ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+const ALLOWED_INGEST_ERROR_CODES: ReadonlySet<string> = new Set([
+  'unauthorized',
+  'authorization_unavailable',
+  'origin_denied',
+  'invalid_nesting',
+  'envelope_too_large',
+  'invalid_envelope',
+  'event_too_large',
+  'project_scope_mismatch',
+  'admission_unavailable',
+  'rate_limited',
+  'admission_conflict',
+  'admission_in_progress',
+  'quota_unavailable',
+  'capacity_unavailable',
+  'duplicate_event_id',
+  'invalid_request',
+  'permission_denied',
+  'key_unavailable',
+]);
 const DELTA_SECONDS_PATTERN = /^\d{1,12}$/;
 const HTTP_DATE_PATTERN =
   /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
@@ -103,38 +123,60 @@ export function parseRetryAfterMs(
   return Math.min(Math.ceil(deltaMs), MAX_RETRY_AFTER_MS);
 }
 
-async function readBoundedText(response: Response, maxBytes: number): Promise<string | undefined> {
+function cancelStreamBestEffort(target: { cancel?: () => Promise<void> } | null | undefined): void {
+  if (target === null || target === undefined || typeof target.cancel !== 'function') return;
+  try {
+    void Promise.resolve(target.cancel()).catch(() => undefined);
+  } catch {
+    // Stream cancellation is strictly best-effort.
+  }
+}
+
+async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+  timeoutMs = ERROR_BODY_READ_TIMEOUT_MS,
+): Promise<string | undefined> {
   try {
     const contentLengthHeader =
       typeof response.headers?.get === 'function' ? response.headers.get('content-length') : null;
     if (contentLengthHeader !== null) {
       const contentLength = Number(contentLengthHeader.trim());
       if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-        await response.body?.cancel().catch(() => undefined);
+        cancelStreamBestEffort(response.body);
         return undefined;
       }
     }
 
-    if (response.body !== null && typeof response.body?.getReader === 'function') {
-      const reader = response.body.getReader();
+    if (response.body === null || typeof response.body.getReader !== 'function') {
+      return undefined;
+    }
+
+    const reader = response.body.getReader();
+    let settled = false;
+    let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+
+    const readAll = async (): Promise<string | undefined> => {
       const chunks: Uint8Array[] = [];
       let totalBytes = 0;
-      let exceeded = false;
-      for (;;) {
-        // oxlint-disable-next-line no-await-in-loop -- stream chunks arrive sequentially.
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        totalBytes += chunk.value.byteLength;
-        if (totalBytes > maxBytes) {
-          exceeded = true;
-          break;
+      try {
+        for (;;) {
+          if (settled) return undefined;
+          // oxlint-disable-next-line no-await-in-loop -- stream chunks arrive sequentially.
+          const chunk = await reader.read();
+          if (settled || chunk.done) break;
+          if (!(chunk.value instanceof Uint8Array)) return undefined;
+          totalBytes += chunk.value.byteLength;
+          if (totalBytes > maxBytes) {
+            cancelStreamBestEffort(reader);
+            return undefined;
+          }
+          chunks.push(chunk.value);
         }
-        chunks.push(chunk.value);
-      }
-      if (exceeded) {
-        await reader.cancel().catch(() => undefined);
+      } catch {
         return undefined;
       }
+      if (settled) return undefined;
       const combined = new Uint8Array(totalBytes);
       let offset = 0;
       for (const chunk of chunks) {
@@ -142,17 +184,25 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
         offset += chunk.byteLength;
       }
       return new TextDecoder().decode(combined);
-    }
+    };
 
-    if (typeof response.text === 'function') {
-      const text = await response.text();
-      if (new TextEncoder().encode(text).byteLength > maxBytes) return undefined;
-      return text;
+    const timeout = new Promise<undefined>((resolve) => {
+      timer = globalThis.setTimeout(() => {
+        settled = true;
+        cancelStreamBestEffort(reader);
+        resolve(undefined);
+      }, timeoutMs);
+    });
+
+    try {
+      return await Promise.race([readAll(), timeout]);
+    } finally {
+      settled = true;
+      if (timer !== undefined) globalThis.clearTimeout(timer);
     }
   } catch {
     return undefined;
   }
-  return undefined;
 }
 
 function parseErrorMetadata(text: string | undefined): ParsedErrorMetadata {
@@ -164,7 +214,7 @@ function parseErrorMetadata(text: string | undefined): ParsedErrorMetadata {
     if (!isPlainRecord(error)) return {};
 
     const code =
-      typeof error.code === 'string' && ERROR_CODE_PATTERN.test(error.code)
+      typeof error.code === 'string' && ALLOWED_INGEST_ERROR_CODES.has(error.code)
         ? error.code
         : undefined;
     const scope: TransportErrorScope | undefined =
@@ -276,8 +326,8 @@ export class FetchTransport implements Transport {
     if (
       !isPlainRecord(body) ||
       typeof body.accepted !== 'number' ||
-      !Number.isFinite(body.accepted) ||
-      body.accepted < 0
+      !Number.isSafeInteger(body.accepted) ||
+      body.accepted !== envelope.items.length
     ) {
       throw new SpectroTransportError('Spectro ingestion returned an invalid response', {
         status: response.status,

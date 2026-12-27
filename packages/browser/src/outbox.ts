@@ -2,11 +2,19 @@ import { serializedByteLength } from '@spectro/protocol';
 import type { DurableEventQueue, EventQueueScope, QueuedEventRecord } from '@spectro/types';
 
 const DATABASE_NAME = 'spectro-browser-outbox-v1';
+const DATABASE_VERSION = 2;
 const OBJECT_STORE_NAME = 'events';
+const COOLDOWN_STORE_NAME = 'cooldowns';
 const DEFAULT_MAX_EVENTS = 100;
 const DEFAULT_MAX_BYTES = 1 * 1_024 * 1_024;
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1_000;
 const MAX_ATTEMPTS = 8;
+const MAX_PERSISTED_RETRY_AFTER_MS = 32 * 24 * 60 * 60 * 1_000 + 5_000;
+
+interface StoredCooldown {
+  scope: string;
+  retryNotBefore: number;
+}
 
 export interface IndexedDbOutboxOptions {
   maxEvents?: number;
@@ -129,7 +137,78 @@ export class IndexedDbEventOutbox implements DurableEventQueue {
     );
   }
 
-  async save(scope: EventQueueScope, records: readonly QueuedEventRecord[]): Promise<number> {
+  async loadRetryNotBefore(scope: EventQueueScope): Promise<number> {
+    const database = await this.#open();
+    const transaction = database.transaction(COOLDOWN_STORE_NAME, 'readwrite');
+    const completion = transactionResult(transaction);
+    const store = transaction.objectStore(COOLDOWN_STORE_NAME);
+    const key = scopeKey(scope);
+    const existing = (await requestResult(store.get(key))) as StoredCooldown | undefined;
+    const now = Date.now();
+    let result = 0;
+    if (existing !== undefined) {
+      if (
+        typeof existing.retryNotBefore !== 'number' ||
+        !Number.isFinite(existing.retryNotBefore) ||
+        existing.retryNotBefore <= now
+      ) {
+        store.delete(key);
+      } else {
+        const clamped = Math.min(
+          Math.ceil(existing.retryNotBefore),
+          now + MAX_PERSISTED_RETRY_AFTER_MS,
+        );
+        if (clamped !== existing.retryNotBefore) {
+          store.put({ scope: key, retryNotBefore: clamped } satisfies StoredCooldown);
+        }
+        result = clamped;
+      }
+    }
+    await completion;
+    return result;
+  }
+
+  async saveRetryNotBefore(scope: EventQueueScope, retryNotBefore: number): Promise<void> {
+    const database = await this.#open();
+    const transaction = database.transaction(COOLDOWN_STORE_NAME, 'readwrite');
+    const completion = transactionResult(transaction);
+    const store = transaction.objectStore(COOLDOWN_STORE_NAME);
+    const key = scopeKey(scope);
+    const now = Date.now();
+    if (!Number.isFinite(retryNotBefore) || retryNotBefore <= now) {
+      store.delete(key);
+      await completion;
+      return;
+    }
+    const existing = (await requestResult(store.get(key))) as StoredCooldown | undefined;
+    const existingValid =
+      existing !== undefined &&
+      typeof existing.retryNotBefore === 'number' &&
+      Number.isFinite(existing.retryNotBefore) &&
+      existing.retryNotBefore > now
+        ? Math.min(Math.ceil(existing.retryNotBefore), now + MAX_PERSISTED_RETRY_AFTER_MS)
+        : 0;
+    const bounded = Math.min(Math.ceil(retryNotBefore), now + MAX_PERSISTED_RETRY_AFTER_MS);
+    store.put({
+      scope: key,
+      retryNotBefore: Math.max(existingValid, bounded),
+    } satisfies StoredCooldown);
+    await completion;
+  }
+
+  async clearRetryNotBefore(scope: EventQueueScope): Promise<void> {
+    const database = await this.#open();
+    const transaction = database.transaction(COOLDOWN_STORE_NAME, 'readwrite');
+    const completion = transactionResult(transaction);
+    transaction.objectStore(COOLDOWN_STORE_NAME).delete(scopeKey(scope));
+    await completion;
+  }
+
+  async save(
+    scope: EventQueueScope,
+    records: readonly QueuedEventRecord[],
+    resolveStoredAt?: (eventId: string) => number | undefined,
+  ): Promise<number> {
     if (records.length === 0) return 0;
     const database = await this.#open();
     const transaction = database.transaction(OBJECT_STORE_NAME, 'readwrite');
@@ -144,11 +223,18 @@ export class IndexedDbEventOutbox implements DurableEventQueue {
 
     for (const record of records) {
       const recordKey = `${key}:${record.event.id}`;
+      const existingStoredAt = byKey.get(recordKey)?.storedAt;
+      const providedStoredAt = resolveStoredAt?.(record.event.id);
+      const candidate =
+        existingStoredAt !== undefined && providedStoredAt !== undefined
+          ? Math.min(existingStoredAt, providedStoredAt)
+          : (existingStoredAt ?? providedStoredAt ?? now);
+      const storedAt = Number.isFinite(candidate) && candidate > 0 ? Math.min(candidate, now) : now;
       byKey.set(recordKey, {
         ...record,
         key: recordKey,
         scope: key,
-        storedAt: byKey.get(recordKey)?.storedAt ?? now,
+        storedAt,
         bytes: serializedByteLength(record.event),
       });
     }
@@ -207,7 +293,7 @@ export class IndexedDbEventOutbox implements DurableEventQueue {
         reject(new Error('IndexedDB is not available'));
         return;
       }
-      const request = indexedDB.open(DATABASE_NAME, 1);
+      const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
       request.addEventListener(
         'upgradeneeded',
         () => {
@@ -215,6 +301,9 @@ export class IndexedDbEventOutbox implements DurableEventQueue {
           if (!database.objectStoreNames.contains(OBJECT_STORE_NAME)) {
             const store = database.createObjectStore(OBJECT_STORE_NAME, { keyPath: 'key' });
             store.createIndex('scope', 'scope', { unique: false });
+          }
+          if (!database.objectStoreNames.contains(COOLDOWN_STORE_NAME)) {
+            database.createObjectStore(COOLDOWN_STORE_NAME, { keyPath: 'scope' });
           }
         },
         { once: true },
