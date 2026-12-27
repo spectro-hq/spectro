@@ -90,7 +90,9 @@ BEGIN
     SELECT
       p.revision AS policy_revision,
       CASE
-        WHEN s.quota_mode = 'off' OR p.mode IS NULL OR p.mode = 'off' THEN 'off'
+        WHEN s.quota_mode = 'off' THEN 'off'
+        WHEN p.mode IS NULL THEN NULL
+        WHEN p.mode = 'off' THEN 'off'
         WHEN s.quota_mode = 'shadow' OR p.mode = 'shadow' THEN 'shadow'
         ELSE 'enforce'
       END AS effective_mode,
@@ -150,34 +152,40 @@ BEGIN
       AND r.period_start < v_period_start
       AND r.state IN ('reserved', 'publishing', 'uncertain')
   )
-  SELECT jsonb_build_object(
-    'project_id', p_project_id,
-    'policy_revision', e.policy_revision,
-    'mode', e.effective_mode,
-    'generated_at_ms', floor(extract(epoch FROM v_now) * 1000)::bigint,
-    'period_start_ms', floor(extract(epoch FROM v_period_start) * 1000)::bigint,
-    'period_reset_at_ms', floor(extract(epoch FROM v_period_reset) * 1000)::bigint,
-    'events', jsonb_build_object(
-      'confirmed', t.confirmed_events,
-      'pending', t.pending_events,
-      'limit', CASE WHEN e.effective_mode = 'off' THEN NULL ELSE e.monthly_events END,
-      'remaining', CASE
-        WHEN e.effective_mode = 'off' THEN NULL
-        ELSE greatest(0::bigint, e.monthly_events - t.confirmed_events - t.pending_events)
-      END
-    ),
-    'bytes', jsonb_build_object(
-      'confirmed', t.confirmed_bytes,
-      'pending', t.pending_bytes,
-      'limit', CASE WHEN e.effective_mode = 'off' THEN NULL ELSE e.monthly_bytes END,
-      'remaining', CASE
-        WHEN e.effective_mode = 'off' THEN NULL
-        ELSE greatest(0::bigint, e.monthly_bytes - t.confirmed_bytes - t.pending_bytes)
-      END
-    ),
-    'environments', t.environments,
-    'previous_periods_pending_count', pp.pending_count
-  ) INTO v_result
+  SELECT
+    CASE
+      WHEN e.effective_mode IS NULL THEN jsonb_build_object('status', 'quota_unavailable')
+      ELSE jsonb_build_object(
+        'status', 'ok',
+        'project_id', p_project_id,
+        'policy_revision', e.policy_revision,
+        'mode', e.effective_mode,
+        'generated_at_ms', floor(extract(epoch FROM v_now) * 1000)::bigint,
+        'period_start_ms', floor(extract(epoch FROM v_period_start) * 1000)::bigint,
+        'period_reset_at_ms', floor(extract(epoch FROM v_period_reset) * 1000)::bigint,
+        'events', jsonb_build_object(
+          'confirmed', t.confirmed_events,
+          'pending', t.pending_events,
+          'limit', CASE WHEN e.effective_mode = 'off' THEN NULL ELSE e.monthly_events END,
+          'remaining', CASE
+            WHEN e.effective_mode = 'off' THEN NULL
+            ELSE greatest(0::bigint, e.monthly_events - t.confirmed_events - t.pending_events)
+          END
+        ),
+        'bytes', jsonb_build_object(
+          'confirmed', t.confirmed_bytes,
+          'pending', t.pending_bytes,
+          'limit', CASE WHEN e.effective_mode = 'off' THEN NULL ELSE e.monthly_bytes END,
+          'remaining', CASE
+            WHEN e.effective_mode = 'off' THEN NULL
+            ELSE greatest(0::bigint, e.monthly_bytes - t.confirmed_bytes - t.pending_bytes)
+          END
+        ),
+        'environments', t.environments,
+        'previous_periods_pending_count', pp.pending_count
+      )
+    END
+  INTO v_result
   FROM effective AS e
   CROSS JOIN totals AS t
   CROSS JOIN prior_pending AS pp;

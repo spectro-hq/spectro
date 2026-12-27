@@ -1,6 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 
 import { hostedConsole } from './auth-client.js';
 import { LocalConnectionPanel, useExplorerConnection } from './console-shared.js';
@@ -175,6 +175,7 @@ export function ProjectUsage({ search }: { readonly search: ExplorerSearch }): R
   const canManageKeys = organization?.role === 'owner' || organization?.role === 'admin';
   const scopeSearch = pickBaseSearch(search);
 
+  const queryClient = useQueryClient();
   const {
     token,
     tokenDraft,
@@ -186,11 +187,21 @@ export function ProjectUsage({ search }: { readonly search: ExplorerSearch }): R
     disconnect,
   } = useExplorerConnection({
     source: search.source,
-    onConnect: () => undefined,
-    onDisconnect: () => undefined,
+    onConnect: () => {
+      queryClient.removeQueries({ queryKey: ['project-usage'] });
+    },
+    onDisconnect: () => {
+      queryClient.removeQueries({ queryKey: ['project-usage'] });
+    },
   });
 
   const canFetch = hostedConsole || token.length > 0;
+  useEffect(() => {
+    if (!canFetch) {
+      queryClient.removeQueries({ queryKey: ['project-usage'] });
+    }
+  }, [canFetch, queryClient]);
+
   const usageQuery = useQuery({
     queryKey: ['project-usage', search.project, hostedConsole ? 'hosted' : credentialVersion],
     queryFn: ({ signal }) =>
@@ -200,14 +211,23 @@ export function ProjectUsage({ search }: { readonly search: ExplorerSearch }): R
         signal,
       }),
     enabled: canFetch,
+    staleTime: 0,
+    gcTime: 0,
   });
 
-  const usage = usageQuery.data;
+  const usage = canFetch && usageQuery.isSuccess ? usageQuery.data : undefined;
   const status = usage === undefined ? undefined : resolveStatus(usage);
   const eventsReached =
     usage !== undefined && usage.events.limit !== null && usage.events.remaining === 0;
   const bytesReached =
     usage !== undefined && usage.bytes.limit !== null && usage.bytes.remaining === 0;
+  const eventsConfirmedExhausted =
+    usage !== undefined &&
+    usage.events.limit !== null &&
+    usage.events.confirmed >= usage.events.limit;
+  const bytesConfirmedExhausted =
+    usage !== undefined && usage.bytes.limit !== null && usage.bytes.confirmed >= usage.bytes.limit;
+  const isConfirmedExhausted = eventsConfirmedExhausted || bytesConfirmedExhausted;
   const reachedResources = [
     ...(eventsReached ? ['admitted events'] : []),
     ...(bytesReached ? ['admitted envelope bytes'] : []),
@@ -295,15 +315,37 @@ export function ProjectUsage({ search }: { readonly search: ExplorerSearch }): R
             <section className="usage-callout tone-danger" role="alert">
               <StatusGlyph tone="danger" />
               <div>
-                <strong>Monthly limit reached ({reachedResources.join(' and ')})</strong>
-                <p>
-                  New envelopes for this project are rejected with HTTP 429{' '}
-                  <code>rate_limited</code> and a <code>Retry-After</code> header until{' '}
-                  <time dateTime={usage.periodResetAt}>
-                    {formatUtcDateTime(usage.periodResetAt)}
-                  </time>
-                  . Quota policies are operator-managed.
-                </p>
+                {isConfirmedExhausted ? (
+                  <>
+                    <strong>Monthly limit reached ({reachedResources.join(' and ')})</strong>
+                    <p>
+                      Confirmed admission usage has exhausted the monthly allowance (0 remaining).
+                      New envelopes for this project are rejected with HTTP 429{' '}
+                      <code>rate_limited</code> and a <code>Retry-After</code> header until the next
+                      UTC reset on{' '}
+                      <time dateTime={usage.periodResetAt}>
+                        {formatUtcDateTime(usage.periodResetAt)}
+                      </time>
+                      . Quota policies are operator-managed.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <strong>
+                      Available allowance is currently 0 ({reachedResources.join(' and ')})
+                    </strong>
+                    <p>
+                      Remaining monthly allowance is currently 0 because pending reservations occupy
+                      the remaining capacity. Pending reservations may release allowance earlier if
+                      definitively refused or reconciled. New envelopes may receive HTTP 429{' '}
+                      <code>rate_limited</code> while remaining allowance is 0. Next UTC reset:{' '}
+                      <time dateTime={usage.periodResetAt}>
+                        {formatUtcDateTime(usage.periodResetAt)}
+                      </time>
+                      . Quota policies are operator-managed.
+                    </p>
+                  </>
+                )}
               </div>
             </section>
           ) : null}
@@ -441,10 +483,21 @@ export function ProjectUsage({ search }: { readonly search: ExplorerSearch }): R
                           {env.environment}
                         </th>
                         <td className="usage-mono-value">
+                          <span className="usage-mobile-label" aria-hidden="true">
+                            Admitted events
+                          </span>
                           {formatExactCount(env.events.confirmed)}
                         </td>
-                        <td className="usage-mono-value">{formatExactCount(env.events.pending)}</td>
                         <td className="usage-mono-value">
+                          <span className="usage-mobile-label" aria-hidden="true">
+                            Pending events
+                          </span>
+                          {formatExactCount(env.events.pending)}
+                        </td>
+                        <td className="usage-mono-value">
+                          <span className="usage-mobile-label" aria-hidden="true">
+                            Admitted envelope bytes
+                          </span>
                           {formatBinaryBytes(env.bytes.confirmed)}
                           <span className="usage-bytes-exact">
                             {' '}
@@ -452,6 +505,9 @@ export function ProjectUsage({ search }: { readonly search: ExplorerSearch }): R
                           </span>
                         </td>
                         <td className="usage-mono-value">
+                          <span className="usage-mobile-label" aria-hidden="true">
+                            Pending bytes
+                          </span>
                           {formatBinaryBytes(env.bytes.pending)}
                           <span className="usage-bytes-exact">
                             {' '}

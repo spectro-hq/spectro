@@ -264,8 +264,19 @@ suite('quota usage read function, API authorization, and lifecycle accuracy (ADR
     });
 
     await setQuotaMode('off');
-    const noPolicyUsage = await usageStore.getForProject({ projectId: noPolicy.projectId });
-    expect(noPolicyUsage).toMatchObject({
+    const noPolicyCookie = await createSessionCookie(ownerUserId);
+    await sql`
+      INSERT INTO organization_memberships (organization_id, user_id, role)
+      VALUES (${noPolicy.organizationId}, ${ownerUserId}, 'owner')
+    `;
+    const noPolicyOffRes = await app.inject({
+      method: 'GET',
+      url: `/v1/projects/${noPolicy.projectId}/usage`,
+      headers: { cookie: noPolicyCookie },
+    });
+    expect(noPolicyOffRes.statusCode).toBe(200);
+    expect(noPolicyOffRes.headers['cache-control']).toBe('no-store');
+    expect(noPolicyOffRes.json<ProjectUsageSummary>()).toMatchObject({
       projectId: noPolicy.projectId,
       policyRevision: null,
       mode: 'off',
@@ -275,6 +286,10 @@ suite('quota usage read function, API authorization, and lifecycle accuracy (ADR
       previousPeriodsPendingCount: 0,
     });
 
+    await sql`
+      INSERT INTO organization_memberships (organization_id, user_id, role)
+      VALUES (${offPolicy.organizationId}, ${ownerUserId}, 'owner')
+    `;
     const offPolicyUsage = await usageStore.getForProject({ projectId: offPolicy.projectId });
     expect(offPolicyUsage).toMatchObject({
       projectId: offPolicy.projectId,
@@ -283,6 +298,49 @@ suite('quota usage read function, API authorization, and lifecycle accuracy (ADR
       events: { confirmed: 0, pending: 0, limit: null, remaining: null },
       bytes: { confirmed: 0, pending: 0, limit: null, remaining: null, unit: 'bytes' },
     });
+
+    // When global quota_mode is shadow or enforce, a missing project policy row
+    // must fail closed with quota_unavailable (matching quota.admit()).
+    for (const activeMode of ['shadow', 'enforce'] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- toggle global mode sequentially.
+      await setQuotaMode(activeMode);
+      // oxlint-disable-next-line no-await-in-loop -- inspect raw DB payload per mode.
+      const [rawNoPolicy] = await sql<{ readonly usage: unknown }[]>`
+        SELECT quota.get_project_usage(${noPolicy.projectId}) AS usage
+      `;
+      expect(rawNoPolicy?.usage).toEqual({ status: 'quota_unavailable' });
+
+      // oxlint-disable-next-line no-await-in-loop -- verify HTTP 503 mapping per mode.
+      const missingPolicyRes = await app.inject({
+        method: 'GET',
+        url: `/v1/projects/${noPolicy.projectId}/usage`,
+        headers: { cookie: noPolicyCookie },
+      });
+      expect(missingPolicyRes.statusCode).toBe(503);
+      expect(missingPolicyRes.headers['cache-control']).toBe('no-store');
+      expect(missingPolicyRes.json()).toEqual({
+        error: {
+          code: 'quota_unavailable',
+          message: 'Quota accounting is currently unavailable for this project.',
+        },
+      });
+
+      // An explicit project policy row with mode = 'off' remains a valid 'off' response.
+      // oxlint-disable-next-line no-await-in-loop -- verify explicit off override per mode.
+      const explicitOffRes = await app.inject({
+        method: 'GET',
+        url: `/v1/projects/${offPolicy.projectId}/usage`,
+        headers: { cookie: noPolicyCookie },
+      });
+      expect(explicitOffRes.statusCode).toBe(200);
+      expect(explicitOffRes.json<ProjectUsageSummary>()).toMatchObject({
+        projectId: offPolicy.projectId,
+        policyRevision: 2,
+        mode: 'off',
+        events: { confirmed: 0, pending: 0, limit: null, remaining: null },
+        bytes: { confirmed: 0, pending: 0, limit: null, remaining: null, unit: 'bytes' },
+      });
+    }
 
     await setQuotaMode('shadow');
     const shadowIdentity1 = await createQuotaSubmissionIdentity(custody, {
@@ -711,6 +769,82 @@ suite('quota usage read function, API authorization, and lifecycle accuracy (ADR
       headers: { authorization: `Bearer spk_${'Z'.repeat(43)}` },
     });
     expect(unknownKey.statusCode).toBe(401);
+
+    // Same-org project allowlist exclusion returns non-enumerating 403.
+    const secondProjectId = `prj_u5_other_${suffix}`;
+    await sql`
+      INSERT INTO projects (id, organization_id, name)
+      VALUES (${secondProjectId}, ${orgA.organizationId}, 'Usage Other Project')
+    `;
+    projectIds.push(secondProjectId);
+    const otherProjectToken = await apiTokens.create({
+      userId: ownerUserId,
+      organizationId: orgA.organizationId,
+      label: 'Other project only',
+      scopes: ['telemetry:read'],
+      projectIds: [secondProjectId],
+      environments: [],
+      expiresInDays: 7,
+    });
+    const excludedProjectRes = await app.inject({
+      method: 'GET',
+      url: `/v1/projects/${orgA.projectId}/usage`,
+      headers: { authorization: `Bearer ${otherProjectToken.token}` },
+    });
+    expect(excludedProjectRes.statusCode).toBe(403);
+    expect(excludedProjectRes.headers['cache-control']).toBe('no-store');
+    expect(excludedProjectRes.json()).toEqual({
+      error: { code: 'forbidden', message: 'Access to this project is denied.' },
+    });
+
+    // Revoked unrestricted telemetry:read token fails with 401.
+    const revokedToken = await apiTokens.create({
+      userId: ownerUserId,
+      organizationId: orgA.organizationId,
+      label: 'Revoked usage reader',
+      scopes: ['telemetry:read'],
+      projectIds: [orgA.projectId],
+      environments: [],
+      expiresInDays: 7,
+    });
+    await apiTokens.revoke({
+      userId: ownerUserId,
+      organizationId: orgA.organizationId,
+      tokenId: revokedToken.metadata.id,
+    });
+    const revokedRes = await app.inject({
+      method: 'GET',
+      url: `/v1/projects/${orgA.projectId}/usage`,
+      headers: { authorization: `Bearer ${revokedToken.token}` },
+    });
+    expect(revokedRes.statusCode).toBe(401);
+    expect(revokedRes.headers['cache-control']).toBe('no-store');
+    expect(revokedRes.json()).toMatchObject({ error: { code: 'invalid_token' } });
+
+    // Expired unrestricted telemetry:read token fails with 401.
+    const expiredToken = await apiTokens.create({
+      userId: ownerUserId,
+      organizationId: orgA.organizationId,
+      label: 'Expired usage reader',
+      scopes: ['telemetry:read'],
+      projectIds: [orgA.projectId],
+      environments: [],
+      expiresInDays: 7,
+    });
+    await sql`
+      UPDATE api_tokens
+      SET created_at = now() - interval '2 days',
+          expires_at = now() - interval '1 minute'
+      WHERE id = ${expiredToken.metadata.id}
+    `;
+    const expiredRes = await app.inject({
+      method: 'GET',
+      url: `/v1/projects/${orgA.projectId}/usage`,
+      headers: { authorization: `Bearer ${expiredToken.token}` },
+    });
+    expect(expiredRes.statusCode).toBe(401);
+    expect(expiredRes.headers['cache-control']).toBe('no-store');
+    expect(expiredRes.json()).toMatchObject({ error: { code: 'invalid_token' } });
 
     // Direct spectro_quota_reader execution works for get_project_usage and denies everything else.
     const readerUsage = await sql.begin(async (tx) => {

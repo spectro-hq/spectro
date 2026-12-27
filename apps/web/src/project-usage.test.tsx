@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -165,7 +167,7 @@ describe('ProjectUsage Console view', () => {
 
     await act(async () => {
       rejectFirst?.(new Error('Usage temporarily unavailable.'));
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolveTimer) => setTimeout(resolveTimer, 20));
     });
     expect(container.textContent).toContain('Admission usage could not be loaded');
     expect(container.textContent).toContain('Usage temporarily unavailable.');
@@ -177,7 +179,7 @@ describe('ProjectUsage Console view', () => {
     expect(retryButton).not.toBeUndefined();
     await act(async () => {
       retryButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolveTimer) => setTimeout(resolveTimer, 20));
     });
     expect(container.textContent).toContain('12,500');
     expect(fetchProjectUsage).toHaveBeenCalledTimes(2);
@@ -224,25 +226,85 @@ describe('ProjectUsage Console view', () => {
     expect(container.querySelector('a[href^="/settings"][href*="section=project"]')).not.toBeNull();
   });
 
-  it('displays limit-reached alerts and previous-period pending count when present', async () => {
+  it('displays confirmed limit-reached alerts distinctly from pending-occupied exhaustion', async () => {
+    vi.mocked(fetchProjectUsage).mockResolvedValueOnce({
+      ...baseUsage,
+      events: { confirmed: 100_000, pending: 0, limit: 100_000, remaining: 0 },
+      previousPeriodsPendingCount: 3,
+    });
+    const confirmedView = await mount('admin');
+    await act(async () => {
+      await vi.waitFor(() =>
+        expect(confirmedView.container.textContent).toContain('Limit reached'),
+      );
+    });
+    const confirmedAlert =
+      confirmedView.container.querySelector('[role="alert"]')?.textContent ?? '';
+    expect(confirmedAlert).toContain('Monthly limit reached (admitted events)');
+    expect(confirmedAlert).toContain('Confirmed admission usage has exhausted');
+    expect(confirmedAlert).toContain('429');
+    expect(confirmedAlert).toContain('rate_limited');
+    expect(confirmedAlert).toContain('Retry-After');
+    expect(confirmedAlert).not.toContain('may release allowance earlier');
+    expect(confirmedView.container.textContent).toContain(
+      '3 unresolved reservations from earlier UTC periods',
+    );
+    expect(
+      confirmedView.container.querySelector('a[href^="/settings"][href*="section=project"]'),
+    ).not.toBeNull();
+
     vi.mocked(fetchProjectUsage).mockResolvedValueOnce({
       ...baseUsage,
       events: { confirmed: 99_900, pending: 100, limit: 100_000, remaining: 0 },
-      previousPeriodsPendingCount: 3,
+      previousPeriodsPendingCount: 0,
     });
-    const { container } = await mount('admin');
+    const pendingView = await mount('admin');
     await act(async () => {
-      await vi.waitFor(() => expect(container.textContent).toContain('Limit reached'));
+      await vi.waitFor(() =>
+        expect(pendingView.container.textContent).toContain('Available allowance is currently 0'),
+      );
     });
-    const text = container.textContent ?? '';
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      'Monthly limit reached (admitted events)',
+    const pendingAlert = pendingView.container.querySelector('[role="alert"]')?.textContent ?? '';
+    expect(pendingAlert).toContain('Available allowance is currently 0 (admitted events)');
+    expect(pendingAlert).toContain('pending reservations occupy the remaining capacity');
+    expect(pendingAlert).toContain(
+      'Pending reservations may release allowance earlier if definitively refused or reconciled',
     );
-    expect(text).toContain('429');
-    expect(text).toContain('rate_limited');
-    expect(text).toContain('Retry-After');
-    expect(text).toContain('3 unresolved reservations from earlier UTC periods');
-    expect(container.querySelector('a[href^="/settings"][href*="section=project"]')).not.toBeNull();
+    expect(pendingAlert).toContain('Next UTC reset:');
+    expect(pendingAlert).not.toContain('rejected with HTTP 429');
+  });
+
+  it('keeps all usage table columns visible and untruncated across narrow viewports', async () => {
+    vi.mocked(fetchProjectUsage).mockResolvedValueOnce(baseUsage);
+    const { container } = await mount('owner');
+    await act(async () => {
+      await vi.waitFor(() => expect(container.textContent).toContain('12,000'));
+    });
+
+    const cells = container.querySelectorAll('.usage-table tbody tr:first-child td');
+    expect(cells.length).toBe(4);
+    expect(
+      Array.from(cells).map((cell) => cell.querySelector('.usage-mobile-label')?.textContent),
+    ).toEqual(['Admitted events', 'Pending events', 'Admitted envelope bytes', 'Pending bytes']);
+    expect(cells[2]?.textContent).toContain('9,961,472 B');
+    expect(cells[3]?.textContent).toContain('393,216 B');
+
+    const css = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8');
+    const lastGlobalHide = css.lastIndexOf('th:nth-child(5),\n  td:nth-child(5)');
+    const usageTableStart = css.indexOf('.usage-table {');
+    expect(lastGlobalHide).toBeGreaterThan(-1);
+    expect(usageTableStart).toBeGreaterThan(lastGlobalHide);
+    const usageCss = css.slice(usageTableStart);
+    expect(usageCss).toContain('table-layout: auto;');
+    expect(usageCss).toContain(
+      ':is(:first-child, :nth-child(2), :nth-child(3), :nth-child(4), :nth-child(5))',
+    );
+    expect(usageCss).toContain('display: table-cell;');
+    expect(usageCss).toContain('overflow: visible;');
+    expect(usageCss).toContain('text-overflow: clip;');
+    expect(usageCss).toContain('@media (max-width: 640px)');
+    expect(usageCss).toContain('display: block;');
+    expect(usageCss).not.toMatch(/\.usage-table[^{]*\{[^}]*display:\s*none/);
   });
 
   it('renders off mode and shadow mode honestly', async () => {

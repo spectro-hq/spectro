@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { organizationRoleAllows, type OrganizationRole } from './organization-permissions.js';
 import {
   ProjectUsageAccessDeniedError,
+  ProjectUsageQuotaUnavailableError,
   type ProjectUsageResourceSummary,
   type ProjectUsageStore,
   type ProjectUsageSummary,
@@ -39,20 +40,34 @@ const environmentRowSchema = z
   })
   .strict();
 
-const usageRowSchema = z
+const usageUnavailableRowSchema = z
   .object({
-    project_id: z.string().min(1).max(128),
-    policy_revision: posSafeInt.nullable(),
-    mode: z.enum(['off', 'shadow', 'enforce']),
-    generated_at_ms: nonNegSafeInt,
-    period_start_ms: nonNegSafeInt,
-    period_reset_at_ms: nonNegSafeInt,
-    events: resourceRowSchema,
-    bytes: resourceRowSchema,
-    environments: z.array(environmentRowSchema),
-    previous_periods_pending_count: nonNegSafeInt,
+    status: z.literal('quota_unavailable'),
   })
   .strict();
+
+const usageRowSchema = z.discriminatedUnion('status', [
+  usageUnavailableRowSchema,
+  z
+    .object({
+      status: z.literal('ok'),
+      project_id: z.string().min(1).max(128),
+      policy_revision: posSafeInt.nullable(),
+      mode: z.enum(['off', 'shadow', 'enforce']),
+      generated_at_ms: nonNegSafeInt,
+      period_start_ms: nonNegSafeInt,
+      period_reset_at_ms: nonNegSafeInt,
+      events: resourceRowSchema,
+      bytes: resourceRowSchema,
+      environments: z.array(environmentRowSchema),
+      previous_periods_pending_count: nonNegSafeInt,
+    })
+    .strict(),
+]);
+
+function isQuotaUnavailableError(error: unknown): boolean {
+  return error instanceof Error && error.message === 'quota_unavailable';
+}
 
 function assertRemainingConsistency(
   resource: string,
@@ -76,6 +91,9 @@ function assertRemainingConsistency(
 
 export function parseProjectUsageRow(raw: unknown): ProjectUsageSummary {
   const row = usageRowSchema.parse(raw);
+  if (row.status === 'quota_unavailable') {
+    throw new ProjectUsageQuotaUnavailableError();
+  }
   assertRemainingConsistency('events', row.events, row.mode);
   assertRemainingConsistency('bytes', row.bytes, row.mode);
 
@@ -147,9 +165,17 @@ export class PostgresProjectUsageStore implements ProjectUsageStore {
       if (membership === undefined || !organizationRoleAllows(membership.role, 'project:read')) {
         throw new ProjectUsageAccessDeniedError();
       }
-      const [row] = await tx<{ readonly usage: unknown }[]>`
-        SELECT quota.get_project_usage(${input.projectId}) AS usage
-      `;
+      let row;
+      try {
+        [row] = await tx<{ readonly usage: unknown }[]>`
+          SELECT quota.get_project_usage(${input.projectId}) AS usage
+        `;
+      } catch (error) {
+        if (isQuotaUnavailableError(error)) {
+          throw new ProjectUsageQuotaUnavailableError();
+        }
+        throw error;
+      }
       if (row === undefined) {
         throw new Error('Quota usage read returned no row');
       }
@@ -158,9 +184,17 @@ export class PostgresProjectUsageStore implements ProjectUsageStore {
   }
 
   async getForProject(input: { readonly projectId: string }): Promise<ProjectUsageSummary> {
-    const [row] = await this.#sql<{ readonly usage: unknown }[]>`
-      SELECT quota.get_project_usage(${input.projectId}) AS usage
-    `;
+    let row;
+    try {
+      [row] = await this.#sql<{ readonly usage: unknown }[]>`
+        SELECT quota.get_project_usage(${input.projectId}) AS usage
+      `;
+    } catch (error) {
+      if (isQuotaUnavailableError(error)) {
+        throw new ProjectUsageQuotaUnavailableError();
+      }
+      throw error;
+    }
     if (row === undefined) {
       throw new Error('Quota usage read returned no row');
     }

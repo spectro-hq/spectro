@@ -71,6 +71,13 @@ export class ProjectUsageAccessDeniedError extends Error {
   }
 }
 
+export class ProjectUsageQuotaUnavailableError extends Error {
+  constructor() {
+    super('Quota accounting is currently unavailable for this project.');
+    this.name = 'ProjectUsageQuotaUnavailableError';
+  }
+}
+
 export interface ProjectUsageRouteOptions {
   readonly store: ProjectUsageStore | undefined;
   readonly hostedAuth: HostedAuthOptions | undefined;
@@ -252,6 +259,14 @@ export function registerProjectUsageRoutes(
       if (error instanceof ProjectUsageAccessDeniedError) {
         return reply.code(403).send({
           error: { code: 'forbidden', message: 'Access to this project is denied.' },
+        });
+      }
+      if (error instanceof ProjectUsageQuotaUnavailableError) {
+        return reply.code(503).send({
+          error: {
+            code: 'quota_unavailable',
+            message: 'Quota accounting is currently unavailable for this project.',
+          },
         });
       }
       return reply.code(503).send({

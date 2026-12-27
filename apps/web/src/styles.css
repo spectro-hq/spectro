@@ -5556,6 +5556,7 @@ tr.selected .session-link {
 .usage-table {
   width: 100%;
   border-collapse: collapse;
+  table-layout: auto;
   font-size: 0.8rem;
   text-align: left;
 }
@@ -5570,11 +5571,20 @@ tr.selected .session-link {
   white-space: nowrap;
   border: 0;
 }
-.usage-table th,
-.usage-table td {
+.usage-table :is(th, td),
+.usage-table
+  :is(th, td):is(:first-child, :nth-child(2), :nth-child(3), :nth-child(4), :nth-child(5)) {
+  display: table-cell;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  text-overflow: clip;
   padding: 10px 12px;
   border-bottom: 1px solid var(--hairline);
   white-space: nowrap;
+}
+.usage-mobile-label {
+  display: none;
 }
 .usage-table thead th {
   font-size: 0.7rem;
@@ -5628,5 +5638,48 @@ tr.selected .session-link {
   .usage-meta-strip,
   .usage-metrics-grid {
     grid-template-columns: 1fr;
+  }
+  .usage-table,
+  .usage-table tbody {
+    display: block;
+  }
+  .usage-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .usage-table tbody tr {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .usage-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .usage-table
+    tbody
+    :is(th, td):is(:first-child, :nth-child(2), :nth-child(3), :nth-child(4), :nth-child(5)) {
+    display: block;
+    width: auto;
+    height: auto;
+    padding: 0;
+    border: 0;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .usage-table td > .usage-mobile-label {
+    display: block;
+    color: var(--muted);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 0.72rem;
+    font-weight: 500;
+    margin-bottom: 2px;
   }
 }

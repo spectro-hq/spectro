@@ -7,6 +7,7 @@ import type { HostedAuthOptions } from './hosted-auth.js';
 import { parseProjectUsageRow } from './postgres-project-usage.js';
 import {
   ProjectUsageAccessDeniedError,
+  ProjectUsageQuotaUnavailableError,
   type ProjectUsageStore,
   type ProjectUsageSummary,
 } from './project-usage.js';
@@ -329,22 +330,37 @@ describe('GET /v1/projects/:projectId/usage', () => {
     vi.mocked(store.getForUser).mockRejectedValueOnce(
       new Error(`postgres password=${rawSecret} Authorization: Bearer ${rawMachineToken}`),
     );
-    const failed = await app.inject({
+    const unavailable = await app.inject({
       method: 'GET',
       url: '/v1/projects/prj_alpha/usage',
       headers: { cookie: '__Host-spectro-session=session-owner' },
     });
-    expect(failed.statusCode).toBe(503);
-    expect(failed.headers['cache-control']).toBe('no-store');
-    expect(failed.json()).toEqual({
+    expect(unavailable.statusCode).toBe(503);
+    expect(unavailable.headers['cache-control']).toBe('no-store');
+    expect(unavailable.json()).toEqual({
       error: {
         code: 'control_plane_unavailable',
         message: 'Project usage is temporarily unavailable.',
       },
     });
-    expect(failed.body).not.toContain(rawSecret);
-    expect(failed.body).not.toContain(rawMachineToken);
-    expect(failed.body).not.toContain('postgres');
+    expect(unavailable.body).not.toContain(rawSecret);
+    expect(unavailable.body).not.toContain(rawMachineToken);
+    expect(unavailable.body).not.toContain('postgres');
+
+    vi.mocked(store.getForUser).mockRejectedValueOnce(new ProjectUsageQuotaUnavailableError());
+    const quotaUnavailable = await app.inject({
+      method: 'GET',
+      url: '/v1/projects/prj_alpha/usage',
+      headers: { cookie: '__Host-spectro-session=session-owner' },
+    });
+    expect(quotaUnavailable.statusCode).toBe(503);
+    expect(quotaUnavailable.headers['cache-control']).toBe('no-store');
+    expect(quotaUnavailable.json()).toEqual({
+      error: {
+        code: 'quota_unavailable',
+        message: 'Quota accounting is currently unavailable for this project.',
+      },
+    });
 
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       // oxlint-disable-next-line no-await-in-loop -- confirm no mutation methods exist.
@@ -361,6 +377,7 @@ describe('GET /v1/projects/:projectId/usage', () => {
 describe('parseProjectUsageRow', () => {
   it('converts epoch milliseconds to UTC ISO timestamps and validates exact integer invariants', () => {
     const parsed = parseProjectUsageRow({
+      status: 'ok',
       project_id: 'prj_alpha',
       policy_revision: 2,
       mode: 'enforce',
@@ -383,8 +400,15 @@ describe('parseProjectUsageRow', () => {
     expect(parsed.periodResetAt).toBe('2027-01-01T00:00:00.000Z');
   });
 
+  it('throws ProjectUsageQuotaUnavailableError when database returns quota_unavailable', () => {
+    expect(() => parseProjectUsageRow({ status: 'quota_unavailable' })).toThrow(
+      ProjectUsageQuotaUnavailableError,
+    );
+  });
+
   it('rejects inconsistent remaining counts, non-null off-mode limits, and floats', () => {
     const base = {
+      status: 'ok',
       project_id: 'prj_alpha',
       policy_revision: 1,
       mode: 'enforce',

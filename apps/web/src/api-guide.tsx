@@ -74,7 +74,7 @@ const routes = [
   [
     'GET',
     '/v1/projects/:projectId/usage',
-    'Current UTC-month admitted events, canonical bytes, pending reconciliation, and effective limits',
+    'Current UTC-month admitted events, canonical bytes, pending reconciliation, and effective limits (requires a telemetry:read token with no environment allowlist restriction)',
   ],
 ] as const;
 
