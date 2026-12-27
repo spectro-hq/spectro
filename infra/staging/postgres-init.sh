@@ -22,6 +22,7 @@ CREATE ROLE spectro_quota_reconciler NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
 -- hold quota-owner membership, schema ownership, or database CREATE.
 GRANT CONNECT, CREATE ON DATABASE spectro TO spectro_migrator;
 GRANT spectro_quota_owner TO spectro_migrator WITH INHERIT FALSE, SET TRUE;
+GRANT spectro_quota_reader TO spectro_api WITH INHERIT TRUE, SET FALSE;
 REVOKE ALL ON DATABASE spectro FROM PUBLIC;
 GRANT CONNECT ON DATABASE spectro TO spectro_api, spectro_ingest;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;

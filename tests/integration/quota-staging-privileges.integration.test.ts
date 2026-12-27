@@ -354,6 +354,7 @@ async function verifyPrivilegeIsolation(
         readonly migrator_in_ingest: boolean;
         readonly api_in_quota_owner: boolean;
         readonly ingest_in_quota_owner: boolean;
+        readonly ingest_in_quota_reader: boolean;
       }[]
     >`
       SELECT
@@ -362,7 +363,8 @@ async function verifyPrivilegeIsolation(
         pg_has_role('spectro_ingest', 'spectro_migrator', 'MEMBER') AS ingest_in_migrator,
         pg_has_role('spectro_migrator', 'spectro_ingest', 'MEMBER') AS migrator_in_ingest,
         pg_has_role('spectro_api', 'spectro_quota_owner', 'MEMBER') AS api_in_quota_owner,
-        pg_has_role('spectro_ingest', 'spectro_quota_owner', 'MEMBER') AS ingest_in_quota_owner
+        pg_has_role('spectro_ingest', 'spectro_quota_owner', 'MEMBER') AS ingest_in_quota_owner,
+        pg_has_role('spectro_ingest', 'spectro_quota_reader', 'MEMBER') AS ingest_in_quota_reader
     `;
     expect(membershipChecks).toEqual({
       api_in_migrator: false,
@@ -371,17 +373,74 @@ async function verifyPrivilegeIsolation(
       migrator_in_ingest: false,
       api_in_quota_owner: false,
       ingest_in_quota_owner: false,
+      ingest_in_quota_reader: false,
     });
 
-    // Verify spectro_api cannot assume quota owner, invoke operator_release, read quota tables,
-    // create/alter objects in public, or read/modify the migration ledger.
+    const quotaReaderMembers = await adminSql<MembershipRow[]>`
+      SELECT member.rolname AS member, m.inherit_option, m.set_option
+      FROM pg_auth_members m
+      JOIN pg_roles granted ON granted.oid = m.roleid
+      JOIN pg_roles member ON member.oid = m.member
+      WHERE granted.rolname = 'spectro_quota_reader'
+      ORDER BY member.rolname
+    `;
+    expect(quotaReaderMembers).toEqual([
+      { member: 'spectro_api', inherit_option: true, set_option: false },
+    ]);
+
+    // Verify spectro_api can read bounded usage via inherited spectro_quota_reader
+    // execute privilege without assuming spectro_quota_reader or spectro_quota_owner.
+    const [apiUsageRow] = await apiSql<{ readonly usage: unknown }[]>`
+      SELECT quota.get_project_usage('prj_priv_drill') AS usage
+    `;
+    expect(apiUsageRow?.usage).toMatchObject({
+      project_id: 'prj_priv_drill',
+      mode: 'off',
+      events: { confirmed: 0, pending: 0, limit: null, remaining: null },
+      bytes: { confirmed: 0, pending: 0, limit: null, remaining: null },
+      environments: [],
+      previous_periods_pending_count: 0,
+    });
+
+    // Verify spectro_api cannot assume quota owner or reader, invoke non-reader quota functions,
+    // read quota tables, create/alter objects in public, or read/modify the migration ledger.
     await expect(
       apiSql.begin(async (tx) => {
         await tx.unsafe('SET LOCAL ROLE spectro_quota_owner');
       }),
     ).rejects.toThrow(/permission denied/i);
     await expect(
+      apiSql.begin(async (tx) => {
+        await tx.unsafe('SET LOCAL ROLE spectro_quota_reader');
+      }),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
       apiSql.unsafe("SELECT quota.operator_release(1, 'drill', 'drill', 'drill', '[]'::jsonb)"),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      apiSql.unsafe(
+        'SELECT quota.admit(NULL::text, NULL::text, NULL::text, NULL::text, NULL::bigint, NULL::jsonb, NULL::jsonb, NULL::jsonb)',
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      apiSql.unsafe(
+        'SELECT quota.admit(NULL::text, NULL::text, NULL::text, NULL::text, NULL::bigint, NULL::jsonb, NULL::jsonb, NULL::jsonb, 1000)',
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      apiSql.unsafe("SELECT quota.finish_attempt(1, 1, '00000000000000000000000000000000', 'ack')"),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      apiSql.unsafe("SELECT quota.reconcile_ack(1, 'drill', 'drill', 'drill', NULL, NULL)"),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(apiSql.unsafe('SELECT quota.list_unresolved_reservations(10)')).rejects.toThrow(
+      /permission denied/i,
+    );
+    await expect(apiSql.unsafe('SELECT quota.unresolved_reservation_metrics()')).rejects.toThrow(
+      /permission denied/i,
+    );
+    await expect(
+      apiSql.unsafe("SELECT quota.resolve_event_admissions('[]'::jsonb)"),
     ).rejects.toThrow(/permission denied/i);
     await expect(
       apiSql.unsafe('SELECT count(*) FROM quota.admission_reservations'),
@@ -432,6 +491,9 @@ async function verifyPrivilegeIsolation(
     ).rejects.toThrow(/permission denied/i);
     await expect(
       ingestSql.unsafe("SELECT quota.operator_release(1, 'drill', 'drill', 'drill', '[]'::jsonb)"),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      ingestSql.unsafe("SELECT quota.get_project_usage('prj_priv_drill')"),
     ).rejects.toThrow(/permission denied/i);
     await expect(
       ingestSql.unsafe('SELECT count(*) FROM quota.admission_reservations'),
@@ -581,7 +643,7 @@ suite('staging PostgreSQL upgrade and runtime privilege isolation (P1-5 & P1-6)'
 
       const allMigrations = await listMigrationNames();
       const prePr3Migrations = allMigrations.filter(
-        (name) => name !== '013_quota_fenced_publish.sql',
+        (name) => name < '013_quota_fenced_publish.sql',
       );
       const apiSql = postgres({
         host: '127.0.0.1',
@@ -651,6 +713,7 @@ suite('staging PostgreSQL upgrade and runtime privilege isolation (P1-5 & P1-6)'
         { member: 'spectro_migrator', inherit_option: false, set_option: true },
       ]);
       expect(verified.recordedMigrations).toContain('013_quota_fenced_publish.sql');
+      expect(verified.recordedMigrations).toContain('014_quota_usage_read.sql');
     } finally {
       await adminSql.end({ timeout: 2 });
       await removeContainer(container.name);

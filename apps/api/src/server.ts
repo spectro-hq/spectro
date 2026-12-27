@@ -9,6 +9,10 @@ import { ManagedOidcProvider, type HostedAuthOptions } from './hosted-auth.js';
 import { PostgresAuthControlPlane } from './postgres-auth-control-plane.js';
 import { PostgresOrganizationMemberStore } from './postgres-organization-members.js';
 import { PostgresWorkspaceStore } from './postgres-workspaces.js';
+import {
+  createPostgresProjectUsageStore,
+  PostgresProjectUsageStore,
+} from './postgres-project-usage.js';
 import { PostgresProjectWriteKeyStore } from './postgres-project-write-keys.js';
 import { PostgresApiTokenStore } from './postgres-api-tokens.js';
 import { PostgresReleaseArtifactStore } from './postgres-release-artifacts.js';
@@ -48,6 +52,12 @@ function required(name: string): string {
 
 const controlPlaneSql =
   authMode === 'hosted' ? postgres(required('SPECTRO_POSTGRES_URL'), { max: 10 }) : undefined;
+const localProjectUsageStore =
+  controlPlaneSql === undefined ? createPostgresProjectUsageStore(process.env) : undefined;
+const projectUsageStore =
+  controlPlaneSql === undefined
+    ? localProjectUsageStore
+    : new PostgresProjectUsageStore(controlPlaneSql);
 const configuredIngestionEndpoint = process.env.SPECTRO_INGEST_PUBLIC_ENDPOINT;
 const ingestionEndpoint =
   authMode !== 'hosted'
@@ -120,6 +130,7 @@ const app = createApiApp({
         organizationMemberStore: new PostgresOrganizationMemberStore(controlPlaneSql),
       }),
   ...(alerting === undefined ? {} : { alertingStore: alerting }),
+  ...(projectUsageStore === undefined ? {} : { projectUsageStore }),
   ...(controlPlaneSql === undefined
     ? {}
     : { projectWriteKeyStore: new PostgresProjectWriteKeyStore(controlPlaneSql) }),
@@ -146,6 +157,7 @@ app.addHook('onClose', async () => {
   await Promise.all([
     clickhouse.close(),
     issueLifecycleStore.close(),
+    localProjectUsageStore?.close(),
     controlPlane?.close(),
     emailDelivery?.close(),
   ]);

@@ -31,6 +31,7 @@ describe('Console API Guide', () => {
     expect(markup).toContain('Manage API tokens');
     expect(markup).toContain('/v1/projects/:projectId/releases');
     expect(markup).toContain('/v1/projects/:projectId/live');
+    expect(markup).toContain('/v1/projects/:projectId/usage');
     expect(markup).toContain('120 requests per 60 seconds');
     expect(markup).toContain('/v1/projects/:projectId/releases/:releaseVersion/artifacts/stage');
     expect(markup).toContain(

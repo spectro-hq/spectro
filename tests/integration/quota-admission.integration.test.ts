@@ -740,6 +740,7 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         'admit/8',
         'admit/9',
         'finish_attempt/7',
+        'get_project_usage/1',
         'list_unresolved_reservations/4',
         'operator_release/5',
         'period_for/1',
@@ -750,7 +751,7 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
       ]);
       for (const fn of functions) {
         expect(fn.public_execute).toBe(false);
-        expect(fn.reader_execute).toBe(false);
+        expect(fn.reader_execute).toBe(fn.proname === 'get_project_usage');
         expect(fn.config).toContain('search_path=pg_catalog');
         expect(fn.reserver_execute).toBe(fn.proname === 'admit' || fn.proname === 'finish_attempt');
         expect(fn.processor_execute).toBe(fn.proname === 'resolve_event_admissions');
@@ -760,6 +761,14 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
             fn.proname === 'reconcile_ack',
         );
       }
+      expect(functions.find((fn) => fn.proname === 'get_project_usage')).toMatchObject({
+        security_definer: true,
+        public_execute: false,
+        reserver_execute: false,
+        processor_execute: false,
+        reconciler_execute: false,
+        reader_execute: true,
+      });
       expect(functions.find((fn) => fn.proname === 'operator_release')).toMatchObject({
         security_definer: true,
         reserver_execute: false,
@@ -988,7 +997,7 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         reserver_create: false,
         processor_usage: true,
         reconciler_usage: true,
-        reader_usage: false,
+        reader_usage: true,
       });
 
       for (const statement of [

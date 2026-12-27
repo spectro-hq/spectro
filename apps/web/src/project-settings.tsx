@@ -7,6 +7,7 @@ import { ApiTokensSettings } from './api-tokens-settings.js';
 import { AlertSettings } from './alert-settings.js';
 import { ConsoleShell } from './console-shell.js';
 import type { ExplorerSearch } from './event-query.js';
+import { ProjectUsage } from './project-usage.js';
 import { WorkspaceMembers } from './workspace-members.js';
 import { useWorkspace } from './workspace-context.js';
 import {
@@ -34,6 +35,13 @@ export function ProjectSettings(): ReactNode {
           </Link>
           <Link
             to="/settings"
+            search={{ ...scopeSearch, section: 'usage' }}
+            aria-current={search.section === 'usage' ? 'page' : undefined}
+          >
+            Usage
+          </Link>
+          <Link
+            to="/settings"
             search={{ ...scopeSearch, section: 'alerts' }}
             aria-current={search.section === 'alerts' ? 'page' : undefined}
           >
@@ -54,7 +62,9 @@ export function ProjectSettings(): ReactNode {
             API tokens
           </Link>
         </nav>
-        {search.section === 'alerts' ? (
+        {search.section === 'usage' ? (
+          <ProjectUsage search={search} />
+        ) : search.section === 'alerts' ? (
           <AlertSettings search={search} />
         ) : search.section === 'members' ? (
           <WorkspaceMembers search={search} />
@@ -172,6 +182,13 @@ function ProjectSettingsContent({ search }: { readonly search: ExplorerSearch })
         <section className="settings-notice">
           <h2>Ask an organization admin</h2>
           <p>Only organization Owners and Admins can view, create, or revoke ingestion keys.</p>
+          <Link
+            className="secondary-button"
+            to="/settings"
+            search={{ ...eventsSearch, section: 'usage' }}
+          >
+            View project usage
+          </Link>
         </section>
       ) : keysQuery.isPending ? (
         <output className="settings-status" aria-live="polite">

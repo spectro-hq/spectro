@@ -22,6 +22,8 @@ export * from './organization-members.js';
 export * from './postgres-organization-members.js';
 export * from './postgres-auth-control-plane.js';
 export * from './postgres-workspaces.js';
+export * from './project-usage.js';
+export * from './postgres-project-usage.js';
 export * from './project-write-keys.js';
 export * from './postgres-project-write-keys.js';
 export * from './workspaces.js';

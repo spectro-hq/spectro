@@ -71,6 +71,11 @@ const routes = [
     'Phase 2 artifact finalization and quota enforcement (releases:write only)',
   ],
   ['GET', '/v1/projects/:projectId/live', 'Best-effort processed-event observation'],
+  [
+    'GET',
+    '/v1/projects/:projectId/usage',
+    'Current UTC-month admitted events, canonical bytes, pending reconciliation, and effective limits',
+  ],
 ] as const;
 
 const errors = [

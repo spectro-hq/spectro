@@ -381,6 +381,65 @@ export class PostgresApiTokenStore implements ApiTokenStore, MachineTokenAuthori
     return { status: 'authorized', tokenId: row.id, lastUsedAt: row.last_used_at };
   }
 
+  async authorizeProject(input: {
+    readonly token: string;
+    readonly projectId: string;
+    readonly scope: MachineTokenScope;
+  }): Promise<MachineTokenAuthorization> {
+    if (!/^spk_[A-Za-z0-9_-]{43}$/.test(input.token)) return { status: 'unauthorized' };
+    const [row] = await this.#sql<
+      {
+        readonly id: string;
+        readonly last_used_at: Date | null;
+        readonly scope_allowed: boolean;
+        readonly resource_allowed: boolean;
+        readonly project_allowed: boolean;
+        readonly environment_unrestricted: boolean;
+        readonly project_allowlist_valid: boolean;
+      }[]
+    >`
+      SELECT token.id, token.last_used_at,
+        (token.scopes @> ARRAY[${input.scope}]::text[]) AS scope_allowed,
+        EXISTS (
+          SELECT 1 FROM projects AS project
+          WHERE project.id = ${input.projectId}
+            AND project.organization_id = token.organization_id
+        ) AS resource_allowed,
+        (
+          NOT EXISTS (SELECT 1 FROM api_token_projects AS allowed WHERE allowed.token_id = token.id)
+          OR EXISTS (
+            SELECT 1 FROM api_token_projects AS allowed
+            WHERE allowed.token_id = token.id AND allowed.project_id = ${input.projectId}
+          )
+        ) AS project_allowed,
+        NOT EXISTS (
+          SELECT 1 FROM api_token_environments AS allowed WHERE allowed.token_id = token.id
+        ) AS environment_unrestricted,
+        NOT EXISTS (
+          SELECT 1 FROM api_token_projects AS allowed
+          LEFT JOIN projects AS project
+            ON project.id = allowed.project_id
+            AND project.organization_id = token.organization_id
+          WHERE allowed.token_id = token.id AND project.id IS NULL
+        ) AS project_allowlist_valid
+      FROM api_tokens AS token
+      WHERE token.verifier = ${tokenHash(input.token)}
+        AND token.revoked_at IS NULL
+        AND token.expires_at > now()
+    `;
+    if (row === undefined) return { status: 'unauthorized' };
+    if (
+      !row.scope_allowed ||
+      !row.resource_allowed ||
+      !row.project_allowed ||
+      !row.environment_unrestricted ||
+      !row.project_allowlist_valid
+    ) {
+      return { status: 'forbidden' };
+    }
+    return { status: 'authorized', tokenId: row.id, lastUsedAt: row.last_used_at };
+  }
+
   async touchLastUsed(tokenId: string): Promise<void> {
     await this.#sql`
       UPDATE api_tokens SET last_used_at = now()
