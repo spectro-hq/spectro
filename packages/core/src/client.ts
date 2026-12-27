@@ -26,7 +26,7 @@ import type {
 import { v7 as uuidv7 } from 'uuid';
 
 import { createEventContext } from './context.js';
-import { SpectroValidationError } from './errors.js';
+import { SpectroTransportError, SpectroValidationError } from './errors.js';
 import { normalizeProperties } from './normalize.js';
 import { EventQueue } from './queue.js';
 import { samplingCategory, shouldSample, validateSamplingOptions } from './sampling.js';
@@ -35,9 +35,22 @@ import type { Transport } from './transport.js';
 
 export interface SpectroClientRuntimeOptions {
   durableQueue?: DurableEventQueue;
+  beforeRestore?: () => Promise<void>;
+  consumeExpiredOnLoad?: () => number;
+  saveDurable?: (
+    scope: EventQueueScope,
+    records: readonly QueuedEventRecord[],
+    resolveStoredAt: (eventId: string) => number | undefined,
+  ) => Promise<number>;
+  canSend?: (options: FlushOptions) => boolean;
+  maxEventAgeMs?: number;
+  storedAt?: (eventId: string) => number | undefined;
   onImmediateEvent?: () => void;
   onBatchReady?: () => void;
+  onTransportSuccess?: () => void;
   onTransportFailure?: (error: unknown, options: FlushOptions) => void;
+  persistTransportSuccess?: () => Promise<void>;
+  persistTransportFailure?: (error: unknown, options: FlushOptions) => Promise<void>;
 }
 
 const BATCH_FLUSH_THRESHOLD = 50;
@@ -86,7 +99,7 @@ function captureSnapshot(event: SpectroEvent): CaptureInput {
 export class SpectroClient implements SpectroClientPublic {
   readonly #options: SpectroClientOptions;
   #contextOverrides: ClientContextInput = {};
-  readonly #queue = new EventQueue();
+  readonly #queue: EventQueue;
   readonly #transport: Transport;
   readonly #runtime: SpectroClientRuntimeOptions;
   readonly #scope: EventQueueScope;
@@ -94,6 +107,7 @@ export class SpectroClient implements SpectroClientPublic {
   #persistenceWrites: Promise<void> = Promise.resolve();
   #flushInFlight: Promise<FlushResult> | undefined;
   #followUpOptions: FlushOptions | undefined;
+  #lastFlushRetryableFailure = false;
 
   constructor(
     options: SpectroClientOptions,
@@ -109,8 +123,26 @@ export class SpectroClient implements SpectroClientPublic {
     this.#options = options;
     this.#transport = transport;
     this.#runtime = runtime;
+    this.#queue = new EventQueue(runtime.maxEventAgeMs);
     this.#scope = { projectId: options.projectId, environment: options.environment };
     this.#ready = this.#restoreQueue();
+  }
+
+  get queueSize(): number {
+    return this.#queue.size;
+  }
+
+  pruneExpired(): number {
+    const expired = this.#queue.pruneExpired();
+    if (expired.dropped > 0) {
+      this.#report(new Error(`Spectro dropped ${expired.dropped} expired event(s) after 24 hours`));
+      this.#removePersisted(
+        expired.droppedRecords
+          .filter(({ priority }) => priority === 'immediate')
+          .map(({ event }) => event.id),
+      );
+    }
+    return this.#queue.size;
   }
 
   getContext(): EventContext {
@@ -229,6 +261,8 @@ export class SpectroClient implements SpectroClientPublic {
         this.#followUpOptions = undefined;
         if (followUp === undefined) return result;
         if (result.remaining === 0) return result;
+        if (this.#lastFlushRetryableFailure) return result;
+        if (this.#runtime.canSend?.(followUp) === false) return result;
         return this.flush(followUp);
       });
     }
@@ -242,8 +276,13 @@ export class SpectroClient implements SpectroClientPublic {
   }
 
   async #flushOnce(options: FlushOptions): Promise<FlushResult> {
+    this.#lastFlushRetryableFailure = false;
     await this.#ready;
     await this.#persistenceWrites;
+    this.pruneExpired();
+    if (this.#runtime.canSend?.(options) === false) {
+      return { sent: 0, remaining: this.#queue.size };
+    }
     const maximumBytes = options.keepalive ? MAX_KEEPALIVE_ENVELOPE_BYTES : undefined;
     const records = this.#queue.drain(100, maximumBytes, options.priority);
     if (records.length === 0) {
@@ -258,14 +297,39 @@ export class SpectroClient implements SpectroClientPublic {
 
     try {
       const result = await this.#transport.send(envelope, options);
-      await this.#runtime.durableQueue
-        ?.remove(
-          this.#scope,
-          records.map(({ event }) => event.id),
-        )
-        .catch((error: unknown) => this.#report(error));
+      if (
+        typeof result?.accepted !== 'number' ||
+        !Number.isSafeInteger(result.accepted) ||
+        result.accepted !== records.length
+      ) {
+        throw new SpectroTransportError('Spectro ingestion returned an invalid response', {
+          code: 'invalid_response',
+          classification: 'retryable',
+        });
+      }
+      const recordIds = records.map(({ event }) => event.id);
+      this.#queue.acknowledge(recordIds);
+      this.#runtime.onTransportSuccess?.();
+      await this.#removePersisted(recordIds);
+      const persistTransportSuccess = this.#runtime.persistTransportSuccess;
+      if (persistTransportSuccess !== undefined) {
+        await this.#enqueuePersistence(() => persistTransportSuccess());
+      }
       return { sent: result.accepted, remaining: this.#queue.size };
     } catch (error) {
+      const isPermanent =
+        error instanceof SpectroTransportError && error.classification === 'permanent';
+      if (isPermanent) {
+        const recordIds = records.map(({ event }) => event.id);
+        this.#queue.discard(recordIds);
+        const immediateIds = records
+          .filter(({ priority }) => priority === 'immediate')
+          .map(({ event }) => event.id);
+        await this.#removePersisted(immediateIds);
+        this.#report(error);
+        return { sent: 0, remaining: this.#queue.size };
+      }
+      this.#lastFlushRetryableFailure = true;
       const failure = this.#queue.retry(records);
       if (failure.dropped > 0) {
         this.#report(
@@ -273,12 +337,17 @@ export class SpectroClient implements SpectroClientPublic {
         );
       }
       this.#persist(failure.retried.filter(({ priority }) => priority === 'immediate'));
-      this.#removePersisted(
+      void this.#removePersisted(
         failure.droppedRecords
           .filter(({ priority }) => priority === 'immediate')
           .map(({ event }) => event.id),
       );
       this.#runtime.onTransportFailure?.(error, options);
+      const persistTransportFailure = this.#runtime.persistTransportFailure;
+      if (persistTransportFailure !== undefined) {
+        void this.#enqueuePersistence(() => persistTransportFailure(error, options));
+      }
+      await this.#persistenceWrites;
       this.#report(error);
       return { sent: 0, remaining: this.#queue.size };
     }
@@ -288,12 +357,21 @@ export class SpectroClient implements SpectroClientPublic {
     const durableQueue = this.#runtime.durableQueue;
     if (durableQueue === undefined) return;
     try {
+      await this.#runtime.beforeRestore?.();
+    } catch (error) {
+      this.#report(error);
+    }
+    try {
       const records = await durableQueue.load(this.#scope);
+      const expiredOnLoad = this.#runtime.consumeExpiredOnLoad?.() ?? 0;
+      if (expiredOnLoad > 0) {
+        this.#report(new Error(`Spectro dropped ${expiredOnLoad} expired event(s) after 24 hours`));
+      }
       const valid = records.filter(({ event }) => {
         const result = validateEvent(event);
         return result.success && serializedByteLength(result.data) <= MAX_EVENT_BYTES;
       });
-      const restored = this.#queue.restore(valid);
+      const restored = this.#queue.restore(valid, this.#runtime.storedAt);
       if (restored < valid.length) {
         this.#report(
           new Error(`Spectro could only restore ${restored} of ${valid.length} queued event(s)`),
@@ -313,32 +391,43 @@ export class SpectroClient implements SpectroClientPublic {
     }
   }
 
+  #enqueuePersistence(operation: () => Promise<void>): Promise<void> {
+    this.#persistenceWrites = this.#persistenceWrites
+      .then(async () => {
+        await this.#ready;
+        await operation();
+      })
+      .catch((error: unknown) => this.#report(error));
+    return this.#persistenceWrites;
+  }
+
   #persist(records: readonly QueuedEventRecord[]): void {
     const durableQueue = this.#runtime.durableQueue;
     if (durableQueue === undefined || records.length === 0) return;
-    this.#persistenceWrites = this.#persistenceWrites
-      .then(async () => {
-        await this.#ready;
-        const dropped = await durableQueue.save(this.#scope, records);
-        if (dropped > 0) {
-          this.#report(
-            new Error(`Spectro persistent outbox dropped ${dropped} event(s) at capacity`),
-          );
-        }
-      })
-      .catch((error: unknown) => this.#report(error));
+    const queuedAtById = new Map<string, number>();
+    for (const record of records) {
+      const queuedAt = this.#queue.getQueuedAt(record.event.id);
+      if (queuedAt !== undefined) queuedAtById.set(record.event.id, queuedAt);
+    }
+    const saveDurable = this.#runtime.saveDurable;
+    void this.#enqueuePersistence(async () => {
+      const dropped =
+        saveDurable !== undefined
+          ? await saveDurable(this.#scope, records, (eventId) => queuedAtById.get(eventId))
+          : await durableQueue.save(this.#scope, records);
+      if (dropped > 0) {
+        this.#report(
+          new Error(`Spectro persistent outbox dropped ${dropped} event(s) at capacity`),
+        );
+      }
+    });
   }
 
-  #removePersisted(eventIds: readonly string[]): void {
-    if (eventIds.length === 0) return;
+  #removePersisted(eventIds: readonly string[]): Promise<void> {
+    if (eventIds.length === 0) return Promise.resolve();
     const durableQueue = this.#runtime.durableQueue;
-    if (durableQueue === undefined) return;
-    this.#persistenceWrites = this.#persistenceWrites
-      .then(async () => {
-        await this.#ready;
-        await durableQueue.remove(this.#scope, eventIds);
-      })
-      .catch((error: unknown) => this.#report(error));
+    if (durableQueue === undefined) return Promise.resolve();
+    return this.#enqueuePersistence(() => durableQueue.remove(this.#scope, eventIds));
   }
 
   #report(error: unknown): void {

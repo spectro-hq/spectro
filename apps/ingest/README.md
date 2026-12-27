@@ -21,3 +21,19 @@ key or verifier. `@spectro/ingest` also exports `PostgresQuotaAdmissionRepositor
 paths remain opt-in and are intentionally not wired into
 `apps/ingest/src/server.ts`: all quota, retention, and self-serve switches
 default to `off`, and C1–C4 gates remain open.
+
+## CORS and SDK retry compatibility
+
+- Ingestion CORS permits only `POST` and `OPTIONS`, allows `content-type` and
+  `x-spectro-key`, and exposes `Retry-After` through
+  `Access-Control-Expose-Headers: Retry-After`. Reverse proxies (including
+  Caddy) must preserve both `Retry-After` and `Access-Control-Expose-Headers`.
+- `OPTIONS` preflight requests return `204` before authentication and perform no
+  write-key lookup, no admission, no quota accounting, and set no `Retry-After`
+  authority. Cross-origin `POST` requests still enforce write-key authentication,
+  exact origin allowlists, and project/environment scope.
+- Updated `@spectro/browser` clients classify permanent `400`/`401`/`403`/`409`/`413`
+  rejections and honor `Retry-After` on `429` and retryable `503` across all
+  send lanes. Legacy SDKs (`<= 0.1.0-alpha.1`) keep bounded generic retry
+  behavior and ignore `Retry-After`; do not rely on `context.sdk.version` as an
+  authenticated transport capability.

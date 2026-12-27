@@ -195,8 +195,16 @@ assert.ok(client.track('sdk_retry_smoke', { safe: true }));
 const failed = await client.flush();
 assert.equal(failed.sent, 0);
 assert.equal(failed.remaining, 1);
+const gated = await client.flush();
+assert.equal(gated.sent, 0);
+assert.equal(gated.remaining, 1);
 rejectDelivery = false;
-assert.equal((await client.flush()).sent, 1);
+await new Promise((resolve) => setTimeout(resolve, 1_350));
+assert.ok(
+  envelopes
+    .flatMap((envelope) => envelope.items.map((item) => item.payload))
+    .some((event) => event.name === 'sdk_retry_smoke'),
+);
 client.destroy();
 assert.equal(globalThis.fetch, instrumentedApplicationFetch);
 const sampledEnvelopes = [];
@@ -282,8 +290,13 @@ console.log('Packed singleton and explicit-provider runtime probes passed');
 writeFileSync(
   join(consumer, 'main.tsx'),
   `import { init, identify, resetUser, track, type BrowserClientOptions } from '@spectro/browser';
+import { SpectroTransportError } from '@spectro/core';
 import { createElement } from 'react';
 import { SpectroErrorBoundary, SpectroProvider, monitorProps, useSpectroIdentity, useSpectroRouteSync, useTrack } from '@spectro/react';
+void new SpectroTransportError();
+void new SpectroTransportError('msg');
+void new SpectroTransportError('msg', { cause: new Error('inner') });
+void new SpectroTransportError('msg', { cause: new Error('inner'), status: 429, code: 'rate_limited', retryAfterMs: 1_000, classification: 'retryable_with_delay' });
 const options: BrowserClientOptions = { projectId: 'prj_smoke', environment: 'test', apiKey: 'sp_smoke', endpoint: 'https://ingest.example.test',
   sampleRate: 1,
   errorSampleRate: 1,

@@ -12,9 +12,17 @@ const MAX_QUEUED_BYTES = 4 * 1_024 * 1_024;
 const MAX_DELIVERY_ATTEMPTS = 8;
 const MAX_CONTEXT_EVENTS = 8;
 const CONTEXT_WINDOW_MS = 10_000;
+const DEFAULT_MAX_QUEUED_AGE_MS = 24 * 60 * 60 * 1_000;
+const MAX_QUEUED_AT_ENTRIES = MAX_QUEUED_EVENTS * 2;
 
 interface QueueEntry extends QueuedEventRecord {
   bytes: number;
+  queuedAt: number;
+}
+
+export interface ExpiredQueueResult {
+  dropped: number;
+  droppedRecords: QueuedEventRecord[];
 }
 
 export interface EnqueueResult {
@@ -48,17 +56,32 @@ function pageId(event: SpectroEvent): string | undefined {
 
 export class EventQueue {
   readonly #events: QueueEntry[] = [];
+  readonly #queuedAtById = new Map<string, number>();
+  readonly #maxAgeMs: number;
   #bytes = 0;
 
-  enqueue(event: SpectroEvent, priority: DeliveryPriority = 'batch', attempts = 0): EnqueueResult {
+  constructor(maxAgeMs = DEFAULT_MAX_QUEUED_AGE_MS) {
+    this.#maxAgeMs = maxAgeMs;
+  }
+
+  enqueue(
+    event: SpectroEvent,
+    priority: DeliveryPriority = 'batch',
+    attempts = 0,
+    queuedAt = Date.now(),
+  ): EnqueueResult {
     const bytes = eventBytes(event);
     let dropped = 0;
     const droppedRecords: QueuedEventRecord[] = [];
     while (this.#events.length >= MAX_QUEUED_EVENTS || this.#bytes + bytes > MAX_QUEUED_BYTES) {
       const evictionIndex = this.#events.findIndex((entry) => entry.priority === 'batch');
       const index = evictionIndex >= 0 ? evictionIndex : priority === 'immediate' ? 0 : -1;
-      if (index < 0) return { accepted: false, dropped: dropped + 1, droppedRecords };
+      if (index < 0) {
+        this.#forgetQueuedAt(event.id);
+        return { accepted: false, dropped: dropped + 1, droppedRecords };
+      }
       const evicted = this.#removeAt(index);
+      this.#forgetQueuedAt(evicted.event.id);
       droppedRecords.push({
         event: evicted.event,
         priority: evicted.priority,
@@ -67,16 +90,27 @@ export class EventQueue {
       dropped += 1;
     }
 
-    this.#events.push({ event, priority, attempts, bytes });
+    const resolvedQueuedAt = this.#queuedAtById.get(event.id) ?? queuedAt;
+    this.#rememberQueuedAt(event.id, resolvedQueuedAt);
+    this.#events.push({ event, priority, attempts, bytes, queuedAt: resolvedQueuedAt });
     this.#bytes += bytes;
     return { accepted: true, dropped, droppedRecords };
   }
 
-  restore(records: readonly QueuedEventRecord[]): number {
+  restore(
+    records: readonly QueuedEventRecord[],
+    resolveQueuedAt?: (eventId: string) => number | undefined,
+  ): number {
     let restored = 0;
     for (const record of records) {
       if (this.#events.some((entry) => entry.event.id === record.event.id)) continue;
-      const result = this.enqueue(record.event, record.priority, record.attempts);
+      const resolvedQueuedAt = resolveQueuedAt?.(record.event.id);
+      const result = this.enqueue(
+        record.event,
+        record.priority,
+        record.attempts,
+        resolvedQueuedAt ?? Date.now(),
+      );
       if (result.accepted) restored += 1;
     }
     return restored;
@@ -129,9 +163,11 @@ export class EventQueue {
         if (this.#events.length === 0) {
           dropped += 1;
           droppedRecords.push(record);
+          this.#forgetQueuedAt(record.event.id);
           break;
         }
         const evicted = this.#removeAt(index);
+        this.#forgetQueuedAt(evicted.event.id);
         droppedRecords.push({
           event: evicted.event,
           priority: evicted.priority,
@@ -142,9 +178,12 @@ export class EventQueue {
       if (bytes > MAX_QUEUED_BYTES) {
         dropped += 1;
         droppedRecords.push(record);
+        this.#forgetQueuedAt(record.event.id);
         continue;
       }
-      this.#events.unshift({ ...record, bytes });
+      const queuedAt = this.#queuedAtById.get(record.event.id) ?? Date.now();
+      this.#rememberQueuedAt(record.event.id, queuedAt);
+      this.#events.unshift({ ...record, bytes, queuedAt });
       this.#bytes += bytes;
     }
     return { dropped, droppedRecords };
@@ -159,6 +198,7 @@ export class EventQueue {
       if (attempts >= MAX_DELIVERY_ATTEMPTS) {
         dropped += 1;
         droppedRecords.push({ ...record, attempts });
+        this.#forgetQueuedAt(record.event.id);
       } else {
         retried.push({ ...record, attempts });
       }
@@ -166,11 +206,54 @@ export class EventQueue {
     const prepended = this.prepend(retried);
     dropped += prepended.dropped;
     droppedRecords.push(...prepended.droppedRecords);
-    return { retried, dropped, droppedRecords };
+    const evictedIds = new Set(prepended.droppedRecords.map(({ event }) => event.id));
+    for (const id of evictedIds) this.#forgetQueuedAt(id);
+    const survivingRetried = retried.filter(({ event }) => !evictedIds.has(event.id));
+    return { retried: survivingRetried, dropped, droppedRecords };
+  }
+
+  acknowledge(eventIds: readonly string[]): void {
+    for (const eventId of eventIds) this.#forgetQueuedAt(eventId);
+  }
+
+  discard(eventIds: readonly string[]): void {
+    for (const eventId of eventIds) this.#forgetQueuedAt(eventId);
+  }
+
+  pruneExpired(now = Date.now()): ExpiredQueueResult {
+    const droppedRecords: QueuedEventRecord[] = [];
+    for (let index = this.#events.length - 1; index >= 0; index -= 1) {
+      const entry = this.#events[index];
+      if (entry === undefined || entry.queuedAt + this.#maxAgeMs > now) continue;
+      this.#removeAt(index);
+      this.#forgetQueuedAt(entry.event.id);
+      droppedRecords.unshift({
+        event: entry.event,
+        priority: entry.priority,
+        attempts: entry.attempts,
+      });
+    }
+    return { dropped: droppedRecords.length, droppedRecords };
+  }
+
+  getQueuedAt(eventId: string): number | undefined {
+    return this.#queuedAtById.get(eventId);
   }
 
   get size(): number {
     return this.#events.length;
+  }
+
+  #rememberQueuedAt(eventId: string, queuedAt: number): void {
+    if (!this.#queuedAtById.has(eventId) && this.#queuedAtById.size >= MAX_QUEUED_AT_ENTRIES) {
+      const oldestKey = this.#queuedAtById.keys().next().value;
+      if (oldestKey !== undefined) this.#queuedAtById.delete(oldestKey);
+    }
+    this.#queuedAtById.set(eventId, queuedAt);
+  }
+
+  #forgetQueuedAt(eventId: string): void {
+    this.#queuedAtById.delete(eventId);
   }
 
   #selectImmediate(): number[] {

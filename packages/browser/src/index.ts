@@ -1,4 +1,4 @@
-import { SpectroClient, SpectroValidationError } from '@spectro/core';
+import { SpectroClient, SpectroTransportError, SpectroValidationError } from '@spectro/core';
 import type { EventContext, JSONObject } from '@spectro/protocol';
 import type {
   CaptureOptions,
@@ -43,6 +43,35 @@ export interface BrowserClientOptions extends SpectroClientOptions {
 }
 
 const DEFAULT_FLUSH_INTERVAL_MS = 5_000;
+const INITIAL_RETRY_DELAY_MS = 1_000;
+const MAX_RETRY_BACKOFF_MS = 60_000;
+const MAX_RETRY_TIMER_SLICE_MS = 60_000;
+const MAX_RETRY_JITTER_MS = 5_000;
+const MIN_RETRY_JITTER_WINDOW_MS = 250;
+const RETRY_JITTER_RATIO = 0.2;
+
+function computeRetryJitterMs(baseDelayMs: number): number {
+  const windowMs = Math.min(
+    Math.max(Math.ceil(baseDelayMs * RETRY_JITTER_RATIO), MIN_RETRY_JITTER_WINDOW_MS),
+    MAX_RETRY_JITTER_MS,
+  );
+  const raw = Math.random();
+  const sample = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 1) : 0;
+  return Math.max(1, Math.min(windowMs, Math.floor(sample * windowMs) + 1));
+}
+
+function extractRetryAfterMs(error: unknown): number | undefined {
+  if (
+    !(error instanceof SpectroTransportError) ||
+    error.classification !== 'retryable_with_delay' ||
+    error.retryAfterMs === undefined ||
+    !Number.isFinite(error.retryAfterMs) ||
+    error.retryAfterMs <= 0
+  ) {
+    return undefined;
+  }
+  return error.retryAfterMs;
+}
 
 export interface BrowserClientPublic extends SpectroClientPublic {
   captureException(value: unknown, options?: CaptureExceptionOptions): string | undefined;
@@ -78,26 +107,37 @@ class BrowserClient implements BrowserClientPublic {
   #urgentFlushTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   #batchFlushTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   #retryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-  #retryDelayMs = 1_000;
+  #retryDelayMs = INITIAL_RETRY_DELAY_MS;
   #nextRetryAt = 0;
+  #serverRetryNotBefore = 0;
+  #pendingRetryOptions: FlushOptions | undefined;
   readonly #pageHideListener = (): void => {
     void this.#flushSafely({ keepalive: true });
   };
   readonly #visibilityChangeListener = (): void => {
-    if (document.visibilityState === 'hidden') this.#flushSafely({ keepalive: true });
+    if (document.visibilityState === 'hidden') void this.#flushSafely({ keepalive: true });
   };
   readonly #onlineListener = (): void => {
+    if (this.#destroyed) return;
+    this.#retryDelayMs = INITIAL_RETRY_DELAY_MS;
+    if (Date.now() < this.#serverRetryNotBefore) {
+      this.#nextRetryAt = this.#serverRetryNotBefore;
+      if (this.#core.queueSize > 0) this.#armRetryTimer({ priority: 'immediate' });
+      return;
+    }
     this.#clearTimer('retry');
-    this.#retryDelayMs = 1_000;
     this.#nextRetryAt = 0;
+    this.#serverRetryNotBefore = 0;
+    this.#pendingRetryOptions = undefined;
     void this.#flushSafely({ priority: 'immediate' }).then((result) => {
-      if (result.remaining > 0) return this.#flushSafely();
+      if (result.remaining > 0 && Date.now() >= this.#retryGateAt()) return this.#flushSafely();
       return undefined;
     });
   };
 
   constructor(options: BrowserClientOptions) {
     this.#onError = options.onError;
+    const scope = { projectId: options.projectId, environment: options.environment };
     const durableQueue =
       options.persistence === false || typeof indexedDB === 'undefined'
         ? undefined
@@ -109,14 +149,53 @@ class BrowserClient implements BrowserClientPublic {
       ...(options.user === undefined ? {} : { initialUser: options.user }),
       report: (error) => reportSafely(options.onError, error),
     });
+    let pendingServerCooldown: number | undefined;
     this.#core = new SpectroClient(
       { ...options, user: this.#identity.context() },
       new FetchTransport(options),
       {
-        ...(durableQueue === undefined ? {} : { durableQueue }),
+        ...(durableQueue === undefined
+          ? {}
+          : {
+              durableQueue,
+              beforeRestore: async () => {
+                const persisted = await durableQueue.loadRetryNotBefore(scope);
+                if (persisted > Date.now()) {
+                  this.#serverRetryNotBefore = Math.max(this.#serverRetryNotBefore, persisted);
+                  this.#nextRetryAt = Math.max(this.#nextRetryAt, this.#serverRetryNotBefore);
+                }
+              },
+              consumeExpiredOnLoad: () => durableQueue.consumeLastExpiredCount(scope),
+              saveDurable: (queueScope, records, resolveStoredAt) =>
+                durableQueue.save(queueScope, records, resolveStoredAt),
+              storedAt: (eventId: string) => durableQueue.getStoredAt(scope, eventId),
+              persistTransportSuccess: () => durableQueue.clearRetryNotBefore(scope),
+              persistTransportFailure: async (error) => {
+                const retryUntil = pendingServerCooldown;
+                pendingServerCooldown = undefined;
+                if (extractRetryAfterMs(error) === undefined || retryUntil === undefined) return;
+                await durableQueue.saveRetryNotBefore(scope, retryUntil);
+              },
+            }),
+        canSend: (flushOptions) => {
+          if (this.#destroyed) return false;
+          if (Date.now() < this.#retryGateAt()) {
+            if (this.#isOnline() && this.#core.queueSize > 0) this.#armRetryTimer(flushOptions);
+            return false;
+          }
+          return true;
+        },
         onImmediateEvent: () => this.#scheduleUrgentFlush(),
         onBatchReady: () => this.#scheduleBatchFlush(),
-        onTransportFailure: (_error, flushOptions) => this.#scheduleRetry(flushOptions),
+        onTransportSuccess: () => {
+          pendingServerCooldown = undefined;
+          this.#resetRetry();
+        },
+        onTransportFailure: (error, flushOptions) => {
+          this.#scheduleRetry(error, flushOptions);
+          pendingServerCooldown =
+            extractRetryAfterMs(error) === undefined ? undefined : this.#serverRetryNotBefore;
+        },
       },
     );
     const lifecycleRuntime = createBrowserLifecycleRuntime();
@@ -283,6 +362,10 @@ class BrowserClient implements BrowserClientPublic {
 
   flush(options?: FlushOptions): Promise<FlushResult> {
     if (this.#destroyed) return Promise.resolve({ sent: 0, remaining: 0 });
+    if (Date.now() < this.#retryGateAt()) {
+      if (this.#isOnline() && this.#core.queueSize > 0) this.#armRetryTimer(options);
+      return Promise.resolve({ sent: 0, remaining: this.#core.queueSize });
+    }
     if (options?.keepalive === true) {
       this.#errorCapture.resetContext();
       return this.#core.flush(options);
@@ -336,20 +419,16 @@ class BrowserClient implements BrowserClientPublic {
   #flushSafely(options?: FlushOptions): Promise<FlushResult> {
     if (this.#destroyed) return Promise.resolve({ sent: 0, remaining: 0 });
     if (options?.keepalive !== true && !this.#isOnline()) {
-      return Promise.resolve({ sent: 0, remaining: 0 });
+      return Promise.resolve({ sent: 0, remaining: this.#core.queueSize });
     }
-    if (options?.keepalive !== true && Date.now() < this.#nextRetryAt) {
-      return Promise.resolve({ sent: 0, remaining: 0 });
+    if (Date.now() < this.#retryGateAt()) {
+      if (this.#isOnline() && this.#core.queueSize > 0) this.#armRetryTimer(options);
+      return Promise.resolve({ sent: 0, remaining: this.#core.queueSize });
     }
-    return this.flush(options)
-      .then((result) => {
-        if (result.sent > 0) this.#resetRetry();
-        return result;
-      })
-      .catch((error: unknown) => {
-        reportSafely(this.#onError, error);
-        return { sent: 0, remaining: 0 };
-      });
+    return this.flush(options).catch((error: unknown) => {
+      reportSafely(this.#onError, error);
+      return { sent: 0, remaining: this.#core.queueSize };
+    });
   }
 
   #scheduleUrgentFlush(): void {
@@ -368,23 +447,83 @@ class BrowserClient implements BrowserClientPublic {
     }, 100);
   }
 
-  #scheduleRetry(options: FlushOptions): void {
-    if (this.#destroyed || !this.#isOnline()) return;
+  #retryGateAt(): number {
+    return Math.max(this.#nextRetryAt, this.#serverRetryNotBefore);
+  }
+
+  #mergePendingRetryOptions(options: FlushOptions | undefined): void {
+    if (options === undefined) return;
+    const nextPriority =
+      this.#pendingRetryOptions?.priority === 'immediate' || options.priority === 'immediate'
+        ? 'immediate'
+        : this.#pendingRetryOptions?.priority === 'batch' || options.priority === 'batch'
+          ? 'batch'
+          : undefined;
+    this.#pendingRetryOptions = nextPriority === undefined ? {} : { priority: nextPriority };
+  }
+
+  #scheduleRetry(error: unknown, options: FlushOptions): void {
+    if (this.#destroyed) return;
+    const now = Date.now();
+    const backoffDelayMs = this.#retryDelayMs;
+    this.#retryDelayMs = Math.min(this.#retryDelayMs * 2, MAX_RETRY_BACKOFF_MS);
+    const serverDelayMs = extractRetryAfterMs(error);
+    const baseDelayMs =
+      serverDelayMs !== undefined ? Math.max(backoffDelayMs, serverDelayMs) : backoffDelayMs;
+    const jitterMs = computeRetryJitterMs(baseDelayMs);
+    this.#nextRetryAt = Math.max(this.#nextRetryAt, now + baseDelayMs + jitterMs);
+    if (serverDelayMs !== undefined) {
+      this.#serverRetryNotBefore = Math.max(
+        this.#serverRetryNotBefore,
+        now + serverDelayMs + jitterMs,
+      );
+    }
+    this.#mergePendingRetryOptions(options);
+    if (!this.#isOnline() || this.#core.queueSize === 0) return;
     this.#clearTimer('retry');
-    const delay = this.#retryDelayMs;
-    this.#retryDelayMs = Math.min(this.#retryDelayMs * 2, 60_000);
-    this.#nextRetryAt = Date.now() + delay;
+    this.#armRetryTimer(this.#pendingRetryOptions);
+  }
+
+  #armRetryTimer(options?: FlushOptions): void {
+    this.#mergePendingRetryOptions(options);
+    if (this.#destroyed || !this.#isOnline() || this.#retryTimer !== undefined) return;
+    const remainingMs = Math.max(0, this.#retryGateAt() - Date.now());
+    const sliceMs = Math.min(remainingMs, MAX_RETRY_TIMER_SLICE_MS);
     this.#retryTimer = globalThis.setTimeout(() => {
       this.#retryTimer = undefined;
+      if (this.#destroyed) return;
+      this.#core.pruneExpired();
+      if (this.#core.queueSize === 0) {
+        this.#pendingRetryOptions = undefined;
+        return;
+      }
+      if (Date.now() < this.#retryGateAt()) {
+        this.#armRetryTimer(this.#pendingRetryOptions);
+        return;
+      }
+      const retryOptions = this.#pendingRetryOptions ?? {};
       this.#nextRetryAt = 0;
-      void this.#flushSafely(options);
-    }, delay);
+      this.#serverRetryNotBefore = 0;
+      this.#pendingRetryOptions = undefined;
+      void this.#flushSafely(retryOptions).then((result) => {
+        if (
+          retryOptions.priority === 'immediate' &&
+          result.remaining > 0 &&
+          Date.now() >= this.#retryGateAt()
+        ) {
+          return this.#flushSafely();
+        }
+        return undefined;
+      });
+    }, sliceMs);
   }
 
   #resetRetry(): void {
     this.#clearTimer('retry');
-    this.#retryDelayMs = 1_000;
+    this.#retryDelayMs = INITIAL_RETRY_DELAY_MS;
     this.#nextRetryAt = 0;
+    this.#serverRetryNotBefore = 0;
+    this.#pendingRetryOptions = undefined;
   }
 
   #isOnline(): boolean {
@@ -457,7 +596,7 @@ export function destroy(): void {
   client?.destroy();
 }
 
-export { FetchTransport } from './transport.js';
+export { FetchTransport, parseRetryAfterMs } from './transport.js';
 export { IndexedDbEventOutbox } from './outbox.js';
 export { DEFAULT_SESSION_TIMEOUT_MS } from './lifecycle.js';
 export { MAX_USER_TRAITS_BYTES } from './identity.js';
