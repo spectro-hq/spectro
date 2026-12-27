@@ -7,6 +7,11 @@ import {
   type SpectroEvent,
 } from '@spectro/protocol';
 
+import {
+  EventAdmissionLookupUnavailableError,
+  EventAdmissionVerificationError,
+  type EventAdmissionPort,
+} from './event-admission.js';
 import { createErrorFingerprint } from './fingerprint.js';
 import {
   EventProcessor,
@@ -14,6 +19,7 @@ import {
   type ProcessedEventObserver,
   type ProcessedEventWriter,
 } from './processor.js';
+import type { SymbolicationService } from './symbolication.js';
 
 const context = {
   sdk: { name: '@spectro/browser', version: '0.1.0' },
@@ -159,5 +165,176 @@ describe('EventProcessor', () => {
         admittedAt: 1_789_368_125_000,
       }),
     ).rejects.toBe(failure);
+  });
+
+  it('propagates per-event first admission times to writer and observer when eventAdmission is enabled', async () => {
+    const first: SpectroEvent<'custom'> = {
+      id: '01994f36-017a-78db-82af-8d463d754f1e',
+      type: 'custom',
+      name: 'old_event',
+      version: EVENT_VERSION,
+      timestamp: 1_789_368_123_456,
+      context,
+      payload: { properties: { kind: 'old' } },
+    };
+    const second = errorEvent('New failure');
+    const written: ProcessedEvent[][] = [];
+    const observed: ProcessedEvent[][] = [];
+    const eventAdmission: EventAdmissionPort = {
+      resolveAndVerify: vi.fn<EventAdmissionPort['resolveAndVerify']>(async () => [
+        {
+          projectId: 'prj_checkout',
+          environment: 'production',
+          eventId: first.id,
+          firstAdmissionMs: 1_000,
+          epoch: 1,
+          digestKeyVersion: 1,
+          state: 'confirmed',
+          tombstone: false,
+          tombstoneMs: null,
+          hasActiveLink: true,
+        },
+        {
+          projectId: 'prj_checkout',
+          environment: 'production',
+          eventId: second.id,
+          firstAdmissionMs: 9_000,
+          epoch: 2,
+          digestKeyVersion: 2,
+          state: 'confirmed',
+          tombstone: false,
+          tombstoneMs: null,
+          hasActiveLink: true,
+        },
+      ]),
+    };
+
+    const processor = new EventProcessor(
+      {
+        append: async (events) => {
+          written.push([...events]);
+        },
+      },
+      () => 1_789_368_130_000,
+      undefined,
+      {
+        observeAll: async (events) => {
+          observed.push([...events]);
+        },
+      },
+      eventAdmission,
+    );
+
+    await expect(
+      processor.process(envelopeOf(first, second), { admittedAt: 999_999 }),
+    ).resolves.toEqual({ processed: 2 });
+    expect(written[0]?.map((item) => item.processing.admittedAt)).toEqual([1_000, 9_000]);
+    expect(observed[0]?.map((item) => item.processing.admittedAt)).toEqual([1_000, 9_000]);
+  });
+
+  it('fails closed before symbolication, writer, or observer when verification fails or lookup is unavailable', async () => {
+    const symbolicate = vi.fn<SymbolicationService['symbolicate']>();
+    const append = vi.fn<ProcessedEventWriter['append']>();
+    const observeAll = vi.fn<ProcessedEventObserver['observeAll']>();
+
+    const verifyFailProcessor = new EventProcessor(
+      { append },
+      Date.now,
+      { symbolicate } as unknown as SymbolicationService,
+      { observeAll },
+      {
+        resolveAndVerify: async () => {
+          throw new EventAdmissionVerificationError('missing_record', 'missing');
+        },
+      },
+    );
+    await expect(
+      verifyFailProcessor.process(envelopeOf(errorEvent('Checkout failed')), {
+        admittedAt: 1_789_368_125_000,
+      }),
+    ).rejects.toBeInstanceOf(EventAdmissionVerificationError);
+
+    const outageProcessor = new EventProcessor(
+      { append },
+      Date.now,
+      { symbolicate } as unknown as SymbolicationService,
+      { observeAll },
+      {
+        resolveAndVerify: async () => {
+          throw new EventAdmissionLookupUnavailableError();
+        },
+      },
+    );
+    await expect(
+      outageProcessor.process(envelopeOf(errorEvent('Checkout failed')), {
+        admittedAt: 1_789_368_125_000,
+      }),
+    ).rejects.toBeInstanceOf(EventAdmissionLookupUnavailableError);
+
+    const mismatchProcessor = new EventProcessor(
+      { append },
+      Date.now,
+      { symbolicate } as unknown as SymbolicationService,
+      { observeAll },
+      {
+        resolveAndVerify: async () => [
+          {
+            projectId: 'prj_other',
+            environment: 'production',
+            eventId: errorEvent('Checkout failed').id,
+            firstAdmissionMs: 1_000,
+            epoch: 1,
+            digestKeyVersion: 1,
+            state: 'confirmed',
+            tombstone: false,
+            tombstoneMs: null,
+            hasActiveLink: true,
+          },
+        ],
+      },
+    );
+    await expect(
+      mismatchProcessor.process(envelopeOf(errorEvent('Checkout failed')), {
+        admittedAt: 1_789_368_125_000,
+      }),
+    ).rejects.toMatchObject({ code: 'scope_mismatch' });
+
+    expect(symbolicate).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+    expect(observeAll).not.toHaveBeenCalled();
+  });
+
+  it('rejects fenced deliveries containing submissionId when EventAdmissionPort is absent', async () => {
+    const symbolicate = vi.fn<SymbolicationService['symbolicate']>();
+    const append = vi.fn<ProcessedEventWriter['append']>();
+    const observeAll = vi.fn<ProcessedEventObserver['observeAll']>();
+    const customEvent: SpectroEvent<'custom'> = {
+      id: '01994f36-017a-78db-82af-8d463d754f1f',
+      type: 'custom',
+      name: 'mixed_custom',
+      version: EVENT_VERSION,
+      timestamp: 1_789_368_123_456,
+      context,
+      payload: { properties: {} },
+    };
+    const processor = new EventProcessor(
+      { append },
+      Date.now,
+      { symbolicate } as unknown as SymbolicationService,
+      { observeAll },
+    );
+
+    await expect(
+      processor.process(envelopeOf(errorEvent('Checkout failed'), customEvent), {
+        admittedAt: 1_789_368_125_000,
+        submissionId: 'a'.repeat(64),
+      }),
+    ).rejects.toMatchObject({
+      name: 'EventAdmissionVerificationError',
+      code: 'verification_unavailable',
+    });
+    expect(symbolicate).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+    expect(observeAll).not.toHaveBeenCalled();
   });
 });

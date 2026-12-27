@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveProcessorAlertingConfig, resolveProcessorSymbolicationConfig } from './config.js';
+import {
+  resolveProcessorAlertingConfig,
+  resolveProcessorEventAdmissionConfig,
+  resolveProcessorSymbolicationConfig,
+} from './config.js';
 
 describe('resolveProcessorSymbolicationConfig', () => {
   it('fails closed when PostgreSQL URL or artifact blob store configuration is missing', () => {
@@ -72,5 +76,29 @@ describe('resolveProcessorAlertingConfig', () => {
     expect(() =>
       resolveProcessorAlertingConfig({ SPECTRO_ALERT_DELIVERY_MODE: 'optional' }),
     ).toThrow(/enabled or disabled/);
+  });
+});
+
+describe('resolveProcessorEventAdmissionConfig', () => {
+  it('defaults strictly to off and validates enabled settings', () => {
+    expect(resolveProcessorEventAdmissionConfig({})).toEqual({ enabled: false });
+    expect(resolveProcessorEventAdmissionConfig({ SPECTRO_EVENT_ADMISSION_MODE: 'off' })).toEqual({
+      enabled: false,
+    });
+    expect(() =>
+      resolveProcessorEventAdmissionConfig({ SPECTRO_EVENT_ADMISSION_MODE: 'shadow' }),
+    ).toThrow(/off or enabled/);
+    expect(() =>
+      resolveProcessorEventAdmissionConfig({ SPECTRO_EVENT_ADMISSION_MODE: 'enabled' }),
+    ).toThrow(/SPECTRO_EVENT_ADMISSION_POSTGRES_URL/);
+    expect(
+      resolveProcessorEventAdmissionConfig({
+        SPECTRO_EVENT_ADMISSION_MODE: 'enabled',
+        SPECTRO_EVENT_ADMISSION_POSTGRES_URL: 'postgres://processor@127.0.0.1:5432/spectro',
+      }),
+    ).toEqual({
+      enabled: true,
+      postgresUrl: 'postgres://processor@127.0.0.1:5432/spectro',
+    });
   });
 });

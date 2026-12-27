@@ -70,5 +70,21 @@ describe('admission envelope codec', () => {
     expect(() =>
       decodeAdmittedEnvelope(encodeEnvelope(envelope), { ...metadata, envelopeId: '0'.repeat(32) }),
     ).toThrow('identity does not match');
+    expect(() =>
+      decodeAdmittedEnvelope(encodeEnvelope(envelope), {
+        ...metadata,
+        submissionId: 'not-a-digest',
+      }),
+    ).toThrow('submission identity header is invalid');
+    expect(
+      decodeAdmittedEnvelope(encodeEnvelope(envelope), {
+        ...metadata,
+        submissionId: 'a'.repeat(64),
+      }),
+    ).toEqual({
+      ...metadata,
+      submissionId: 'a'.repeat(64),
+      envelope,
+    });
   });
 });

@@ -13,13 +13,14 @@ events; it does not grant Console or query access.
 
 The internal `IngestWriteKeyGrant` includes the stable `writeKeyId` from
 `project_write_keys.id` for future quota accounting. It never includes the raw
-key or verifier. `@spectro/ingest` also exports
-`PostgresQuotaAdmissionRepository`, which calls the narrow `quota.admit`
-PostgreSQL function through a dedicated least-privilege `spectro_quota_reserver`
-role. Under ADR-067 that repository remains intentionally unwired in the
-ingestion service: all quota switches default to `off`, C1–C4 gates remain open,
-and no shadow, enforcement, expiry, deletion, or self-serve runtime path is
-started.
+key or verifier. `@spectro/ingest` also exports `PostgresQuotaAdmissionRepository`
+(`quota.admit` and `quota.finish_attempt` for `spectro_quota_reserver`),
+`FencedQuotaAdmissionCoordinator`, `PostgresQuotaReconciliationRepository`
+(`spectro_quota_reconciler`), `PostgresQuotaOperatorReleaseRepository`
+(`spectro_quota_owner`), and `QuotaReconciliationWorker`. In ADR-067 PR 3 these
+paths remain opt-in and are intentionally not wired into
+`apps/ingest/src/server.ts`: all quota, retention, and self-serve switches
+default to `off`, and C1–C4 gates remain open.
 
 ## CORS and SDK retry compatibility
 

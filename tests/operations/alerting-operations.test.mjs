@@ -64,6 +64,7 @@ test('minimal Compose SMTP environment starts with blank optional port and crede
   const environment = {
     ...process.env,
     POSTGRES_ADMIN_PASSWORD: 'synthetic-admin',
+    POSTGRES_MIGRATOR_PASSWORD: 'synthetic-migrator',
     POSTGRES_API_PASSWORD: 'synthetic-api',
     POSTGRES_INGEST_PASSWORD: 'synthetic-ingest',
     CLICKHOUSE_ADMIN_PASSWORD: 'synthetic-clickhouse-admin',
@@ -136,6 +137,7 @@ test('staging Compose accepts independent alert encryption and optional SMTP con
       env: {
         ...process.env,
         POSTGRES_ADMIN_PASSWORD: 'synthetic-admin',
+        POSTGRES_MIGRATOR_PASSWORD: 'synthetic-migrator',
         POSTGRES_API_PASSWORD: 'synthetic-api',
         POSTGRES_INGEST_PASSWORD: 'synthetic-ingest',
         CLICKHOUSE_ADMIN_PASSWORD: 'synthetic-clickhouse-admin',

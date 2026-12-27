@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { QuotaAdmissionResponseError, parseQuotaReservationResult } from './quota-admission.js';
+import {
+  QuotaAdmissionResponseError,
+  parseQuotaFinishAttemptResult,
+  parseQuotaReservationResult,
+} from './quota-admission.js';
+
+const TOKEN = 'a'.repeat(32);
 
 describe('quota admission response parsing', () => {
   it('parses every bounded status and rejection detail', () => {
@@ -19,24 +25,39 @@ describe('quota admission response parsing', () => {
       parseQuotaReservationResult({
         status: 'reserved',
         cycle_id: 1,
+        fence: 1,
+        attempt_token: TOKEN,
+        lease_expires_at_ms: 1_789_368_183_456,
+        lease_duration_ms: 60_000,
         candidate_ms: 1_789_368_123_456,
         period_ms: 1_788_220_800_000,
         mode: 'enforce',
+        takeover: false,
       }),
     ).toEqual({
       status: 'reserved',
       cycleId: 1,
+      fence: 1,
+      attemptToken: TOKEN,
+      leaseExpiresAtMs: 1_789_368_183_456,
+      leaseDurationMs: 60_000,
       candidateMs: 1_789_368_123_456,
       periodMs: 1_788_220_800_000,
       mode: 'enforce',
+      takeover: false,
     });
     expect(
       parseQuotaReservationResult({
         status: 'reserved',
         cycle_id: 2,
+        fence: 2,
+        attempt_token: TOKEN,
+        lease_expires_at_ms: 60_000,
+        lease_duration_ms: 60_000,
         candidate_ms: 1,
         period_ms: 0,
         mode: 'shadow',
+        takeover: true,
         would_reject: {
           retry_after: 17,
           scope: 'project',
@@ -47,9 +68,14 @@ describe('quota admission response parsing', () => {
     ).toEqual({
       status: 'reserved',
       cycleId: 2,
+      fence: 2,
+      attemptToken: TOKEN,
+      leaseExpiresAtMs: 60_000,
+      leaseDurationMs: 60_000,
       candidateMs: 1,
       periodMs: 0,
       mode: 'shadow',
+      takeover: true,
       wouldReject: {
         retryAfter: 17,
         scope: 'project',
@@ -74,6 +100,19 @@ describe('quota admission response parsing', () => {
     });
     expect(
       parseQuotaReservationResult({
+        status: 'admission_in_progress',
+        cycle_id: 3,
+        fence: 2,
+        retry_after: 12,
+      }),
+    ).toEqual({
+      status: 'admission_in_progress',
+      cycleId: 3,
+      fence: 2,
+      retryAfter: 12,
+    });
+    expect(
+      parseQuotaReservationResult({
         status: 'rate_limited',
         retry_after: 1,
         scope: 'key',
@@ -89,25 +128,41 @@ describe('quota admission response parsing', () => {
     });
   });
 
-  it('fails closed on malformed and unbounded response shapes', () => {
+  it('fails closed on malformed and unbounded reservation shapes', () => {
+    const validReserved = {
+      status: 'reserved',
+      cycle_id: 1,
+      fence: 1,
+      attempt_token: TOKEN,
+      lease_expires_at_ms: 1000,
+      lease_duration_ms: 1000,
+      candidate_ms: 0,
+      period_ms: 0,
+      mode: 'enforce',
+      takeover: false,
+    };
     const invalid: unknown[] = [
       null,
       [],
       'off',
       {},
       { status: 'unknown' },
-      { status: 'reserved', cycle_id: -1, candidate_ms: 0, period_ms: 0, mode: 'enforce' },
-      { status: 'reserved', cycle_id: 1.5, candidate_ms: 0, period_ms: 0, mode: 'enforce' },
-      { status: 'reserved', cycle_id: 1, candidate_ms: 0, period_ms: 0, mode: 'off' },
-      {
-        status: 'reserved',
-        cycle_id: 1,
-        candidate_ms: 0,
-        period_ms: 0,
-        mode: 'enforce',
-        would_reject: 'no',
-      },
+      { ...validReserved, cycle_id: 0 },
+      { ...validReserved, cycle_id: -1 },
+      { ...validReserved, cycle_id: 1.5 },
+      { ...validReserved, fence: 0 },
+      { ...validReserved, attempt_token: 'short' },
+      { ...validReserved, lease_expires_at_ms: -1 },
+      { ...validReserved, lease_duration_ms: 0 },
+      { ...validReserved, lease_duration_ms: -1 },
+      { ...validReserved, lease_duration_ms: '60000' },
+      { ...validReserved, takeover: 'false' },
+      { ...validReserved, mode: 'off' },
+      { ...validReserved, would_reject: 'no' },
+      { status: 'duplicate', cycle_id: 0, candidate_ms: 0, period_ms: 0, mode: 'enforce' },
       { status: 'duplicate', cycle_id: 1, candidate_ms: 0, period_ms: 0, mode: 'off' },
+      { status: 'admission_in_progress', cycle_id: 1, fence: 1, retry_after: 0 },
+      { status: 'admission_in_progress', cycle_id: 1, fence: 0, retry_after: 1 },
       {
         status: 'rate_limited',
         retry_after: 0,
@@ -139,6 +194,77 @@ describe('quota admission response parsing', () => {
     ];
     for (const value of invalid) {
       expect(() => parseQuotaReservationResult(value)).toThrow(QuotaAdmissionResponseError);
+    }
+  });
+
+  it('parses and validates finish_attempt results strictly', () => {
+    expect(parseQuotaFinishAttemptResult({ status: 'confirmed', cycle_id: 1, fence: 1 })).toEqual({
+      status: 'confirmed',
+      cycleId: 1,
+      fence: 1,
+    });
+    expect(
+      parseQuotaFinishAttemptResult({
+        status: 'confirmed',
+        cycle_id: 1,
+        callback_ignored: true,
+      }),
+    ).toEqual({
+      status: 'confirmed',
+      cycleId: 1,
+      callbackIgnored: true,
+    });
+    expect(parseQuotaFinishAttemptResult({ status: 'released', cycle_id: 2, fence: 1 })).toEqual({
+      status: 'released',
+      cycleId: 2,
+      fence: 1,
+    });
+    expect(
+      parseQuotaFinishAttemptResult({
+        status: 'uncertain',
+        cycle_id: 3,
+        fence: 2,
+        lease_expired: true,
+        positive_evidence: true,
+      }),
+    ).toEqual({
+      status: 'uncertain',
+      cycleId: 3,
+      fence: 2,
+      leaseExpired: true,
+      positiveEvidence: true,
+    });
+    expect(
+      parseQuotaFinishAttemptResult({
+        status: 'stale_recorded',
+        cycle_id: 4,
+        fence: 1,
+        positive_evidence: true,
+      }),
+    ).toEqual({
+      status: 'stale_recorded',
+      cycleId: 4,
+      fence: 1,
+      positiveEvidence: true,
+    });
+    expect(
+      parseQuotaFinishAttemptResult({ status: 'callback_ignored', cycle_id: 5, fence: 1 }),
+    ).toEqual({
+      status: 'callback_ignored',
+      cycleId: 5,
+      fence: 1,
+    });
+
+    for (const invalid of [
+      null,
+      {},
+      { status: 'other', cycle_id: 1 },
+      { status: 'confirmed', cycle_id: 0 },
+      { status: 'stale_recorded', cycle_id: 1, fence: 1 },
+      { status: 'uncertain', cycle_id: 1 },
+      { status: 'callback_ignored', cycle_id: 1, fence: 0 },
+    ]) {
+      expect(() => parseQuotaFinishAttemptResult(invalid)).toThrow(QuotaAdmissionResponseError);
     }
   });
 });
