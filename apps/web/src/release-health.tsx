@@ -125,7 +125,7 @@ export function ReleaseHealthExplorer() {
         return createIllustrativeReleaseComparisonTimeseries({
           from: queryWindow.from,
           to: queryWindow.to,
-          releases,
+          releases: createIllustrativeReleases(queryAnchor, search).data,
         });
       }
       return fetchEventsTimeseries({

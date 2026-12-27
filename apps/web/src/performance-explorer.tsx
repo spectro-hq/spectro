@@ -169,7 +169,7 @@ export function PerformanceExplorer() {
           from: queryWindow.from,
           to: queryWindow.to,
           ...(search.metric ? { metric: search.metric } : {}),
-          groups,
+          groups: createIllustrativePerformance(queryAnchor, search).data,
         });
       }
       return fetchPerformanceTimeseries({

@@ -1476,6 +1476,7 @@ function IssuesExplorer() {
       search.source,
       search.name,
       search.release,
+      search.source === 'illustrative' ? search.status : null,
       search.userId,
       search.anonymousId,
       search.pagePath,
@@ -1491,10 +1492,17 @@ function IssuesExplorer() {
     ],
     queryFn: async ({ signal }) => {
       if (search.source === 'illustrative') {
+        const needle = search.query?.toLowerCase();
+        const illustrativeIssues = createIllustrativeIssues(queryAnchor, search).filter(
+          (issue) =>
+            needle === undefined ||
+            issue.message.toLowerCase().includes(needle) ||
+            (issue.name ?? '').toLowerCase().includes(needle),
+        );
         return createIllustrativeIssuesTimeseries({
           from: queryWindow.from,
           to: queryWindow.to,
-          issues,
+          issues: illustrativeIssues,
         });
       }
       return fetchIssuesTimeseries({

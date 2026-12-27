@@ -24,16 +24,16 @@ A future private application form needs a chosen service/backend, recipient, pri
 
 ## Images and sample content
 
-All images in `apps/web/public/landing/` are captures of this repository's actual UI using `source=illustrative`, taken at base revision `b69fb03` and re-shot at device pixel ratio 2 against `vite dev` on the current working tree (console code unchanged since `b69fb03` apart from unrelated owner edits). They use synthetic fixtures from `illustrative-events.ts`, `illustrative-issues.ts`, `illustrative-performance.ts`, and `illustrative-network.ts`. The event captures are cropped to the full bounds of the listed component selector — no fixed-height clipping. The three detail captures are shot at a 1920×900 viewport and cropped to the component's content box, excluding the console's own hairline borders, so the unified `.capture-frame` (hairline border, 16px radius) is the only visible frame; every capture image renders at `width: 100%` so it always fills its frame at any breakpoint. The `width`/`height` attributes record the 1× CSS-pixel size; the files themselves are 2×.
+All images in `apps/web/public/landing/` are captures of this repository's actual UI using `source=illustrative`, re-shot for `v0.1.0-alpha.1` at device pixel ratio 2 against `vite dev` at a 1440×1500 viewport. They use synthetic fixtures from `illustrative-events.ts`, `illustrative-issues.ts`, `illustrative-performance.ts`, `illustrative-network.ts`, and `illustrative-timeseries.ts`. Each desktop workspace capture crops the exact union bounding box from `.trend-panel` through the workspace bench (showing the ECharts trend chart, enriched filter bar, list ledger, and detail panel); the mobile `event-context.webp` crops `.event-detail`. Every capture image renders at `width: 100%` inside `.capture-frame` (hairline border, 16px radius). The `width`/`height` attributes record the 1× CSS-pixel size; the files themselves are 2×.
 
-| Asset                | Source surface                        | Crop                        | Intrinsic size |
-| -------------------- | ------------------------------------- | --------------------------- | -------------- |
-| `events.webp`        | `/?source=illustrative`               | `.focus-bench`              | 2400×1434      |
-| `event-context.webp` | `/?source=illustrative`               | `.event-detail`             | 968×1430       |
-| `issues.webp`        | `/issues?source=illustrative`         | `.issue-detail`             | 1422×1324      |
-| `performance.webp`   | `/performance?source=illustrative`    | `.performance-detail`       | 1422×1030      |
-| `network.webp`       | `/network?source=illustrative`        | `.performance-detail`       | 1422×1172      |
-| `og.png`             | Redesigned hero, rendered at 1200×630 | `og:image` + `twitter:card` | —              |
+| Asset                | Source surface                                   | Crop                                  | Intrinsic size |
+| -------------------- | ------------------------------------------------ | ------------------------------------- | -------------- |
+| `events.webp`        | `/app/?source=illustrative&range=30m`            | `.trend-panel` + `.focus-bench`       | 2398×2324      |
+| `event-context.webp` | `/app/?source=illustrative&range=30m`            | `.event-detail`                       | 966×1450       |
+| `issues.webp`        | `/app/issues?source=illustrative&range=30m`      | `.trend-panel` + `.issue-bench`       | 2398×2292      |
+| `performance.webp`   | `/app/performance?source=illustrative&range=30m` | `.trend-panel` + `.performance-bench` | 2398×2096      |
+| `network.webp`       | `/app/network?source=illustrative&range=30m`     | `.trend-panel` + `.performance-bench` | 2398×2200      |
+| `og.png`             | Redesigned hero, rendered at 1200×630            | `og:image` + `twitter:card`           | 1200×630       |
 
 Creator: Spectro project UI, captured locally for this page. No external photographs, stock imagery, generated imagery, fonts, or footage are used. These assets retain the repository's existing platform/brand licensing status; no new license is granted. Every proof figure carries a right-aligned "Sample data" capsule in its caption row — never over the capture — and each links to the full-size capture.
 

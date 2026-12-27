@@ -255,13 +255,13 @@
                       ><source
                         media="(max-width: 540px)"
                         srcset="/landing/event-context.webp"
-                        width="482"
-                        height="714" />
+                        width="483"
+                        height="725" />
                       <img
                         src="/landing/events.webp"
-                        alt="Spectro event explorer: the selected runtime error with its session, page and release context; desktop also shows the surrounding event ledger."
-                        width="1198"
-                        height="716"
+                        alt="Spectro event explorer: the selected runtime error with its session, page and release context; desktop also shows the volume trend chart, filter bar and surrounding event ledger."
+                        width="1199"
+                        height="1162"
                         loading="lazy"
                     /></picture>
                   </a>
@@ -271,8 +271,9 @@
                 </div>
                 <figcaption>
                   <span class="caption-copy"
-                    >The event explorer, with a selected checkout error and its context. Every
-                    product capture on this page uses sample data.
+                    >The event explorer, with volume trends, multi-dimensional filters, and a
+                    selected checkout error with its context. Every product capture on this page
+                    uses sample data.
                     <a class="capture-link" href="/landing/events.webp"
                       >View full-size capture</a
                     ></span
@@ -306,16 +307,17 @@
                   >
                     <img
                       src="/landing/issues.webp"
-                      alt="Issue detail with a grouped TypeError, affected sessions, lifecycle status and a link to matching events. Sample data."
-                      width="711"
-                      height="662"
+                      alt="Issues workspace with error occurrence trend chart, grouped TypeError, affected sessions, lifecycle status and a link to matching events. Sample data."
+                      width="1199"
+                      height="1146"
                       loading="lazy"
                     />
                   </a>
                 </div>
                 <figcaption>
                   <span class="caption-copy"
-                    >28 occurrences, 17 affected sessions and an entry to matching events.
+                    >Error occurrence trends, 28 occurrences across 17 affected sessions, and an
+                    entry to matching events.
                     <a class="capture-link" href="/landing/issues.webp"
                       >View full-size capture</a
                     ></span
@@ -325,11 +327,13 @@
               <div class="split-copy">
                 <h2 id="issues-title" class="t2">Find errors that keep coming back</h2>
                 <p>
-                  See occurrences and affected sessions for each error group. Open the matching
-                  events to investigate individual reports.
+                  Upload Source Map v3 artifacts from CI to resolve minified frames back to original
+                  source files and line numbers. Track error occurrence trends, affected sessions
+                  and lifecycle state across releases.
                 </p>
                 <p class="supporting-copy">
-                  Track open, resolved and ignored issues as your team investigates.
+                  Catch regressions and threshold spikes proactively with Webhook, Slack and email
+                  alerts.
                 </p>
               </div>
             </div>
@@ -340,8 +344,8 @@
               <article class="pair-item">
                 <h2 class="t3">Inspect page performance</h2>
                 <p>
-                  Read Web Vitals by page. Compare percentiles and rating distributions, then open
-                  the contributing events with their context.
+                  Read Web Vitals trends and rating breakdowns by page. Compare percentiles and
+                  sample distributions, then open the contributing events with their context.
                 </p>
                 <figure class="proof-image">
                   <div class="capture-frame">
@@ -351,16 +355,16 @@
                     >
                       <img
                         src="/landing/performance.webp"
-                        alt="Performance detail for checkout LCP, with percentiles, sample counts and rating distribution. Sample data."
-                        width="711"
-                        height="515"
+                        alt="Performance workspace with sample rating trend chart and checkout LCP percentiles, sample counts and rating distribution. Sample data."
+                        width="1199"
+                        height="1048"
                         loading="lazy"
                       />
                     </a>
                   </div>
                   <figcaption>
                     <span class="caption-copy"
-                      >Checkout LCP with percentiles and rating distribution.
+                      >Performance sample trends and checkout LCP percentiles.
                       <a class="capture-link" href="/landing/performance.webp"
                         >View full-size capture</a
                       ></span
@@ -371,8 +375,8 @@
               <article class="pair-item">
                 <h2 class="t3">Inspect the request</h2>
                 <p>
-                  Compare request duration, failures and response status by target and page. Move
-                  from a request group to individual network events.
+                  Compare request volume, latency trends, failures and response status by target and
+                  page. Move from a request group to individual network events.
                 </p>
                 <p class="supporting-copy">
                   Timing and status help you investigate. Request and response bodies are excluded
@@ -383,16 +387,16 @@
                     <a href="/landing/network.webp" aria-label="View the full-size network capture">
                       <img
                         src="/landing/network.webp"
-                        alt="Network detail for checkout requests, with latency percentiles, failures and response status distribution. Sample data."
-                        width="711"
-                        height="586"
+                        alt="Network workspace with request volume and P75/P95 latency trend chart, failures and response status distribution. Sample data."
+                        width="1199"
+                        height="1100"
                         loading="lazy"
                       />
                     </a>
                   </div>
                   <figcaption>
                     <span class="caption-copy"
-                      >Request timing, failures and response status.
+                      >Request volume, P75/P95 latency trends and response status.
                       <a class="capture-link" href="/landing/network.webp"
                         >View full-size capture</a
                       ></span
@@ -410,12 +414,18 @@
               <div class="dev-copy">
                 <h2 id="developer-title" class="t2">Connect your browser app</h2>
                 <p>
-                  Initialize the browser SDK with your project and environment. Errors, Web Vitals,
-                  requests and page lifecycles share the same event context.
+                  Initialize the browser SDK with your project and environment, or connect a React
+                  app with <code>@spectro/react</code> (Provider, hooks and
+                  <code>SpectroErrorBoundary</code>). Control volume with per-event-type sampling
+                  and <code>beforeSend</code>, attach user context with <code>identify()</code>,
+                  correlate requests with W3C <code>traceparent</code>, and ship under Strict CSP
+                  with precompiled standalone builds.
                 </p>
                 <p>
-                  Add your own product events with <code>track()</code>. Inspect them in the same
-                  event explorer.
+                  Add your own product events with <code>track()</code>, and inspect everything in
+                  the Console or through scoped <code>telemetry:read</code> <code>spk_</code> API
+                  tokens (SHA-256 verified via HTTP API, with deterministic agent/CLI tooling in the
+                  repo).
                 </p>
                 <p>
                   Working with a coding agent? The brief gives it everything it needs — install,
@@ -449,11 +459,12 @@
                     aria-label="Brief for an AI coding agent to integrate the browser SDK"
                   ><code>Integrate the Spectro browser SDK into this app.
 
-Install @spectro/browser@0.1.0-alpha.0, call init() once at
-startup with our projectId, environment, browser write key,
-ingestion origin (no /v1/envelope — the SDK appends it) and
-release, then instrument the key product actions with
-track(). Follow the SDK guide for the API:
+Install @spectro/browser@0.1.0-alpha.1 (and
+@spectro/react@0.1.0-alpha.1 for React apps), call init()
+once at startup with our projectId, environment, browser
+write key, ingestion origin (no /v1/envelope — the SDK
+appends it) and release, then instrument key product
+actions with track(). Follow the SDK guide for the API:
 https://github.com/spectro-hq/spectro/blob/main/packages/browser/README.md</code></pre>
                   <p class="code-note">
                     Paste it into Claude Code, Cursor, Codex or any agent that can edit your repo.
@@ -482,7 +493,7 @@ https://github.com/spectro-hq/spectro/blob/main/packages/browser/README.md</code
                       id="install-command"
                       tabindex="0"
                       aria-label="Install the alpha browser SDK"
-                    ><code>npm install @spectro/browser@0.1.0-alpha.0</code></pre>
+                    ><code>npm install @spectro/browser@0.1.0-alpha.1</code></pre>
                   </li>
                   <li>
                     <div class="step-head">
@@ -615,9 +626,10 @@ track(<span class="code-string">'checkout_started'</span>, {
                 <summary>What can I investigate today?</summary>
                 <div class="faq-answer">
                   <p>
-                    Browser errors, performance, network activity and sessions, plus custom events.
-                    Release views and the shared event explorer connect these signals to captured
-                    evidence.
+                    Symbolicated browser errors (via CI Source Map v3 uploads), Web Vitals
+                    performance, network activity, sessions and custom events. Trend charts,
+                    multi-dimensional filters, Webhook/Slack/email alerts, release views and scoped
+                    read-only API tokens connect these signals to captured evidence.
                   </p>
                 </div>
               </details>
@@ -634,9 +646,9 @@ track(<span class="code-string">'checkout_started'</span>, {
                 <summary>Is the browser SDK open source?</summary>
                 <div class="faq-answer">
                   <p>
-                    Yes. The browser, core, types and protocol packages are MIT-licensed. They are
-                    currently in alpha. The hosted platform’s license is separate and has not been
-                    finalized.
+                    Yes. The react, browser, core, types and protocol packages are MIT-licensed and
+                    published as <code>0.1.0-alpha.1</code> on npm. The hosted platform’s license
+                    and repository MCP package licensing are separate and have not been finalized.
                   </p>
                   <a
                     class="text-link"

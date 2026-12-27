@@ -162,7 +162,7 @@ export function NetworkExplorer() {
         return createIllustrativeNetworkTimeseries({
           from: queryWindow.from,
           to: queryWindow.to,
-          groups,
+          groups: createIllustrativeNetwork(queryAnchor, search).data,
         });
       }
       return fetchNetworkTimeseries({
