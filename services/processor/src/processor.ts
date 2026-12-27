@@ -1,5 +1,6 @@
 import type { Envelope, SpectroEvent } from '@spectro/protocol';
 
+import { EventAdmissionVerificationError, type EventAdmissionPort } from './event-admission.js';
 import { createErrorFingerprint } from './fingerprint.js';
 import type {
   EventSymbolicationMetadata,
@@ -91,35 +92,60 @@ export class EventProcessor {
   readonly #clock: ProcessorClock;
   readonly #symbolication: SymbolicationService | undefined;
   readonly #observer: ProcessedEventObserver | undefined;
+  readonly #eventAdmission: EventAdmissionPort | undefined;
 
   constructor(
     writer: ProcessedEventWriter,
     clock: ProcessorClock = Date.now,
     symbolication?: SymbolicationService,
     observer?: ProcessedEventObserver,
+    eventAdmission?: EventAdmissionPort,
   ) {
     this.#writer = writer;
     this.#clock = clock;
     this.#symbolication = symbolication;
     this.#observer = observer;
+    this.#eventAdmission = eventAdmission;
   }
 
   async process(
     envelope: Envelope,
     options: ProcessEnvelopeOptions = {},
   ): Promise<ProcessEnvelopeResult> {
+    const rawEvents = envelope.items.map((item) => item.payload);
+    const verifiedAdmissions =
+      this.#eventAdmission === undefined
+        ? undefined
+        : await this.#eventAdmission.resolveAndVerify(rawEvents);
+    if (verifiedAdmissions !== undefined && verifiedAdmissions.length !== rawEvents.length) {
+      throw new EventAdmissionVerificationError(
+        'invalid_response',
+        'Event admission verification returned an unexpected record count.',
+      );
+    }
+
     const processedAt = this.#clock();
     const events: ProcessedEvent[] = [];
-    for (const item of envelope.items) {
+    for (let index = 0; index < rawEvents.length; index += 1) {
+      const event = rawEvents[index]!;
+      let admittedAt = options.admittedAt;
+      if (verifiedAdmissions !== undefined) {
+        const verified = verifiedAdmissions[index]!;
+        if (
+          verified.projectId !== event.context.project.id ||
+          verified.environment !== event.context.environment ||
+          verified.eventId !== event.id
+        ) {
+          throw new EventAdmissionVerificationError(
+            'scope_mismatch',
+            'Verified event admission record does not match the envelope event.',
+          );
+        }
+        admittedAt = verified.firstAdmissionMs;
+      }
       events.push(
         // oxlint-disable-next-line no-await-in-loop -- freeze error symbolication decisions deterministically before ClickHouse append.
-        await processEvent(
-          item.payload,
-          envelope.sentAt,
-          options.admittedAt,
-          processedAt,
-          this.#symbolication,
-        ),
+        await processEvent(event, envelope.sentAt, admittedAt, processedAt, this.#symbolication),
       );
     }
     await this.#writer.append(events);

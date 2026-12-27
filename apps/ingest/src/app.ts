@@ -10,6 +10,7 @@ import {
   validateEnvelope,
 } from '@spectro/protocol';
 
+import type { FencedQuotaAdmissionHandler } from './fenced-admission.js';
 import { InMemoryEventStore, type EventStore } from './store.js';
 import type { IngestWriteKeyAuthorizer } from './write-key-authorizer.js';
 
@@ -19,11 +20,15 @@ export interface IngestAppOptions {
   allowedOrigins?: string[];
   logger?: boolean;
   store?: EventStore;
+  quotaAdmission?: FencedQuotaAdmissionHandler;
 }
 
 export function createIngestApp(options: IngestAppOptions): FastifyInstance {
   if ((options.apiKey === undefined) === (options.writeKeyAuthorizer === undefined)) {
     throw new Error('Configure exactly one ingestion key authorizer');
+  }
+  if (options.quotaAdmission !== undefined && options.writeKeyAuthorizer === undefined) {
+    throw new Error('Quota admission requires a write-key authorizer');
   }
   const app = Fastify({
     bodyLimit: MAX_ENVELOPE_BYTES,
@@ -144,6 +149,99 @@ export function createIngestApp(options: IngestAppOptions): FastifyInstance {
             message: 'Every event must match the project and environment of its write key.',
           },
         });
+      }
+
+      if (options.quotaAdmission !== undefined && grant !== undefined) {
+        let outcome: Awaited<ReturnType<FencedQuotaAdmissionHandler['admit']>>;
+        try {
+          outcome = await options.quotaAdmission.admit({
+            writeKeyId: grant.writeKeyId,
+            projectId: grant.projectId,
+            environment: grant.environment,
+            envelope: validation.data,
+          });
+        } catch {
+          request.log.error({ code: 'quota_unavailable' }, 'quota admission failed');
+          return reply.code(503).send({
+            error: {
+              code: 'quota_unavailable',
+              message: 'Quota admission is temporarily unavailable.',
+            },
+          });
+        }
+
+        switch (outcome.status) {
+          case 'accepted':
+            return reply.code(202).send({ accepted: outcome.accepted });
+          case 'rate_limited':
+            return reply
+              .header('Retry-After', String(outcome.retryAfter))
+              .code(429)
+              .send({
+                error: {
+                  code: 'rate_limited',
+                  message: 'The project admission limit has been reached.',
+                  scope: outcome.scope,
+                  window: outcome.window,
+                  resource: outcome.resource,
+                },
+              });
+          case 'admission_in_progress':
+            return reply
+              .header('Retry-After', String(outcome.retryAfter))
+              .code(503)
+              .send({
+                error: {
+                  code: 'admission_in_progress',
+                  message: 'An identical admission attempt is currently in progress.',
+                },
+              });
+          case 'admission_conflict':
+            return reply.code(409).send({
+              error: {
+                code: 'admission_conflict',
+                message: 'The submission identity conflicts with previously admitted content.',
+              },
+            });
+          case 'permission_denied':
+            return reply.code(401).send({
+              error: {
+                code: 'unauthorized',
+                message: 'A valid Spectro project key is required.',
+              },
+            });
+          case 'duplicate_event_id':
+            return reply.code(400).send({
+              error: {
+                code: 'invalid_envelope',
+                message: 'An envelope cannot repeat an event ID.',
+              },
+            });
+          case 'invalid_request':
+            return reply.code(400).send({
+              error: {
+                code: 'invalid_envelope',
+                message: 'The envelope does not match Spectro Protocol V1.',
+              },
+            });
+          case 'key_unavailable':
+          case 'quota_unavailable':
+            request.log.error({ code: 'quota_unavailable' }, 'quota admission unavailable');
+            return reply.code(503).send({
+              error: {
+                code: 'quota_unavailable',
+                message: 'Quota admission is temporarily unavailable.',
+              },
+            });
+          case 'admission_unavailable':
+            request.log.error({ code: 'admission_unavailable' }, 'durable admission failed');
+            return reply.code(503).send({
+              error: {
+                code: 'admission_unavailable',
+                message: 'Durable event admission is temporarily unavailable.',
+              },
+            });
+        }
       }
 
       try {

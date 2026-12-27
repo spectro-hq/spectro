@@ -85,3 +85,34 @@ export function resolveProcessorSymbolicationConfig(
 
   return { enabled: true, postgresUrl, blobStore };
 }
+
+export type ProcessorEventAdmissionConfig =
+  | { readonly enabled: false }
+  | {
+      readonly enabled: true;
+      readonly postgresUrl: string;
+    };
+
+/**
+ * Resolves event-level first-admission verification configuration. It defaults
+ * strictly to `off` until C1-C4 gates and managed key custody are ready.
+ */
+export function resolveProcessorEventAdmissionConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): ProcessorEventAdmissionConfig {
+  const mode = env.SPECTRO_EVENT_ADMISSION_MODE;
+  if (mode === undefined || mode === 'off') {
+    return { enabled: false };
+  }
+  if (mode !== 'enabled') {
+    throw new Error('SPECTRO_EVENT_ADMISSION_MODE must be off or enabled.');
+  }
+
+  const postgresUrl = env.SPECTRO_EVENT_ADMISSION_POSTGRES_URL?.trim();
+  if (!postgresUrl) {
+    throw new Error(
+      'SPECTRO_EVENT_ADMISSION_MODE=enabled requires SPECTRO_EVENT_ADMISSION_POSTGRES_URL.',
+    );
+  }
+  return { enabled: true, postgresUrl };
+}

@@ -2,6 +2,8 @@ import {
   AckPolicy,
   DeliverPolicy,
   DiscardPolicy,
+  JetStreamApiCodes,
+  JetStreamApiError,
   RetentionPolicy,
   StorageType,
   jetstream,
@@ -9,6 +11,7 @@ import {
   type Consumer,
   type JetStreamClient,
   type JetStreamManager,
+  type JetStreamPublishOptions,
   type JsMsg,
 } from '@nats-io/jetstream';
 import { headers, nanos, type NatsConnection } from '@nats-io/transport-node';
@@ -21,25 +24,109 @@ import {
   ADMITTED_SUBJECT,
   ENVELOPE_ID_HEADER,
   PROCESSOR_CONSUMER,
+  SUBMISSION_ID_HEADER,
   createAdmissionMetadata,
   decodeAdmittedEnvelope,
   encodeEnvelope,
   type AdmittedEnvelope,
   type AdmissionMetadata,
 } from './admission.js';
+import { createSubmissionId } from './quota-identity.js';
 
 const DEFAULT_MAX_STREAM_BYTES = 10 * 1024 * 1024 * 1024;
 const DEFAULT_ACK_WAIT_MS = 30_000;
 const DEFAULT_DUPLICATE_WINDOW_MS = 120_000;
 const DEFAULT_RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 120_000, 600_000] as const;
+const DEFAULT_MAX_EVIDENCE_SCAN = 1_000;
+const SUBMISSION_ID_PATTERN = /^[0-9a-f]{64}$/u;
+
+const REFUSED_JETSTREAM_API_CODES = new Set<number>([
+  JetStreamApiCodes.JetStreamNotEnabledForAccount,
+  JetStreamApiCodes.StreamNotFound,
+  10054, // message exceeds configured stream max_msg_size
+  10060, // expected stream name mismatch
+  10070, // expected last msgID mismatch
+  JetStreamApiCodes.StreamWrongLastSequence, // 10071
+]);
 
 export interface JetStreamProvisionOptions {
   replicas?: number;
   maxBytes?: number;
+  streamName?: string;
+  subject?: string;
+  consumerName?: string;
+  duplicateWindowMs?: number;
+}
+
+export interface AdmissionPublishOptions {
+  readonly msgId?: string;
+  readonly admittedAt?: number;
+  readonly submissionId?: string;
+  readonly timeoutMs?: number;
+}
+
+export interface AdmissionPublishReceipt {
+  readonly stream: string;
+  readonly sequence: number;
+  readonly duplicate: boolean;
+}
+
+export type PublishFailureKind = 'refused' | 'uncertain';
+
+export class AdmissionPublishError extends Error {
+  readonly kind: PublishFailureKind;
+
+  constructor(kind: PublishFailureKind, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'AdmissionPublishError';
+    this.kind = kind;
+  }
+}
+
+export function classifyJetStreamPublishError(error: unknown): PublishFailureKind {
+  if (error instanceof AdmissionPublishError) {
+    return error.kind;
+  }
+  if (error instanceof JetStreamApiError && REFUSED_JETSTREAM_API_CODES.has(error.code)) {
+    return 'refused';
+  }
+  if (error instanceof Error) {
+    if (error.name === 'NoRespondersError' || error.name === 'JetStreamNotEnabled') {
+      return 'refused';
+    }
+    if ('code' in error && (error as { code?: unknown }).code === '503') {
+      return 'refused';
+    }
+  }
+  return 'uncertain';
 }
 
 export interface AdmissionSink {
-  append(envelope: Envelope): Promise<void>;
+  append(envelope: Envelope, options?: AdmissionPublishOptions): Promise<void>;
+}
+
+export interface FencedAdmissionPublisher {
+  publish(envelope: Envelope, options: AdmissionPublishOptions): Promise<AdmissionPublishReceipt>;
+}
+
+export interface JetStreamAdmissionSinkOptions {
+  readonly streamName?: string;
+  readonly subject?: string;
+}
+
+export interface JetStreamAdmissionSourceOptions {
+  readonly streamName?: string;
+  readonly consumerName?: string;
+}
+
+export interface JetStreamSubmissionEvidence {
+  readonly stream: string;
+  readonly sequence: number;
+}
+
+export interface FindJetStreamSubmissionEvidenceOptions {
+  readonly streamName?: string;
+  readonly maxScan?: number;
 }
 
 export interface AdmissionDelivery {
@@ -61,10 +148,12 @@ async function ensureStream(
   manager: JetStreamManager,
   options: JetStreamProvisionOptions,
 ): Promise<void> {
+  const streamName = options.streamName ?? ADMITTED_STREAM;
+  const subject = options.subject ?? ADMITTED_SUBJECT;
   try {
-    const info = await manager.streams.info(ADMITTED_STREAM);
-    if (!hasSubject(info.config.subjects, ADMITTED_SUBJECT)) {
-      throw new Error(`JetStream stream ${ADMITTED_STREAM} does not own ${ADMITTED_SUBJECT}.`);
+    const info = await manager.streams.info(streamName);
+    if (!hasSubject(info.config.subjects, subject)) {
+      throw new Error(`JetStream stream ${streamName} does not own ${subject}.`);
     }
     return;
   } catch (error) {
@@ -74,26 +163,30 @@ async function ensureStream(
   }
 
   await manager.streams.add({
-    name: ADMITTED_STREAM,
+    name: streamName,
     description: 'Validated Spectro Protocol V1 envelopes awaiting processing',
-    subjects: [ADMITTED_SUBJECT],
+    subjects: [subject],
     retention: RetentionPolicy.Workqueue,
     storage: StorageType.File,
     discard: DiscardPolicy.New,
     max_bytes: options.maxBytes ?? DEFAULT_MAX_STREAM_BYTES,
     max_msg_size: MAX_ENVELOPE_BYTES,
-    duplicate_window: nanos(DEFAULT_DUPLICATE_WINDOW_MS),
+    duplicate_window: nanos(options.duplicateWindowMs ?? DEFAULT_DUPLICATE_WINDOW_MS),
     num_replicas: options.replicas ?? 1,
   });
 }
 
-async function ensureConsumer(manager: JetStreamManager): Promise<void> {
+async function ensureConsumer(
+  manager: JetStreamManager,
+  options: JetStreamProvisionOptions,
+): Promise<void> {
+  const streamName = options.streamName ?? ADMITTED_STREAM;
+  const subject = options.subject ?? ADMITTED_SUBJECT;
+  const consumerName = options.consumerName ?? PROCESSOR_CONSUMER;
   try {
-    const info = await manager.consumers.info(ADMITTED_STREAM, PROCESSOR_CONSUMER);
+    const info = await manager.consumers.info(streamName, consumerName);
     if (info.config.ack_policy !== AckPolicy.Explicit) {
-      throw new Error(
-        `JetStream consumer ${PROCESSOR_CONSUMER} must use explicit acknowledgements.`,
-      );
+      throw new Error(`JetStream consumer ${consumerName} must use explicit acknowledgements.`);
     }
     return;
   } catch (error) {
@@ -102,10 +195,10 @@ async function ensureConsumer(manager: JetStreamManager): Promise<void> {
     }
   }
 
-  await manager.consumers.add(ADMITTED_STREAM, {
-    durable_name: PROCESSOR_CONSUMER,
+  await manager.consumers.add(streamName, {
+    durable_name: consumerName,
     description: 'Spectro V1 event processor',
-    filter_subject: ADMITTED_SUBJECT,
+    filter_subject: subject,
     deliver_policy: DeliverPolicy.All,
     ack_policy: AckPolicy.Explicit,
     ack_wait: nanos(DEFAULT_ACK_WAIT_MS),
@@ -121,47 +214,101 @@ export async function ensureJetStreamPipeline(
 ): Promise<void> {
   const manager = await jetstreamManager(connection);
   await ensureStream(manager, options);
-  await ensureConsumer(manager);
+  await ensureConsumer(manager, options);
 }
 
-export class JetStreamAdmissionSink implements AdmissionSink {
+export class JetStreamAdmissionSink implements AdmissionSink, FencedAdmissionPublisher {
+  readonly #connection: NatsConnection;
   readonly #jetstream: JetStreamClient;
   readonly #clock: () => number;
+  readonly #streamName: string;
+  readonly #subject: string;
 
-  constructor(connection: NatsConnection, clock: () => number = Date.now) {
+  constructor(
+    connection: NatsConnection,
+    clock: () => number = Date.now,
+    options: JetStreamAdmissionSinkOptions = {},
+  ) {
+    this.#connection = connection;
     this.#jetstream = jetstream(connection);
     this.#clock = clock;
+    this.#streamName = options.streamName ?? ADMITTED_STREAM;
+    this.#subject = options.subject ?? ADMITTED_SUBJECT;
   }
 
-  async append(envelope: Envelope): Promise<void> {
-    const metadata = createAdmissionMetadata(envelope, this.#clock());
+  async publish(
+    envelope: Envelope,
+    options: AdmissionPublishOptions = {},
+  ): Promise<AdmissionPublishReceipt> {
+    if (this.#connection.isClosed() || this.#connection.isDraining()) {
+      throw new AdmissionPublishError('refused', 'connection_closed');
+    }
+    if (options.submissionId !== undefined && !SUBMISSION_ID_PATTERN.test(options.submissionId)) {
+      throw new AdmissionPublishError('refused', 'invalid_submission_id');
+    }
+    if (
+      options.admittedAt !== undefined &&
+      (!Number.isSafeInteger(options.admittedAt) || options.admittedAt < 0)
+    ) {
+      throw new AdmissionPublishError('refused', 'invalid_admitted_at');
+    }
+    if (
+      options.timeoutMs !== undefined &&
+      (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1)
+    ) {
+      throw new AdmissionPublishError('refused', 'invalid_publish_timeout');
+    }
+
+    const admittedAt = options.admittedAt ?? this.#clock();
+    const metadata = createAdmissionMetadata(envelope, admittedAt);
     const messageHeaders = headers();
     messageHeaders.set(ENVELOPE_ID_HEADER, metadata.envelopeId);
     messageHeaders.set(ADMITTED_AT_HEADER, String(metadata.admittedAt));
+    if (options.submissionId !== undefined) {
+      messageHeaders.set(SUBMISSION_ID_HEADER, options.submissionId);
+    }
+
+    const publishOptions: Partial<JetStreamPublishOptions> = {
+      msgID: options.msgId ?? metadata.envelopeId,
+      headers: messageHeaders,
+      expect: { streamName: this.#streamName },
+      ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
+    };
 
     const acknowledgement = await this.#jetstream.publish(
-      ADMITTED_SUBJECT,
+      this.#subject,
       encodeEnvelope(envelope),
-      {
-        msgID: metadata.envelopeId,
-        headers: messageHeaders,
-        expect: { streamName: ADMITTED_STREAM },
-      },
+      publishOptions,
     );
-    if (acknowledgement.stream !== ADMITTED_STREAM) {
-      throw new Error('The admitted envelope was acknowledged by an unexpected stream.');
+    if (acknowledgement.stream !== this.#streamName) {
+      throw new AdmissionPublishError(
+        'uncertain',
+        'The admitted envelope was acknowledged by an unexpected stream.',
+      );
     }
+    return {
+      stream: acknowledgement.stream,
+      sequence: acknowledgement.seq,
+      duplicate: acknowledgement.duplicate,
+    };
+  }
+
+  async append(envelope: Envelope, options?: AdmissionPublishOptions): Promise<void> {
+    await this.publish(envelope, options ?? {});
   }
 }
 
-function metadataFromMessage(message: JsMsg): AdmissionMetadata {
-  const envelopeId = message.headers?.get(ENVELOPE_ID_HEADER);
-  const admittedAt = Number(message.headers?.get(ADMITTED_AT_HEADER));
+function metadataFromHeaders(messageHeaders: JsMsg['headers'] | undefined): AdmissionMetadata {
+  const envelopeId = messageHeaders?.get(ENVELOPE_ID_HEADER);
+  const admittedAt = Number(messageHeaders?.get(ADMITTED_AT_HEADER));
+  const submissionId = messageHeaders?.get(SUBMISSION_ID_HEADER) || undefined;
   if (!envelopeId) {
     throw new Error('The admitted envelope is missing its identity header.');
   }
 
-  return { envelopeId, admittedAt };
+  return submissionId === undefined
+    ? { envelopeId, admittedAt }
+    : { envelopeId, admittedAt, submissionId };
 }
 
 class JetStreamAdmissionDelivery implements AdmissionDelivery {
@@ -193,8 +340,13 @@ export class JetStreamAdmissionSource implements AdmissionSource {
     this.#consumer = consumer;
   }
 
-  static async create(connection: NatsConnection): Promise<JetStreamAdmissionSource> {
-    const consumer = await jetstream(connection).consumers.get(ADMITTED_STREAM, PROCESSOR_CONSUMER);
+  static async create(
+    connection: NatsConnection,
+    options: JetStreamAdmissionSourceOptions = {},
+  ): Promise<JetStreamAdmissionSource> {
+    const streamName = options.streamName ?? ADMITTED_STREAM;
+    const consumerName = options.consumerName ?? PROCESSOR_CONSUMER;
+    const consumer = await jetstream(connection).consumers.get(streamName, consumerName);
     return new JetStreamAdmissionSource(consumer);
   }
 
@@ -205,11 +357,144 @@ export class JetStreamAdmissionSource implements AdmissionSource {
     }
 
     try {
-      const admitted = decodeAdmittedEnvelope(message.data, metadataFromMessage(message));
+      const admitted = decodeAdmittedEnvelope(message.data, metadataFromHeaders(message.headers));
       return new JetStreamAdmissionDelivery(message, admitted);
     } catch (error) {
       message.term();
       throw error;
     }
   }
+}
+
+/**
+ * Bounded read-only broker lookup for positive durable submission evidence.
+ * Absence (`undefined`) never proves non-admission because work-queue messages
+ * may already be consumed, terminated, or outside the scanned tail.
+ */
+export async function findJetStreamSubmissionEvidence(
+  connection: NatsConnection,
+  submissionId: string,
+  options: FindJetStreamSubmissionEvidenceOptions = {},
+): Promise<JetStreamSubmissionEvidence | undefined> {
+  if (!SUBMISSION_ID_PATTERN.test(submissionId)) {
+    throw new Error('Submission ID must be a 64-character lowercase hex digest.');
+  }
+  const streamName = options.streamName ?? ADMITTED_STREAM;
+  const maxScan = options.maxScan ?? DEFAULT_MAX_EVIDENCE_SCAN;
+  if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 10_000) {
+    throw new Error('JetStream evidence scan bound must be between 1 and 10000.');
+  }
+
+  const manager = await jetstreamManager(connection);
+  const info = await manager.streams.info(streamName);
+  if (info.state.messages === 0 || info.state.last_seq < info.state.first_seq) {
+    return undefined;
+  }
+
+  const stopSeq = Math.max(info.state.first_seq, info.state.last_seq - maxScan + 1);
+  for (let seq = info.state.last_seq; seq >= stopSeq; seq -= 1) {
+    let message: Awaited<ReturnType<JetStreamManager['streams']['getMessage']>>;
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- bounded reverse scan stops on the first verified match.
+      message = await manager.streams.getMessage(streamName, { seq });
+    } catch (error) {
+      if (error instanceof JetStreamApiError && error.code === JetStreamApiCodes.NoMessageFound) {
+        continue;
+      }
+      throw error;
+    }
+    if (message === null) {
+      continue;
+    }
+    if (message.header.get(SUBMISSION_ID_HEADER) !== submissionId) {
+      continue;
+    }
+    try {
+      const admitted = decodeAdmittedEnvelope(message.data, metadataFromHeaders(message.header));
+      const firstEvent = admitted.envelope.items[0]?.payload;
+      if (firstEvent === undefined) {
+        continue;
+      }
+      const projectId = firstEvent.context.project.id;
+      const environment = firstEvent.context.environment;
+      const sameScope = admitted.envelope.items.every(
+        ({ payload }) =>
+          payload.context.project.id === projectId && payload.context.environment === environment,
+      );
+      if (!sameScope) {
+        continue;
+      }
+      const derived = createSubmissionId({
+        projectId,
+        environment,
+        eventIds: admitted.envelope.items.map((item) => item.payload.id),
+      });
+      if (derived === submissionId) {
+        return { stream: streamName, sequence: message.seq };
+      }
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+export interface JetStreamStreamSummary {
+  readonly messages: number;
+  readonly firstSequence: number;
+  readonly lastSequence: number;
+}
+
+export interface JetStreamStoredMessageSummary {
+  readonly sequence: number;
+  readonly envelopeId: string;
+  readonly admittedAt: string;
+  readonly submissionId: string;
+}
+
+export async function readJetStreamStreamSummary(
+  connection: NatsConnection,
+  streamName: string = ADMITTED_STREAM,
+): Promise<JetStreamStreamSummary> {
+  const manager = await jetstreamManager(connection);
+  const info = await manager.streams.info(streamName);
+  return {
+    messages: info.state.messages,
+    firstSequence: info.state.first_seq,
+    lastSequence: info.state.last_seq,
+  };
+}
+
+export async function readJetStreamStoredMessageSummary(
+  connection: NatsConnection,
+  streamName: string,
+  sequence: number,
+): Promise<JetStreamStoredMessageSummary | undefined> {
+  const manager = await jetstreamManager(connection);
+  let message: Awaited<ReturnType<JetStreamManager['streams']['getMessage']>>;
+  try {
+    message = await manager.streams.getMessage(streamName, { seq: sequence });
+  } catch (error) {
+    if (error instanceof JetStreamApiError && error.code === JetStreamApiCodes.NoMessageFound) {
+      return undefined;
+    }
+    throw error;
+  }
+  if (message === null) {
+    return undefined;
+  }
+  return {
+    sequence: message.seq,
+    envelopeId: message.header.get(ENVELOPE_ID_HEADER),
+    admittedAt: message.header.get(ADMITTED_AT_HEADER),
+    submissionId: message.header.get(SUBMISSION_ID_HEADER),
+  };
+}
+
+export async function deleteJetStreamStream(
+  connection: NatsConnection,
+  streamName: string,
+): Promise<void> {
+  const manager = await jetstreamManager(connection);
+  await manager.streams.delete(streamName);
 }

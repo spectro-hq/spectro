@@ -2,6 +2,7 @@ export * from './alert-store.js';
 export * from './alert-worker.js';
 export * from './clickhouse.js';
 export * from './config.js';
+export * from './event-admission.js';
 export * from './fingerprint.js';
 export * from './orchestration.js';
 export * from './processor.js';

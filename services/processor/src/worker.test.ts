@@ -7,6 +7,7 @@ import {
   type AdmissionSource,
 } from '@spectro/pipeline';
 
+import { EventAdmissionLookupUnavailableError } from './event-admission.js';
 import { EventProcessor, type ProcessedEventWriter } from './processor.js';
 import { ProcessorWorker, type ProcessorRetryNotice } from './worker.js';
 
@@ -108,5 +109,25 @@ describe('ProcessorWorker', () => {
 
     await expect(worker.runOnce()).rejects.toBe(failure);
     expect(item.retry).toHaveBeenCalledWith(1_000);
+  });
+
+  it('retries without ACK or writer calls when event admission lookup is temporarily unavailable', async () => {
+    const item = delivery();
+    const append = vi.fn<ProcessedEventWriter['append']>();
+    const source: AdmissionSource = { next: async () => item };
+    const worker = new ProcessorWorker(
+      source,
+      new EventProcessor({ append }, Date.now, undefined, undefined, {
+        resolveAndVerify: async () => {
+          throw new EventAdmissionLookupUnavailableError();
+        },
+      }),
+      3_000,
+    );
+
+    await expect(worker.runOnce()).rejects.toBeInstanceOf(EventAdmissionLookupUnavailableError);
+    expect(append).not.toHaveBeenCalled();
+    expect(item.acknowledge).not.toHaveBeenCalled();
+    expect(item.retry).toHaveBeenCalledWith(3_000);
   });
 });

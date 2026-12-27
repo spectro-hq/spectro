@@ -7,13 +7,16 @@ export const ADMITTED_SUBJECT = 'spectro.admitted.v1';
 export const PROCESSOR_CONSUMER = 'spectro-processor-v1';
 export const ENVELOPE_ID_HEADER = 'Spectro-Envelope-Id';
 export const ADMITTED_AT_HEADER = 'Spectro-Admitted-At';
+export const SUBMISSION_ID_HEADER = 'Spectro-Submission-Id';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
+const SUBMISSION_ID_PATTERN = /^[0-9a-f]{64}$/u;
 
 export interface AdmissionMetadata {
   envelopeId: string;
   admittedAt: number;
+  submissionId?: string;
 }
 
 export interface AdmittedEnvelope extends AdmissionMetadata {
@@ -70,6 +73,9 @@ export function decodeAdmittedEnvelope(
   }
   if (!Number.isSafeInteger(metadata.admittedAt) || metadata.admittedAt < 0) {
     throw new InvalidAdmittedEnvelopeError('The admitted timestamp is invalid.');
+  }
+  if (metadata.submissionId !== undefined && !SUBMISSION_ID_PATTERN.test(metadata.submissionId)) {
+    throw new InvalidAdmittedEnvelopeError('The submission identity header is invalid.');
   }
 
   return { ...metadata, envelope: validation.data };
