@@ -1386,6 +1386,7 @@ SET search_path = pg_catalog
 AS $fn$
 DECLARE
   v_now timestamptz;
+  v_after_cycle_id bigint;
   v_candidate_ids bigint[];
   v_page_ids bigint[];
   v_reservations jsonb;
@@ -1399,6 +1400,7 @@ BEGIN
     RAISE EXCEPTION 'invalid_request';
   END IF;
   v_now := clock_timestamp();
+  v_after_cycle_id := coalesce(p_after_cycle_id, 0::bigint);
 
   IF p_positive_only THEN
     SELECT array_agg(sub.cycle_id ORDER BY sub.cycle_id)
@@ -1408,7 +1410,7 @@ BEGIN
       FROM quota.admission_reservations AS r
       WHERE r.state IN ('reserved', 'publishing', 'uncertain')
         AND r.positive_evidence
-        AND (p_after_cycle_id IS NULL OR r.cycle_id > p_after_cycle_id)
+        AND r.cycle_id > v_after_cycle_id
       ORDER BY r.cycle_id
       LIMIT p_limit + 1
     ) AS sub;
@@ -1419,7 +1421,7 @@ BEGIN
       SELECT r.cycle_id
       FROM quota.admission_reservations AS r
       WHERE r.state IN ('reserved', 'publishing', 'uncertain')
-        AND (p_after_cycle_id IS NULL OR r.cycle_id > p_after_cycle_id)
+        AND r.cycle_id > v_after_cycle_id
       ORDER BY r.cycle_id
       LIMIT p_limit + 1
     ) AS sub;

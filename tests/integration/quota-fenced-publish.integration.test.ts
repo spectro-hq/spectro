@@ -2616,6 +2616,58 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
     `;
     expect(indexRow?.indexname).toBe('admission_reservations_unresolved_positive_cycle_idx');
 
+    await sql.begin(async (tx) => {
+      await tx.unsafe('SET LOCAL plan_cache_mode = force_generic_plan');
+      await tx.unsafe('SET LOCAL enable_seqscan = off');
+      await tx.unsafe(`
+        PREPARE list_pos_plan (bigint, integer) AS
+        SELECT r.cycle_id
+        FROM quota.admission_reservations AS r
+        WHERE r.state IN ('reserved', 'publishing', 'uncertain')
+          AND r.positive_evidence
+          AND r.cycle_id > $1
+        ORDER BY r.cycle_id
+        LIMIT $2
+      `);
+      await tx.unsafe(`
+        PREPARE list_all_plan (bigint, integer) AS
+        SELECT r.cycle_id
+        FROM quota.admission_reservations AS r
+        WHERE r.state IN ('reserved', 'publishing', 'uncertain')
+          AND r.cycle_id > $1
+        ORDER BY r.cycle_id
+        LIMIT $2
+      `);
+      try {
+        const posPlanRows = await tx<{ readonly 'QUERY PLAN': string }[]>`
+          EXPLAIN (FORMAT TEXT) EXECUTE list_pos_plan(0, 3)
+        `;
+        const allPlanRows = await tx<{ readonly 'QUERY PLAN': string }[]>`
+          EXPLAIN (FORMAT TEXT) EXECUTE list_all_plan(0, 3)
+        `;
+        const posPlan = posPlanRows.map((row) => row['QUERY PLAN']).join('\n');
+        const allPlan = allPlanRows.map((row) => row['QUERY PLAN']).join('\n');
+        expect(posPlan).toContain('admission_reservations_unresolved_positive_cycle_idx');
+        expect(posPlan).toContain('Index Cond: (cycle_id > $1)');
+        expect(posPlan).not.toMatch(/Filter:.*cycle_id/);
+        expect(allPlan).toContain('admission_reservations_unresolved_cycle_idx');
+        expect(allPlan).toContain('Index Cond: (cycle_id > $1)');
+        expect(allPlan).not.toMatch(/Filter:.*cycle_id/);
+
+        const genericPosPage = await new PostgresQuotaReconciliationRepository(tx).listUnresolved({
+          limit: 2,
+          afterCycleId: positiveCycleIds[0]! - 1,
+          positiveOnly: true,
+        });
+        expect(genericPosPage.reservations.map((row) => row.cycleId)).toEqual(
+          positiveCycleIds.slice(0, 2),
+        );
+      } finally {
+        await tx.unsafe('DEALLOCATE list_pos_plan');
+        await tx.unsafe('DEALLOCATE list_all_plan');
+      }
+    });
+
     const firstPosPage = await reconciliationRepo.listUnresolved({
       limit: 2,
       afterCycleId: positiveCycleIds[0]! - 1,
