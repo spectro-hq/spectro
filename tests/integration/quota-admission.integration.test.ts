@@ -1761,6 +1761,133 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
       expect(await quotaSnapshot(fixture)).toEqual(duplicateBefore);
     }, 15_000);
 
+    it('verifies every recorded event key version before a mixed-version duplicate succeeds', async () => {
+      const fixture = await createFixture('mixed_version_duplicate');
+      await insertPolicy(fixture.projectId, { currentDigestVersion: 1 });
+      const rotatingCustody = LocalTestQuotaCustody.create({
+        currentVersion: 1,
+        keys: new Map([[1, DIGEST_KEYS.get(1)!]]),
+      });
+      const firstId = nextEventId();
+      const secondId = nextEventId();
+      const firstEvent = makeEvent(firstId, fixture.projectId, 'production', 'mixed_version_first');
+      const secondEvent = makeEvent(
+        secondId,
+        fixture.projectId,
+        'production',
+        'mixed_version_second',
+      );
+
+      const firstIdentity = await prepareIdentity(
+        fixture,
+        makeEnvelope([firstEvent]),
+        rotatingCustody,
+      );
+      await expect(repository.reserve(toRequest(fixture, firstIdentity))).resolves.toMatchObject({
+        status: 'reserved',
+        mode: 'enforce',
+      });
+
+      rotatingCustody.rotateKey(2, DIGEST_KEYS.get(2)!);
+      await sql`
+        UPDATE quota.project_admission_policies
+        SET current_digest_version = 2, revision = revision + 1
+        WHERE project_id = ${fixture.projectId}
+      `;
+      const mixedIdentity = await prepareIdentity(
+        fixture,
+        makeEnvelope([firstEvent, secondEvent]),
+        rotatingCustody,
+      );
+      const mixed = await repository.reserve(toRequest(fixture, mixedIdentity));
+      if (mixed.status !== 'reserved') {
+        throw new Error('Mixed-version submission was not reserved');
+      }
+      const indexVersions = await sql<
+        { readonly event_id: string; readonly digest_key_version: number }[]
+      >`
+        SELECT event_id::text AS event_id, digest_key_version
+        FROM quota.event_admission_index
+        WHERE project_id = ${fixture.projectId}
+          AND environment = 'production'
+        ORDER BY event_id::text
+      `;
+      expect(indexVersions).toHaveLength(2);
+      expect(indexVersions.find((row) => row.event_id === firstId)?.digest_key_version).toBe(1);
+      expect(indexVersions.find((row) => row.event_id === secondId)?.digest_key_version).toBe(2);
+      const [linkCount] = await sql<{ readonly count: number }[]>`
+        SELECT count(*)::int AS count
+        FROM quota.event_admission_links
+        WHERE project_id = ${fixture.projectId}
+      `;
+      expect(linkCount?.count).toBe(3);
+      expect((await projectUsage(fixture.projectId)).rows[0]).toMatchObject({
+        reserved_events: 3,
+        reserved_bytes: firstIdentity.canonicalBytes + mixedIdentity.canonicalBytes,
+      });
+
+      const onlyV2Custody = LocalTestQuotaCustody.create({
+        currentVersion: 2,
+        keys: new Map([[2, DIGEST_KEYS.get(2)!]]),
+      });
+      const missingMaterialIdentity = await prepareIdentity(
+        fixture,
+        makeEnvelope([firstEvent, secondEvent]),
+        onlyV2Custody,
+      );
+      expect(missingMaterialIdentity.submissionId).toBe(mixedIdentity.submissionId);
+      expect(missingMaterialIdentity.batchDigests['2']).toBe(mixedIdentity.batchDigests['2']);
+      const beforeDuplicateRetries = await quotaSnapshot(fixture);
+      await expect(
+        repository.reserve(toRequest(fixture, missingMaterialIdentity)),
+      ).resolves.toEqual({ status: 'key_unavailable' });
+      expect(await quotaSnapshot(fixture)).toEqual(beforeDuplicateRetries);
+
+      await expect(repository.reserve(toRequest(fixture, mixedIdentity))).resolves.toMatchObject({
+        status: 'duplicate',
+        cycleId: mixed.cycleId,
+        candidateMs: mixed.candidateMs,
+        periodMs: mixed.periodMs,
+        mode: 'enforce',
+      });
+      expect(await quotaSnapshot(fixture)).toEqual(beforeDuplicateRetries);
+    }, 15_000);
+
+    it('fails closed duplicate retries when identity or link evidence is missing', async () => {
+      const fixture = await createFixture('missing_duplicate_evidence');
+      await insertPolicy(fixture.projectId);
+      const envelope = makeSingleEnvelope(
+        fixture.projectId,
+        'production',
+        'missing_duplicate_evidence',
+      );
+      const identity = await prepareIdentity(fixture, envelope);
+      await expect(repository.reserve(toRequest(fixture, identity))).resolves.toMatchObject({
+        status: 'reserved',
+        mode: 'enforce',
+      });
+
+      await sql`
+        DELETE FROM quota.event_admission_links
+        WHERE project_id = ${fixture.projectId}
+      `;
+      const afterLinkRemoval = await quotaSnapshot(fixture);
+      await expect(repository.reserve(toRequest(fixture, identity))).resolves.toEqual({
+        status: 'quota_unavailable',
+      });
+      expect(await quotaSnapshot(fixture)).toEqual(afterLinkRemoval);
+
+      await sql`
+        DELETE FROM quota.event_admission_index
+        WHERE project_id = ${fixture.projectId}
+      `;
+      const afterIdentityRemoval = await quotaSnapshot(fixture);
+      await expect(repository.reserve(toRequest(fixture, identity))).resolves.toEqual({
+        status: 'quota_unavailable',
+      });
+      expect(await quotaSnapshot(fixture)).toEqual(afterIdentityRemoval);
+    }, 15_000);
+
     it('rolls current-month usage over after UTC month boundaries and computes Retry-After independent of session TimeZone', async () => {
       const rolloverFixture = await createFixture('utc_rollover');
       await insertPolicy(rolloverFixture.projectId, {

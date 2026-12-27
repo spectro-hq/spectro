@@ -13,6 +13,10 @@
 --   6. key event bucket, key byte bucket
 --   7. event admission index rows in ascending UUID order
 --
+-- Existing-submission duplicates keep the same order for submission,
+-- reservation, and event index rows, validate every event identity and its
+-- recorded digest version, and never touch usage or bucket counters.
+--
 -- Any rejection raises out of the block and rolls back every write, including
 -- bucket refill and submission/usage rows, leaving zero partial deduction.
 
@@ -483,6 +487,49 @@ BEGIN
       RAISE EXCEPTION 'quota_unavailable';
     END IF;
     IF v_existing_reservation.state <> 'released' THEN
+      -- Duplicate retries still verify every referenced event identity and
+      -- its recorded digest version in deterministic UUID lock order. Missing
+      -- key material, identity evidence, or links fail closed before any
+      -- duplicate success is reported; no quota is deducted here.
+      FOR v_event_id IN
+        SELECT ids.event_id::uuid
+        FROM jsonb_array_elements_text(p_event_ids) AS ids(event_id)
+        ORDER BY ids.event_id::uuid
+      LOOP
+        SELECT * INTO v_index
+        FROM quota.event_admission_index
+        WHERE project_id = p_project_id
+          AND environment = p_environment
+          AND event_id = v_event_id
+        FOR SHARE;
+        IF NOT FOUND THEN
+          RAISE EXCEPTION 'quota_unavailable';
+        END IF;
+        IF v_index.state = 'released' OR v_index.first_admission_ms IS NULL THEN
+          RAISE EXCEPTION 'quota_unavailable';
+        END IF;
+
+        v_digest_stored := p_event_digests -> (v_event_id::text) ->> v_index.digest_key_version::text;
+        IF v_digest_stored IS NULL THEN
+          RAISE EXCEPTION 'key_unavailable';
+        END IF;
+        IF v_digest_stored <> v_index.digest THEN
+          RAISE EXCEPTION 'admission_conflict';
+        END IF;
+
+        PERFORM 1
+        FROM quota.event_admission_links
+        WHERE project_id = p_project_id
+          AND environment = p_environment
+          AND event_id = v_event_id
+          AND epoch = v_index.epoch
+          AND cycle_id = v_existing_reservation.cycle_id
+          AND state = 'active';
+        IF NOT FOUND THEN
+          RAISE EXCEPTION 'quota_unavailable';
+        END IF;
+      END LOOP;
+
       RETURN jsonb_build_object(
         'status', 'duplicate',
         'cycle_id', v_existing_reservation.cycle_id,
