@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState } from 'react';
 
+import { SpectroIcon } from './spectro-icons.js';
 import {
   formatUtcShort,
   TIMESERIES_INTERVAL_MS,
@@ -111,35 +112,41 @@ export function TrendChartPanel({
           <div className="trend-controls-row">
             {onSelectRange && timestamps.length > 1 ? (
               <div className="trend-keyboard-zoom" aria-label="Keyboard bucket window selector">
-                <label>
-                  <span>From bucket</span>
-                  <select
-                    aria-label="Zoom start bucket"
-                    value={selectedStart}
-                    onChange={(event) => setSelectedStart(event.currentTarget.value)}
-                  >
-                    <option value="">First</option>
-                    {timestamps.map((timestamp, index) => (
-                      <option key={timestamp} value={String(index)}>
-                        {formatUtcShort(timestamp)} UTC
-                      </option>
-                    ))}
-                  </select>
+                <label className="trend-zoom-field">
+                  <span className="trend-zoom-label">From bucket</span>
+                  <span className="select-filter">
+                    <select
+                      aria-label="Zoom start bucket"
+                      value={selectedStart}
+                      onChange={(event) => setSelectedStart(event.currentTarget.value)}
+                    >
+                      <option value="">First</option>
+                      {timestamps.map((timestamp, index) => (
+                        <option key={timestamp} value={String(index)}>
+                          {formatUtcShort(timestamp)} UTC
+                        </option>
+                      ))}
+                    </select>
+                    <SpectroIcon name="chevron" size={16} />
+                  </span>
                 </label>
-                <label>
-                  <span>To bucket</span>
-                  <select
-                    aria-label="Zoom end bucket"
-                    value={selectedEnd}
-                    onChange={(event) => setSelectedEnd(event.currentTarget.value)}
-                  >
-                    <option value="">Last</option>
-                    {timestamps.map((timestamp, index) => (
-                      <option key={timestamp} value={String(index)}>
-                        {formatUtcShort(timestamp)} UTC
-                      </option>
-                    ))}
-                  </select>
+                <label className="trend-zoom-field">
+                  <span className="trend-zoom-label">To bucket</span>
+                  <span className="select-filter">
+                    <select
+                      aria-label="Zoom end bucket"
+                      value={selectedEnd}
+                      onChange={(event) => setSelectedEnd(event.currentTarget.value)}
+                    >
+                      <option value="">Last</option>
+                      {timestamps.map((timestamp, index) => (
+                        <option key={timestamp} value={String(index)}>
+                          {formatUtcShort(timestamp)} UTC
+                        </option>
+                      ))}
+                    </select>
+                    <SpectroIcon name="chevron" size={16} />
+                  </span>
                 </label>
                 <button className="secondary-button" type="button" onClick={applyKeyboardRange}>
                   Apply window

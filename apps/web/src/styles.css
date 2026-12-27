@@ -441,6 +441,7 @@ select {
 .icon-button:hover,
 .connection-button:hover,
 .secondary-button:hover,
+.select-filter:hover,
 .control-field:focus-within,
 .search-field:focus-within,
 .select-filter:focus-within {
@@ -5007,21 +5008,32 @@ tr.selected .session-link {
   flex-wrap: wrap;
 }
 
-.trend-keyboard-zoom label {
+.trend-zoom-field {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+}
+
+.trend-zoom-label {
   font-size: 0.75rem;
+  font-weight: 500;
   color: var(--muted);
 }
 
-.trend-keyboard-zoom select {
-  border: 1px solid var(--border);
-  border-radius: var(--control-radius);
-  background: var(--surface-subtle);
-  padding: 4px 8px;
-  font-size: 0.8125rem;
+.trend-keyboard-zoom .select-filter {
+  min-width: 152px;
+  color: var(--muted);
+}
+
+.trend-keyboard-zoom .select-filter select {
+  color: var(--ink);
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.trend-keyboard-zoom .select-filter .icon {
+  pointer-events: none;
+  flex: none;
 }
 
 .trend-table-details summary {
