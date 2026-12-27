@@ -1125,118 +1125,153 @@ describe('BrowserClient retry scheduling and failure classes', () => {
 
   it('preserves a longer shared cooldown across out-of-order 202 and shorter 429 responses from concurrent clients', async () => {
     installFakeTimersWithRealImmediate();
-    const { windowEvents } = installBrowserEnvironment();
+    installBrowserEnvironment();
     vi.stubGlobal('indexedDB', new IDBFactory());
     vi.stubGlobal('IDBKeyRange', IDBKeyRange);
     vi.spyOn(Math, 'random').mockReturnValue(0);
 
     const scope = { projectId: 'prj_cross_tab', environment: 'production' };
-    let releaseClientB!: () => void;
-    const clientBGate = new Promise<void>((resolve) => {
-      releaseClientB = resolve;
+    let releaseFetchA!: () => void;
+    const fetchAGate = new Promise<void>((resolve) => {
+      releaseFetchA = resolve;
     });
-    const sentAt: number[] = [];
-    let callNumber = 0;
+    let releaseFetchB!: () => void;
+    const fetchBGate = new Promise<void>((resolve) => {
+      releaseFetchB = resolve;
+    });
+    let fetchACalls = 0;
+    let fetchBCalls = 0;
+    let clientCCalls = 0;
+    const clientCSendTimes: number[] = [];
 
-    const clientB = init({
-      ...scope,
-      endpoint: 'https://ingest.example',
-      apiKey: 'spk_test',
-      lifecycle: false,
-      errors: false,
-      interactions: false,
-      network: false,
-      performance: false,
-      fetch: vi.fn<typeof fetch>().mockImplementation(async (_url, initOptions) => {
-        callNumber += 1;
-        sentAt.push(Date.now());
-        if (callNumber === 1) {
-          await clientBGate;
+    const moduleA = await import('../src/index.js');
+    vi.resetModules();
+    const moduleB = await import('../src/index.js');
+
+    let clientA: ReturnType<typeof moduleA.init>;
+    let clientB: ReturnType<typeof moduleB.init>;
+    let clientC: ReturnType<typeof moduleA.init>;
+
+    try {
+      clientA = moduleA.init({
+        ...scope,
+        endpoint: 'https://ingest.example',
+        apiKey: 'spk_test',
+        lifecycle: false,
+        errors: false,
+        interactions: false,
+        network: false,
+        performance: false,
+        fetch: vi.fn<typeof fetch>().mockImplementation(async () => {
+          fetchACalls += 1;
+          await fetchAGate;
+          return new Response(JSON.stringify({ error: { code: 'rate_limited' } }), {
+            status: 429,
+            headers: { 'retry-after': '60' },
+          });
+        }),
+      });
+
+      clientB = moduleB.init({
+        ...scope,
+        endpoint: 'https://ingest.example',
+        apiKey: 'spk_test',
+        lifecycle: false,
+        errors: false,
+        interactions: false,
+        network: false,
+        performance: false,
+        fetch: vi.fn<typeof fetch>().mockImplementation(async (_url, initOptions) => {
+          fetchBCalls += 1;
+          if (fetchBCalls === 1) {
+            await fetchBGate;
+            const parsed = parseSentEnvelope(initOptions?.body);
+            return new Response(JSON.stringify({ accepted: parsed?.items.length ?? 0 }), {
+              status: 202,
+            });
+          }
+          return new Response(JSON.stringify({ error: { code: 'rate_limited' } }), {
+            status: 429,
+            headers: { 'retry-after': '10' },
+          });
+        }),
+      });
+
+      clientA?.captureException(new Error('tab_a_urgent'), { handled: false });
+      clientB?.track('tab_b_inflight');
+
+      // Start both live clients' requests concurrently so Client B is already in flight
+      // when Client A learns about the 60s server cooldown.
+      const flushA = clientA?.flush({ priority: 'immediate' });
+      const flushB1 = clientB?.flush();
+      await vi.advanceTimersByTimeAsync(50);
+      await vi.waitFor(() => {
+        expect(fetchACalls).toBe(1);
+        expect(fetchBCalls).toBe(1);
+      });
+
+      // Client A resolves first with 429 Retry-After: 60 (jitter = 1ms with Math.random() === 0).
+      const cooldownStart = Date.now();
+      const expectedRetryAt = cooldownStart + 60_001;
+      releaseFetchA();
+      await expect(flushA).resolves.toEqual({ sent: 0, remaining: 1 });
+
+      // Client B's earlier in-flight request resolves afterwards with 202 -> must NOT clear 60s cooldown.
+      releaseFetchB();
+      await expect(flushB1).resolves.toEqual({ sent: 1, remaining: 0 });
+
+      // A subsequent shorter 429 Retry-After: 10 from Client B must NOT shorten the 60s cooldown.
+      clientB?.track('tab_b_shorter_429');
+      await expect(clientB?.flush()).resolves.toEqual({ sent: 0, remaining: 1 });
+
+      clientA?.destroy();
+      clientB?.destroy();
+
+      // Reload into a fresh client sharing the same IndexedDB outbox.
+      clientC = moduleA.init({
+        ...scope,
+        endpoint: 'https://ingest.example',
+        apiKey: 'spk_test',
+        lifecycle: false,
+        errors: false,
+        interactions: false,
+        network: false,
+        performance: false,
+        fetch: vi.fn<typeof fetch>().mockImplementation(async (_url, initOptions) => {
+          clientCCalls += 1;
+          clientCSendTimes.push(Date.now());
           const parsed = parseSentEnvelope(initOptions?.body);
           return new Response(JSON.stringify({ accepted: parsed?.items.length ?? 0 }), {
             status: 202,
           });
-        }
-        return new Response(JSON.stringify({ error: { code: 'rate_limited' } }), {
-          status: 429,
-          headers: { 'retry-after': '5' },
-        });
-      }),
-    });
+        }),
+      });
 
-    clientB?.track('tab_b_inflight');
-    const inflightB = clientB?.flush();
-    await vi.waitFor(() => expect(callNumber).toBe(1));
+      await vi.advanceTimersByTimeAsync(150);
+      // Only Client A's urgent error is durable in IndexedDB; Client B's track() event is in-memory only.
+      await expect(clientC?.flush({ priority: 'immediate' })).resolves.toEqual({
+        sent: 0,
+        remaining: 1,
+      });
+      expect(clientCCalls).toBe(0);
 
-    // Outbox receives a 60s cooldown from concurrent Client A while Client B's 202 is in flight.
-    const outbox = new IndexedDbEventOutbox();
-    const clientACooldownUntil = Date.now() + 60_001;
-    await outbox.saveRetryNotBefore(scope, clientACooldownUntil);
+      // Past the shorter 10s cooldown: still blocked by the 60s cooldown.
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(clientCCalls).toBe(0);
 
-    // Client B's earlier request resolves 202 -> must NOT clear the active 60s shared cooldown.
-    releaseClientB();
-    await expect(inflightB).resolves.toEqual({ sent: 1, remaining: 0 });
-    await expect(outbox.loadRetryNotBefore(scope)).resolves.toBe(clientACooldownUntil);
+      // Just before the 60s cooldown expires: still no send.
+      await vi.advanceTimersByTimeAsync(Math.max(0, expectedRetryAt - Date.now() - 1));
+      expect(clientCCalls).toBe(0);
 
-    // Client B also cannot overwrite the active 60s cooldown with a shorter 5s Retry-After.
-    await outbox.saveRetryNotBefore(scope, Date.now() + 5_001);
-    await expect(outbox.loadRetryNotBefore(scope)).resolves.toBe(clientACooldownUntil);
-    clientB?.destroy();
-
-    // Seed an urgent event from Client A and reload into Client C.
-    let clientCCalls = 0;
-    const clientA = init({
-      ...scope,
-      endpoint: 'https://ingest.example',
-      apiKey: 'spk_test',
-      lifecycle: false,
-      interactions: false,
-      network: false,
-      performance: false,
-      fetch: vi.fn<typeof fetch>().mockImplementation(async (_url, initOptions) => {
-        clientCCalls += 1;
-        const parsed = parseSentEnvelope(initOptions?.body);
-        return new Response(JSON.stringify({ accepted: parsed?.items.length ?? 0 }), {
-          status: 202,
-        });
-      }),
-    });
-    dispatchRuntimeError(windowEvents, 'tab_a_urgent');
-    await vi.advanceTimersByTimeAsync(150);
-    await expect(clientA?.flush({ priority: 'immediate' })).resolves.toEqual({
-      sent: 0,
-      remaining: 1,
-    });
-    clientA?.destroy();
-
-    const reloadedC = init({
-      ...scope,
-      endpoint: 'https://ingest.example',
-      apiKey: 'spk_test',
-      lifecycle: false,
-      interactions: false,
-      network: false,
-      performance: false,
-      fetch: vi.fn<typeof fetch>().mockImplementation(async (_url, initOptions) => {
-        clientCCalls += 1;
-        const parsed = parseSentEnvelope(initOptions?.body);
-        return new Response(JSON.stringify({ accepted: parsed?.items.length ?? 0 }), {
-          status: 202,
-        });
-      }),
-    });
-    await vi.advanceTimersByTimeAsync(150);
-    await expect(reloadedC?.flush({ priority: 'immediate' })).resolves.toEqual({
-      sent: 0,
-      remaining: 1,
-    });
-    expect(clientCCalls).toBe(0);
-
-    await vi.advanceTimersByTimeAsync(Math.max(0, clientACooldownUntil - Date.now() - 1));
-    expect(clientCCalls).toBe(0);
-    await vi.advanceTimersByTimeAsync(1);
-    await vi.waitFor(() => expect(clientCCalls).toBe(1));
-    reloadedC?.destroy();
+      // Once the 60s cooldown expires: persisted urgent event flushes cleanly.
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(clientCCalls).toBe(1));
+      expect(clientCSendTimes.every((timestamp) => timestamp >= expectedRetryAt)).toBe(true);
+    } finally {
+      clientA?.destroy();
+      clientB?.destroy();
+      clientC?.destroy();
+    }
   });
 
   it('observes IndexedDB cooldown request/transaction failures without unhandled rejections and still restores events', async () => {
