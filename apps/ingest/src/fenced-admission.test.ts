@@ -687,4 +687,223 @@ describe('createIngestApp optional quotaAdmission wiring', () => {
     expect(accepted.statusCode).toBe(202);
     expect(accepted.json()).toEqual({ accepted: 1 });
   });
+
+  it('propagates shadow wouldReject notices without returning 429 and emits bounded redacted logs', async () => {
+    const reserve = vi.fn<QuotaAdmissionPort['reserve']>(async () => ({
+      status: 'reserved',
+      cycleId: 21,
+      fence: 1,
+      attemptToken: TOKEN,
+      leaseExpiresAtMs: Date.now() + 60_000,
+      candidateMs: 1_789_368_124_000,
+      periodMs: 1_788_220_800_000,
+      mode: 'shadow',
+      takeover: false,
+      wouldReject: {
+        retryAfter: 12,
+        scope: 'project',
+        window: 'burst',
+        resource: 'events',
+      },
+    }));
+    const finishAttempt = vi.fn<QuotaAdmissionPort['finishAttempt']>(async () => ({
+      status: 'confirmed',
+      cycleId: 21,
+      fence: 1,
+    }));
+    const publish = vi.fn<FencedAdmissionPublisher['publish']>(async () => ({
+      stream: 'SPECTRO_ADMITTED',
+      sequence: 77,
+      duplicate: false,
+    }));
+    const notices: Record<string, unknown>[] = [];
+    const coordinator = new FencedQuotaAdmissionCoordinator({
+      custody,
+      quotaAdmission: { reserve, finishAttempt },
+      publisher: { publish },
+      onWouldReject: (notice) => {
+        notices.push({ ...notice });
+        throw new Error('shadow-hook-failure-must-be-ignored');
+      },
+    });
+    const logLines: string[] = [];
+    const app = createIngestApp({
+      writeKeyAuthorizer: {
+        authorize: async () => ({
+          writeKeyId: 'key_checkout_prod',
+          projectId: 'prj_checkout',
+          environment: 'production',
+          allowedOrigins: [],
+        }),
+      },
+      quotaAdmission: coordinator,
+      logger: {
+        level: 'info',
+        stream: {
+          write(chunk: string) {
+            logLines.push(chunk);
+          },
+        },
+      },
+    });
+    apps.push(app);
+
+    const rawKey = `spk_${'S'.repeat(43)}`;
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { 'x-spectro-key': rawKey },
+      payload: envelope,
+    });
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toEqual({ accepted: 1 });
+    expect(notices).toEqual([
+      {
+        projectId: 'prj_checkout',
+        environment: 'production',
+        retryAfter: 12,
+        scope: 'project',
+        window: 'burst',
+        resource: 'events',
+      },
+    ]);
+    const joinedLogs = logLines.join('');
+    expect(joinedLogs).toContain('"code":"would_reject"');
+    expect(joinedLogs).toContain('"projectId":"prj_checkout"');
+    expect(joinedLogs).not.toContain(rawKey);
+    expect(joinedLogs).not.toContain('fenced_unit_test');
+  });
+
+  it('enforces live policy floor, current_digest_version matching, and managed custody requirements (P1-1, P2-7)', async () => {
+    const publish = vi.fn<FencedAdmissionPublisher['publish']>(async () => ({
+      stream: 'SPECTRO_ADMITTED',
+      sequence: 1,
+      duplicate: false,
+    }));
+    const reserve = vi.fn<QuotaAdmissionPort['reserve']>(async () => ({
+      status: 'off' as const,
+    }));
+
+    expect(
+      () =>
+        new FencedQuotaAdmissionCoordinator({
+          custody: {
+            target: 'aws-kms+object-lock-s3',
+            currentVersion: async () => 1,
+            availableVersions: async () => [1],
+            computeMac: async () => 'a'.repeat(64),
+            verifyMac: async () => true,
+          },
+          quotaAdmission: { reserve, finishAttempt: vi.fn<QuotaAdmissionPort['finishAttempt']>() },
+          publisher: { publish },
+        }),
+    ).toThrow(/external policyProtection, getPolicyMetadata, and reserveChecked/u);
+
+    expect(
+      () =>
+        new FencedQuotaAdmissionCoordinator({
+          custody,
+          policyProtection: {
+            target: 'aws-kms+object-lock-s3',
+            readMinimumTrustedPolicyRevision: async () => 1,
+            readCheckpointDigest: async () => undefined,
+          },
+          quotaAdmission: {
+            getPolicyMetadata: async () => ({
+              status: 'ok',
+              projectId: 'prj_checkout',
+              switchMode: 'enforce',
+              policyMode: 'enforce',
+              effectiveMode: 'enforce',
+              policyRevision: 1,
+              currentDigestVersion: 1,
+            }),
+            reserve,
+            finishAttempt: vi.fn<QuotaAdmissionPort['finishAttempt']>(),
+          },
+          publisher: { publish },
+        }),
+    ).toThrow(/requires reserveChecked support/u);
+
+    let dbRevision = 3;
+    let dbDigestVersion = 1;
+    let dbEffectiveMode: 'off' | 'shadow' | 'enforce' = 'enforce';
+    let s3Floor = 5;
+    let s3Throw = false;
+    let reserveCheckedDrift: 'none' | 'quota_unavailable' | 'key_unavailable' = 'none';
+    const reserveChecked = vi.fn<NonNullable<QuotaAdmissionPort['reserveChecked']>>(async (req) => {
+      if (reserveCheckedDrift !== 'none') {
+        return { status: reserveCheckedDrift };
+      }
+      if (req.expectedEffectiveMode === 'off') {
+        return { status: 'off' };
+      }
+      return { status: 'off' };
+    });
+    const coordinator = new FencedQuotaAdmissionCoordinator({
+      custody,
+      policyProtection: {
+        target: 'aws-kms+object-lock-s3',
+        readMinimumTrustedPolicyRevision: async () => {
+          if (s3Throw) throw new Error('s3 outage');
+          return s3Floor;
+        },
+        readCheckpointDigest: async () => undefined,
+      },
+      quotaAdmission: {
+        getPolicyMetadata: async () => ({
+          status: 'ok',
+          projectId: 'prj_checkout',
+          switchMode: dbEffectiveMode === 'off' ? 'off' : 'enforce',
+          policyMode: dbEffectiveMode,
+          effectiveMode: dbEffectiveMode,
+          policyRevision: dbRevision,
+          currentDigestVersion: dbDigestVersion,
+        }),
+        reserve,
+        reserveChecked,
+        finishAttempt: vi.fn<QuotaAdmissionPort['finishAttempt']>(),
+      },
+      publisher: { publish },
+    });
+
+    await expect(coordinator.admit(requestInput())).resolves.toEqual({
+      status: 'quota_unavailable',
+    });
+    s3Throw = true;
+    dbRevision = 5;
+    await expect(coordinator.admit(requestInput())).resolves.toEqual({
+      status: 'quota_unavailable',
+    });
+    s3Throw = false;
+    dbDigestVersion = 2;
+    await expect(coordinator.admit(requestInput())).resolves.toEqual({
+      status: 'key_unavailable',
+    });
+    dbDigestVersion = 1;
+    reserveCheckedDrift = 'quota_unavailable';
+    await expect(coordinator.admit(requestInput())).resolves.toEqual({
+      status: 'quota_unavailable',
+    });
+    expect(publish).not.toHaveBeenCalled();
+
+    // Even when metadata reports 'off', coordinator still verifies via reserveChecked before publishing.
+    dbEffectiveMode = 'off';
+    await expect(coordinator.admit(requestInput())).resolves.toEqual({
+      status: 'quota_unavailable',
+    });
+    expect(publish).not.toHaveBeenCalled();
+
+    reserveCheckedDrift = 'none';
+    dbEffectiveMode = 'enforce';
+    await expect(coordinator.admit(requestInput())).resolves.toMatchObject({ status: 'accepted' });
+    expect(reserveChecked).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        expectedEffectiveMode: 'enforce',
+        expectedPolicyRevision: 5,
+        expectedDigestVersion: 1,
+      }),
+    );
+    expect(reserve).not.toHaveBeenCalled();
+  });
 });

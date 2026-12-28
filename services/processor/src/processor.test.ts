@@ -226,10 +226,51 @@ describe('EventProcessor', () => {
     );
 
     await expect(
-      processor.process(envelopeOf(first, second), { admittedAt: 999_999 }),
+      processor.process(envelopeOf(first, second), {
+        admittedAt: 999_999,
+        submissionId: 'a'.repeat(64),
+      }),
     ).resolves.toEqual({ processed: 2 });
     expect(written[0]?.map((item) => item.processing.admittedAt)).toEqual([1_000, 9_000]);
     expect(observed[0]?.map((item) => item.processing.admittedAt)).toEqual([1_000, 9_000]);
+  });
+
+  it('allows non-fenced off-mode deliveries without index lookup while still enforcing verifyPolicyFloor (P1-2)', async () => {
+    const written: ProcessedEvent[][] = [];
+    const resolveAndVerify = vi.fn<EventAdmissionPort['resolveAndVerify']>();
+    const verifyPolicyFloor = vi.fn<NonNullable<EventAdmissionPort['verifyPolicyFloor']>>(
+      async () => undefined,
+    );
+    const processor = new EventProcessor(
+      {
+        append: async (events) => {
+          written.push([...events]);
+        },
+      },
+      () => 1_789_368_130_000,
+      undefined,
+      undefined,
+      { resolveAndVerify, verifyPolicyFloor },
+    );
+
+    await expect(
+      processor.process(envelopeOf(errorEvent('Off-mode rollback')), {
+        admittedAt: 1_789_368_125_000,
+      }),
+    ).resolves.toEqual({ processed: 1 });
+    expect(resolveAndVerify).not.toHaveBeenCalled();
+    expect(verifyPolicyFloor).toHaveBeenCalledOnce();
+    expect(written[0]?.[0]?.processing.admittedAt).toBe(1_789_368_125_000);
+
+    verifyPolicyFloor.mockRejectedValueOnce(
+      new EventAdmissionVerificationError('stale_policy_floor', 'stale'),
+    );
+    await expect(
+      processor.process(envelopeOf(errorEvent('Stale off-mode')), {
+        admittedAt: 1_789_368_125_000,
+      }),
+    ).rejects.toMatchObject({ code: 'stale_policy_floor' });
+    expect(written).toHaveLength(1);
   });
 
   it('fails closed before symbolication, writer, or observer when verification fails or lookup is unavailable', async () => {
@@ -251,6 +292,7 @@ describe('EventProcessor', () => {
     await expect(
       verifyFailProcessor.process(envelopeOf(errorEvent('Checkout failed')), {
         admittedAt: 1_789_368_125_000,
+        submissionId: 'a'.repeat(64),
       }),
     ).rejects.toBeInstanceOf(EventAdmissionVerificationError);
 
@@ -268,6 +310,7 @@ describe('EventProcessor', () => {
     await expect(
       outageProcessor.process(envelopeOf(errorEvent('Checkout failed')), {
         admittedAt: 1_789_368_125_000,
+        submissionId: 'a'.repeat(64),
       }),
     ).rejects.toBeInstanceOf(EventAdmissionLookupUnavailableError);
 
@@ -296,6 +339,7 @@ describe('EventProcessor', () => {
     await expect(
       mismatchProcessor.process(envelopeOf(errorEvent('Checkout failed')), {
         admittedAt: 1_789_368_125_000,
+        submissionId: 'a'.repeat(64),
       }),
     ).rejects.toMatchObject({ code: 'scope_mismatch' });
 

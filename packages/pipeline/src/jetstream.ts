@@ -34,6 +34,14 @@ import {
 import { createSubmissionId } from './quota-identity.js';
 
 const DEFAULT_MAX_STREAM_BYTES = 10 * 1024 * 1024 * 1024;
+/**
+ * NATS counts HPUB header bytes (`Spectro-Envelope-Id`, `Spectro-Admitted-At`,
+ * `Spectro-Submission-Id`, `Nats-Msg-Id`, and framing) inside both server
+ * `max_payload` and stream `max_msg_size`. Reserve 4 KiB above the 1 MiB
+ * protocol envelope limit so maximum legal envelopes remain publishable.
+ */
+export const JETSTREAM_HEADER_HEADROOM_BYTES = 4_096;
+export const MAX_JETSTREAM_MESSAGE_BYTES = MAX_ENVELOPE_BYTES + JETSTREAM_HEADER_HEADROOM_BYTES;
 const DEFAULT_ACK_WAIT_MS = 30_000;
 const DEFAULT_DUPLICATE_WINDOW_MS = 120_000;
 const DEFAULT_RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 120_000, 600_000] as const;
@@ -56,6 +64,20 @@ export interface JetStreamProvisionOptions {
   subject?: string;
   consumerName?: string;
   duplicateWindowMs?: number;
+  /** Admin-only opt-in to upgrade an undersized existing stream via streams.update(). */
+  upgradeMaxMsgSize?: boolean;
+}
+
+export interface UpgradeJetStreamMaxMsgSizeOptions {
+  readonly streamName?: string;
+  readonly minMaxMsgSize?: number;
+}
+
+export interface UpgradeJetStreamMaxMsgSizeResult {
+  readonly streamName: string;
+  readonly previousMaxMsgSize: number;
+  readonly currentMaxMsgSize: number;
+  readonly upgraded: boolean;
 }
 
 export interface AdmissionPublishOptions {
@@ -138,22 +160,59 @@ function hasSubject(subjects: readonly string[] | undefined, expected: string): 
   return subjects?.includes(expected) ?? false;
 }
 
+function isStreamMissingError(error: unknown): boolean {
+  if (error instanceof JetStreamApiError) {
+    return error.code === JetStreamApiCodes.StreamNotFound;
+  }
+  return error instanceof Error && /stream not found/iu.test(error.message);
+}
+
+function assertBrokerMaxPayload(connection: NatsConnection): void {
+  const maxPayload = connection.info?.max_payload;
+  if (
+    typeof maxPayload === 'number' &&
+    maxPayload > 0 &&
+    maxPayload < MAX_JETSTREAM_MESSAGE_BYTES
+  ) {
+    throw new Error(
+      `NATS server max_payload (${String(maxPayload)}) is smaller than required MAX_JETSTREAM_MESSAGE_BYTES (${String(MAX_JETSTREAM_MESSAGE_BYTES)}). Update max_payload in nats.conf to allow 1 MiB envelopes plus JetStream header headroom.`,
+    );
+  }
+}
+
 async function ensureStream(
   manager: JetStreamManager,
   options: JetStreamProvisionOptions,
 ): Promise<void> {
   const streamName = options.streamName ?? ADMITTED_STREAM;
   const subject = options.subject ?? ADMITTED_SUBJECT;
+  let info: Awaited<ReturnType<JetStreamManager['streams']['info']>> | undefined;
   try {
-    const info = await manager.streams.info(streamName);
+    info = await manager.streams.info(streamName);
+  } catch (error) {
+    if (!isStreamMissingError(error)) {
+      throw error;
+    }
+  }
+
+  if (info !== undefined) {
     if (!hasSubject(info.config.subjects, subject)) {
       throw new Error(`JetStream stream ${streamName} does not own ${subject}.`);
     }
-    return;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('does not own')) {
-      throw error;
+    const existingMax = info.config.max_msg_size;
+    if (existingMax !== -1 && existingMax < MAX_JETSTREAM_MESSAGE_BYTES) {
+      if (options.upgradeMaxMsgSize === true) {
+        await manager.streams.update(streamName, {
+          ...info.config,
+          max_msg_size: MAX_JETSTREAM_MESSAGE_BYTES,
+        });
+        return;
+      }
+      throw new Error(
+        `JetStream stream ${streamName} max_msg_size (${String(existingMax)}) is smaller than required ${String(MAX_JETSTREAM_MESSAGE_BYTES)}. Run infra/staging/upgrade-jetstream-max-msg-size.mjs with admin credentials before starting runtime services.`,
+      );
     }
+    return;
   }
 
   await manager.streams.add({
@@ -164,10 +223,50 @@ async function ensureStream(
     storage: StorageType.File,
     discard: DiscardPolicy.New,
     max_bytes: options.maxBytes ?? DEFAULT_MAX_STREAM_BYTES,
-    max_msg_size: MAX_ENVELOPE_BYTES,
+    max_msg_size: MAX_JETSTREAM_MESSAGE_BYTES,
     duplicate_window: nanos(options.duplicateWindowMs ?? DEFAULT_DUPLICATE_WINDOW_MS),
     num_replicas: options.replicas ?? 1,
   });
+}
+
+/**
+ * Idempotent admin helper to raise an existing JetStream stream's max_msg_size
+ * to at least MAX_JETSTREAM_MESSAGE_BYTES (1 MiB envelope + 4 KiB header headroom)
+ * while preserving all existing messages and other stream configuration.
+ */
+export async function upgradeJetStreamMaxMsgSize(
+  connection: NatsConnection,
+  options: UpgradeJetStreamMaxMsgSizeOptions = {},
+): Promise<UpgradeJetStreamMaxMsgSizeResult> {
+  assertBrokerMaxPayload(connection);
+  const streamName = options.streamName ?? ADMITTED_STREAM;
+  const target = options.minMaxMsgSize ?? MAX_JETSTREAM_MESSAGE_BYTES;
+  if (!Number.isSafeInteger(target) || target < MAX_JETSTREAM_MESSAGE_BYTES) {
+    throw new Error(
+      `Target max_msg_size must be at least ${String(MAX_JETSTREAM_MESSAGE_BYTES)} bytes.`,
+    );
+  }
+  const manager = await jetstreamManager(connection);
+  const info = await manager.streams.info(streamName);
+  const previousMaxMsgSize = info.config.max_msg_size;
+  if (previousMaxMsgSize === -1 || previousMaxMsgSize >= target) {
+    return {
+      streamName,
+      previousMaxMsgSize,
+      currentMaxMsgSize: previousMaxMsgSize,
+      upgraded: false,
+    };
+  }
+  await manager.streams.update(streamName, {
+    ...info.config,
+    max_msg_size: target,
+  });
+  return {
+    streamName,
+    previousMaxMsgSize,
+    currentMaxMsgSize: target,
+    upgraded: true,
+  };
 }
 
 async function ensureConsumer(
@@ -206,6 +305,7 @@ export async function ensureJetStreamPipeline(
   connection: NatsConnection,
   options: JetStreamProvisionOptions = {},
 ): Promise<void> {
+  assertBrokerMaxPayload(connection);
   const manager = await jetstreamManager(connection);
   await ensureStream(manager, options);
   await ensureConsumer(manager, options);

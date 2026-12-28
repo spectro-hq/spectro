@@ -1,9 +1,12 @@
+import type { Sql } from 'postgres';
 import { describe, expect, it } from 'vitest';
 
 import {
   QuotaAdmissionResponseError,
   parseQuotaFinishAttemptResult,
+  parseQuotaPolicyMetadataResult,
   parseQuotaReservationResult,
+  verifyQuotaReserverPrivileges,
 } from './quota-admission.js';
 
 const TOKEN = 'a'.repeat(32);
@@ -266,5 +269,96 @@ describe('quota admission response parsing', () => {
     ]) {
       expect(() => parseQuotaFinishAttemptResult(invalid)).toThrow(QuotaAdmissionResponseError);
     }
+  });
+
+  it('parses quota policy metadata strictly and verifies least-privilege reserver checks (P1-1, P1-4)', async () => {
+    expect(parseQuotaPolicyMetadataResult({ status: 'quota_unavailable' })).toEqual({
+      status: 'quota_unavailable',
+    });
+    expect(
+      parseQuotaPolicyMetadataResult({
+        status: 'off',
+        switch_mode: 'off',
+        policy_mode: null,
+        effective_mode: 'off',
+        policy_revision: null,
+        current_digest_version: null,
+      }),
+    ).toMatchObject({ status: 'off', policyRevision: null });
+    expect(
+      parseQuotaPolicyMetadataResult({
+        status: 'ok',
+        project_id: 'prj_checkout',
+        switch_mode: 'enforce',
+        policy_mode: 'enforce',
+        effective_mode: 'enforce',
+        policy_revision: 4,
+        current_digest_version: 2,
+      }),
+    ).toEqual({
+      status: 'ok',
+      projectId: 'prj_checkout',
+      switchMode: 'enforce',
+      policyMode: 'enforce',
+      effectiveMode: 'enforce',
+      policyRevision: 4,
+      currentDigestVersion: 2,
+    });
+    expect(() =>
+      parseQuotaPolicyMetadataResult({
+        status: 'ok',
+        project_id: 'prj_checkout',
+        switch_mode: 'enforce',
+        policy_mode: 'enforce',
+        effective_mode: 'enforce',
+        policy_revision: 0,
+        current_digest_version: 1,
+      }),
+    ).toThrow(QuotaAdmissionResponseError);
+
+    const baseValidRow = {
+      is_super: false,
+      owner_member: false,
+      owner_usage: false,
+      owner_set: false,
+      has_quota_usage: true,
+      can_admit_8: true,
+      can_admit_9: true,
+      can_admit_checked: true,
+      can_finish: true,
+      can_metadata: true,
+      can_execute_non_allowlisted_quota_function: false,
+      has_quota_create: false,
+      quota_table_count: 8,
+      can_write_any_quota_table: false,
+    };
+    const validSql = (async () => [baseValidRow]) as unknown as Sql;
+    await expect(verifyQuotaReserverPrivileges(validSql)).resolves.toBeUndefined();
+
+    const ownerMemberSql = (async () => [
+      { ...baseValidRow, owner_member: true, owner_set: true, has_quota_usage: false },
+    ]) as unknown as Sql;
+    await expect(verifyQuotaReserverPrivileges(ownerMemberSql)).rejects.toThrow(
+      /must not be a superuser or hold spectro_quota_owner/u,
+    );
+
+    for (const override of [
+      { can_execute_non_allowlisted_quota_function: true },
+      { has_quota_create: true },
+      { can_write_any_quota_table: true },
+    ]) {
+      const badSql = (async () => [{ ...baseValidRow, ...override }]) as unknown as Sql;
+      // oxlint-disable-next-line no-await-in-loop -- test each forbidden privilege independently.
+      await expect(verifyQuotaReserverPrivileges(badSql)).rejects.toThrow(
+        /forbidden quota function, schema CREATE, or direct table write/u,
+      );
+    }
+
+    const zeroTablesSql = (async () => [
+      { ...baseValidRow, quota_table_count: 0 },
+    ]) as unknown as Sql;
+    await expect(verifyQuotaReserverPrivileges(zeroTablesSql)).rejects.toThrow(
+      /Could not verify quota reserver database privileges/u,
+    );
   });
 });

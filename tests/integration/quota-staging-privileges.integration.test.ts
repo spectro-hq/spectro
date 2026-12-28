@@ -428,6 +428,11 @@ async function verifyPrivilegeIsolation(
       ),
     ).rejects.toThrow(/permission denied/i);
     await expect(
+      apiSql.unsafe(
+        "SELECT quota.admit_checked(NULL::text, NULL::text, NULL::text, NULL::text, NULL::bigint, NULL::jsonb, NULL::jsonb, NULL::jsonb, 1000, 'enforce', 1, 1)",
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
       apiSql.unsafe("SELECT quota.finish_attempt(1, 1, '00000000000000000000000000000000', 'ack')"),
     ).rejects.toThrow(/permission denied/i);
     await expect(
@@ -441,6 +446,9 @@ async function verifyPrivilegeIsolation(
     );
     await expect(
       apiSql.unsafe("SELECT quota.resolve_event_admissions('[]'::jsonb)"),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      apiSql.unsafe("SELECT quota.get_policy_metadata('prj_priv_drill')"),
     ).rejects.toThrow(/permission denied/i);
     await expect(
       apiSql.unsafe('SELECT count(*) FROM quota.admission_reservations'),
@@ -493,7 +501,15 @@ async function verifyPrivilegeIsolation(
       ingestSql.unsafe("SELECT quota.operator_release(1, 'drill', 'drill', 'drill', '[]'::jsonb)"),
     ).rejects.toThrow(/permission denied/i);
     await expect(
+      ingestSql.unsafe(
+        "SELECT quota.admit_checked(NULL::text, NULL::text, NULL::text, NULL::text, NULL::bigint, NULL::jsonb, NULL::jsonb, NULL::jsonb, 1000, 'enforce', 1, 1)",
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
       ingestSql.unsafe("SELECT quota.get_project_usage('prj_priv_drill')"),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      ingestSql.unsafe("SELECT quota.get_policy_metadata('prj_priv_drill')"),
     ).rejects.toThrow(/permission denied/i);
     await expect(
       ingestSql.unsafe('SELECT count(*) FROM quota.admission_reservations'),
@@ -714,6 +730,7 @@ suite('staging PostgreSQL upgrade and runtime privilege isolation (P1-5 & P1-6)'
       ]);
       expect(verified.recordedMigrations).toContain('013_quota_fenced_publish.sql');
       expect(verified.recordedMigrations).toContain('014_quota_usage_read.sql');
+      expect(verified.recordedMigrations).toContain('015_quota_policy_metadata.sql');
     } finally {
       await adminSql.end({ timeout: 2 });
       await removeContainer(container.name);

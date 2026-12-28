@@ -1,5 +1,11 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
+import {
+  AwsManagedQuotaCustody,
+  resolveManagedQuotaCustodyConfigFromEnv,
+  type ManagedQuotaCustodyConfig,
+} from './managed-quota-custody.js';
+
 /**
  * Quota custody contracts for ADR-067.
  *
@@ -239,12 +245,29 @@ export class LocalTestQuotaCustody
 }
 
 /**
- * Fail-closed placeholder for the required managed custody target. PR 2 does
- * not implement AWS access and no runtime path calls this factory to activate
- * custody.
+ * Constructs the managed AWS KMS + Object Lock S3 custody adapter when given
+ * complete configuration, and fails closed otherwise. No runtime path
+ * activates managed custody unless its opt-in mode switch is explicitly set
+ * to `enabled`.
  */
-export function createManagedQuotaCustody(): never {
-  throw new QuotaCustodyUnavailableError(
-    'Managed quota custody (AWS KMS + Object Lock S3) is not implemented or activated.',
-  );
+export function createManagedQuotaCustody(
+  config?: ManagedQuotaCustodyConfig,
+): AwsManagedQuotaCustody {
+  if (config === undefined) {
+    throw new QuotaCustodyUnavailableError(
+      'Managed quota custody (AWS KMS + Object Lock S3) requires complete configuration.',
+    );
+  }
+  return new AwsManagedQuotaCustody(config);
+}
+
+/**
+ * Resolves and constructs the managed AWS KMS + Object Lock S3 custody adapter
+ * from environment variables, failing closed on missing, invalid, or
+ * `local-test` configuration.
+ */
+export function createManagedQuotaCustodyFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): AwsManagedQuotaCustody {
+  return createManagedQuotaCustody(resolveManagedQuotaCustodyConfigFromEnv(env));
 }

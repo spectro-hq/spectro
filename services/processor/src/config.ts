@@ -1,4 +1,39 @@
 import { createArtifactBlobStoreFromEnv, type ArtifactBlobStore } from '@spectro/artifacts';
+import {
+  resolveManagedQuotaCustodyConfigFromEnv,
+  type ManagedQuotaCustodyConfig,
+} from '@spectro/pipeline';
+
+const FORBIDDEN_EVENT_ADMISSION_ROLES = new Set<string>([
+  'spectro_admin',
+  'spectro_migrator',
+  'spectro_api',
+  'spectro_ingest',
+  'spectro_quota_owner',
+]);
+
+function parsePostgresEndpoint(
+  raw: string,
+  envName: string,
+): { readonly normalizedTarget: string; readonly username: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`${envName} must be a valid PostgreSQL URL.`);
+  }
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    throw new Error(`${envName} must use postgres:// or postgresql://.`);
+  }
+  const username = decodeURIComponent(parsed.username);
+  const host = parsed.hostname.toLowerCase();
+  const port = parsed.port || '5432';
+  const dbPath = parsed.pathname.replace(/^\/+/u, '');
+  return {
+    normalizedTarget: `${host}:${port}/${dbPath}|${username}`,
+    username,
+  };
+}
 
 export type ProcessorAlertingConfig =
   | {
@@ -91,6 +126,7 @@ export type ProcessorEventAdmissionConfig =
   | {
       readonly enabled: true;
       readonly postgresUrl: string;
+      readonly custodyConfig: ManagedQuotaCustodyConfig;
     };
 
 /**
@@ -114,5 +150,35 @@ export function resolveProcessorEventAdmissionConfig(
       'SPECTRO_EVENT_ADMISSION_MODE=enabled requires SPECTRO_EVENT_ADMISSION_POSTGRES_URL.',
     );
   }
-  return { enabled: true, postgresUrl };
+  const admissionEndpoint = parsePostgresEndpoint(
+    postgresUrl,
+    'SPECTRO_EVENT_ADMISSION_POSTGRES_URL',
+  );
+  if (admissionEndpoint.username.length < 1) {
+    throw new Error(
+      'SPECTRO_EVENT_ADMISSION_POSTGRES_URL must include an explicit least-privilege login username.',
+    );
+  }
+  if (FORBIDDEN_EVENT_ADMISSION_ROLES.has(admissionEndpoint.username)) {
+    throw new Error(
+      'SPECTRO_EVENT_ADMISSION_POSTGRES_URL must use a dedicated least-privilege processor role.',
+    );
+  }
+  for (const [envName, rawUrl] of [
+    ['SPECTRO_POSTGRES_URL', env.SPECTRO_POSTGRES_URL?.trim()],
+    ['SPECTRO_INGEST_KEY_POSTGRES_URL', env.SPECTRO_INGEST_KEY_POSTGRES_URL?.trim()],
+    ['SPECTRO_QUOTA_RESERVER_POSTGRES_URL', env.SPECTRO_QUOTA_RESERVER_POSTGRES_URL?.trim()],
+  ] as const) {
+    if (!rawUrl) continue;
+    const otherEndpoint = parsePostgresEndpoint(rawUrl, envName);
+    if (
+      postgresUrl === rawUrl ||
+      admissionEndpoint.normalizedTarget === otherEndpoint.normalizedTarget ||
+      admissionEndpoint.username === otherEndpoint.username
+    ) {
+      throw new Error(`SPECTRO_EVENT_ADMISSION_POSTGRES_URL must be distinct from ${envName}.`);
+    }
+  }
+  const custodyConfig = resolveManagedQuotaCustodyConfigFromEnv(env);
+  return { enabled: true, postgresUrl, custodyConfig };
 }

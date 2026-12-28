@@ -88,14 +88,18 @@ test('quota PR 3 staging bootstrap provisions spectro_quota_reconciler and separ
 
 test('quota PR 3 runtime entry points remain strictly default-off and call only narrow functions', () => {
   const ingestServer = readFileSync(join(root, 'apps/ingest/src/server.ts'), 'utf8');
-  assert.doesNotMatch(ingestServer, /quota|QuotaAdmission/u);
+  assert.match(ingestServer, /resolveIngestQuotaAdmissionConfig/);
+  assert.match(ingestServer, /quotaConfig\.enabled\s*\?\s*createManagedQuotaCustody/s);
+  assert.match(ingestServer, /await managedCustody\.verifyStartup\(\)/);
+  assert.doesNotMatch(ingestServer, /LocalTestQuotaCustody/);
+
+  const ingestConfig = readFileSync(join(root, 'apps/ingest/src/config.ts'), 'utf8');
+  assert.match(ingestConfig, /mode === undefined \|\| mode === 'off'/);
 
   const processorServer = readFileSync(join(root, 'services/processor/src/server.ts'), 'utf8');
   assert.match(processorServer, /resolveProcessorEventAdmissionConfig/);
-  assert.match(
-    processorServer,
-    /if\s*\(\s*eventAdmissionConfig\.enabled\s*\)\s*\{\s*createManagedQuotaCustody\(\);/s,
-  );
+  assert.match(processorServer, /eventAdmissionConfig\.enabled\s*\?\s*createManagedQuotaCustody/s);
+  assert.match(processorServer, /await managedCustody\.verifyStartup\(\)/);
   assert.doesNotMatch(processorServer, /LocalTestQuotaCustody/);
 
   const processorConfig = readFileSync(join(root, 'services/processor/src/config.ts'), 'utf8');

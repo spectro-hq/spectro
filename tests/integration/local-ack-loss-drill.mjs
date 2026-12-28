@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 const require = createRequire(new URL('./package.json', import.meta.url));
 const { connect } = await import(require.resolve('@nats-io/transport-node'));
 const { createClient } = await import(require.resolve('@clickhouse/client'));
@@ -39,7 +40,8 @@ writeFileSync(resolve(report, 'resources.json'), JSON.stringify({ names, synthet
   mode: 0o600,
 });
 console.log(`Report directory: ${report}`);
-function start(name, image, containerPort, memory, args = []) {
+const natsConfPath = fileURLToPath(new URL('../../infra/docker/nats.conf', import.meta.url));
+function start(name, image, containerPort, memory, args = [], extraDockerArgs = []) {
   docker('image', 'inspect', image);
   docker(
     'run',
@@ -58,6 +60,7 @@ function start(name, image, containerPort, memory, args = []) {
     'spectro.purpose=synthetic-ack-loss-drill',
     '-p',
     `127.0.0.1::${containerPort}`,
+    ...extraDockerArgs,
     image,
     ...args,
   );
@@ -67,7 +70,14 @@ function start(name, image, containerPort, memory, args = []) {
   return address;
 }
 try {
-  const natsAddress = start(names[0], 'nats:2.14.6-alpine', 4222, '256m', ['-js', '-sd', '/data']);
+  const natsAddress = start(
+    names[0],
+    'nats:2.14.6-alpine',
+    4222,
+    '256m',
+    ['--config', '/etc/nats/local.conf'],
+    ['-v', `${natsConfPath}:/etc/nats/local.conf:ro`],
+  );
   const chAddress = start(names[1], 'clickhouse/clickhouse-server:26.3.33.24-alpine', 8123, '2g');
   for (let attempt = 0; attempt < 30; attempt += 1) {
     try {

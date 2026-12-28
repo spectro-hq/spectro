@@ -14,13 +14,69 @@ import type { FencedQuotaAdmissionHandler } from './fenced-admission.js';
 import { InMemoryEventStore, type EventStore } from './store.js';
 import type { IngestWriteKeyAuthorizer } from './write-key-authorizer.js';
 
+export interface IngestPinoLoggerOptions {
+  level?: string;
+  stream?: { write(chunk: string): void };
+  redact?:
+    | string[]
+    | {
+        paths: string[];
+        censor?: string;
+        remove?: boolean;
+      };
+}
+
+export type IngestLoggerOption = boolean | IngestPinoLoggerOptions;
+
 export interface IngestAppOptions {
   apiKey?: string;
   writeKeyAuthorizer?: IngestWriteKeyAuthorizer;
   allowedOrigins?: string[];
-  logger?: boolean;
+  logger?: IngestLoggerOption;
   store?: EventStore;
   quotaAdmission?: FencedQuotaAdmissionHandler;
+}
+
+const DEFAULT_LOGGER_REDACT_PATHS = [
+  'req.headers["x-spectro-key"]',
+  'req.headers.authorization',
+  'req.headers.cookie',
+] as const;
+
+function resolveLoggerOption(logger: IngestLoggerOption | undefined): IngestLoggerOption {
+  if (!logger) return false;
+  if (logger === true) {
+    return {
+      redact: {
+        paths: [...DEFAULT_LOGGER_REDACT_PATHS],
+        remove: true,
+      },
+    };
+  }
+  const existingRedact = logger.redact;
+  if (Array.isArray(existingRedact)) {
+    return {
+      ...logger,
+      redact: [...new Set([...existingRedact, ...DEFAULT_LOGGER_REDACT_PATHS])],
+    };
+  }
+  if (existingRedact && typeof existingRedact === 'object') {
+    return {
+      ...logger,
+      redact: {
+        ...existingRedact,
+        paths: [...new Set([...existingRedact.paths, ...DEFAULT_LOGGER_REDACT_PATHS])],
+        remove: existingRedact.remove ?? true,
+      },
+    };
+  }
+  return {
+    ...logger,
+    redact: {
+      paths: [...DEFAULT_LOGGER_REDACT_PATHS],
+      remove: true,
+    },
+  };
 }
 
 export function createIngestApp(options: IngestAppOptions): FastifyInstance {
@@ -32,7 +88,7 @@ export function createIngestApp(options: IngestAppOptions): FastifyInstance {
   }
   const app = Fastify({
     bodyLimit: MAX_ENVELOPE_BYTES,
-    logger: options.logger ?? false,
+    logger: resolveLoggerOption(options.logger),
   });
   const allowedOrigins = new Set(options.allowedOrigins ?? ['http://localhost:5173']);
   const store = options.store ?? new InMemoryEventStore();
@@ -173,6 +229,19 @@ export function createIngestApp(options: IngestAppOptions): FastifyInstance {
 
         switch (outcome.status) {
           case 'accepted':
+            if (outcome.wouldReject !== undefined) {
+              request.log.info(
+                {
+                  code: 'would_reject',
+                  projectId: grant.projectId,
+                  scope: outcome.wouldReject.scope,
+                  window: outcome.wouldReject.window,
+                  resource: outcome.wouldReject.resource,
+                  retryAfter: outcome.wouldReject.retryAfter,
+                },
+                'quota shadow would reject',
+              );
+            }
             return reply.code(202).send({ accepted: outcome.accepted });
           case 'rate_limited':
             return reply

@@ -53,7 +53,10 @@ test('quota PR 5 staging scripts grant spectro_quota_reader only to spectro_api 
 
 test('quota PR 5 API and ingestion keep live switches off and C1-C4 open', () => {
   const ingestServer = readFileSync(join(root, 'apps/ingest/src/server.ts'), 'utf8');
-  assert.doesNotMatch(ingestServer, /quota|QuotaAdmission/u);
+  const ingestConfig = readFileSync(join(root, 'apps/ingest/src/config.ts'), 'utf8');
+  assert.match(ingestServer, /resolveIngestQuotaAdmissionConfig/);
+  assert.match(ingestConfig, /mode === undefined \|\| mode === 'off'/);
+  assert.doesNotMatch(ingestServer, /LocalTestQuotaCustody/u);
 
   const usageStore = readFileSync(join(root, 'apps/api/src/postgres-project-usage.ts'), 'utf8');
   assert.match(usageStore, /quota\.get_project_usage\(/);

@@ -6,6 +6,8 @@ import { QuotaCustodyUnavailableError, type QuotaDigestKeyCustody } from './quot
 
 export const MAX_QUOTA_EVENT_ITEMS = 100;
 export const MAX_QUOTA_CANONICAL_BYTES = 1024 * 1024;
+export const DEFAULT_QUOTA_DIGEST_CONCURRENCY = 8;
+const MAX_QUOTA_DIGEST_CONCURRENCY = 64;
 const MAX_CANONICAL_DEPTH = 64;
 const MAX_DIGEST_VERSIONS = 64;
 
@@ -228,10 +230,59 @@ function validateDigest(digest: string, label: string): string {
   return digest;
 }
 
+export interface CreateQuotaSubmissionIdentityOptions {
+  readonly maxConcurrency?: number;
+}
+
+async function mapBounded<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results: R[] = Array.from({ length: items.length });
+  let nextIndex = 0;
+  let hasFailed = false;
+  let firstError: unknown;
+  const workerCount = Math.min(items.length, concurrency);
+  const workers = Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      if (hasFailed) return;
+      const current = nextIndex;
+      if (current >= items.length) return;
+      nextIndex += 1;
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- bounded worker pool limits concurrent KMS digest calls.
+        results[current] = await mapper(items[current]!, current);
+      } catch (error) {
+        if (!hasFailed) {
+          hasFailed = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (hasFailed) {
+    throw firstError;
+  }
+  return results;
+}
+
 export async function createQuotaSubmissionIdentity(
   custody: QuotaDigestKeyCustody,
   input: CreateQuotaSubmissionIdentityInput,
+  options: CreateQuotaSubmissionIdentityOptions = {},
 ): Promise<QuotaSubmissionIdentity> {
+  const maxConcurrency = options.maxConcurrency ?? DEFAULT_QUOTA_DIGEST_CONCURRENCY;
+  if (
+    !Number.isSafeInteger(maxConcurrency) ||
+    maxConcurrency < 1 ||
+    maxConcurrency > MAX_QUOTA_DIGEST_CONCURRENCY
+  ) {
+    throw new InvalidQuotaIdentityInputError('Quota digest concurrency bound is invalid.');
+  }
   const { projectId, environment, envelope } = input;
   assertProjectAndEnvironment(projectId, environment);
   if (
@@ -278,39 +329,41 @@ export async function createQuotaSubmissionIdentity(
 
   const batchBytes = encodeBatchDigestBytes(events);
   const batchDigests = Object.fromEntries(
-    await Promise.all(
-      versions.map(
-        async (version) =>
-          [
-            String(version),
-            validateDigest(await custody.computeMac(version, batchBytes), 'batch'),
-          ] as const,
-      ),
+    await mapBounded(
+      versions,
+      maxConcurrency,
+      async (version) =>
+        [
+          String(version),
+          validateDigest(await custody.computeMac(version, batchBytes), 'batch'),
+        ] as const,
     ),
   );
 
+  const eventVersionTasks: {
+    readonly eventIndex: number;
+    readonly version: number;
+    readonly digestBytes: Uint8Array;
+  }[] = [];
+  for (let eventIndex = 0; eventIndex < events.length; eventIndex += 1) {
+    const digestBytes = encodeEventDigestBytes(events[eventIndex]!);
+    for (const version of versions) {
+      eventVersionTasks.push({ eventIndex, version, digestBytes });
+    }
+  }
+  const computedEventDigests = await mapBounded(eventVersionTasks, maxConcurrency, async (task) =>
+    validateDigest(await custody.computeMac(task.version, task.digestBytes), 'event'),
+  );
+  const eventDigestMaps: Record<string, string>[] = Array.from(
+    { length: events.length },
+    () => ({}),
+  );
+  for (let taskIndex = 0; taskIndex < eventVersionTasks.length; taskIndex += 1) {
+    const task = eventVersionTasks[taskIndex]!;
+    eventDigestMaps[task.eventIndex]![String(task.version)] = computedEventDigests[taskIndex]!;
+  }
   const eventDigests = Object.fromEntries(
-    await Promise.all(
-      events.map(async (event, index) => {
-        const digestBytes = encodeEventDigestBytes(event);
-        const digests = Object.fromEntries(
-          await Promise.all(
-            versions.map(
-              async (version) =>
-                [
-                  String(version),
-                  validateDigest(await custody.computeMac(version, digestBytes), 'event'),
-                ] as const,
-            ),
-          ),
-        );
-        const eventId = eventIds[index];
-        if (eventId === undefined) {
-          throw new InvalidQuotaIdentityInputError('Quota event identity is missing.');
-        }
-        return [eventId, digests] as const;
-      }),
-    ),
+    eventIds.map((eventId, index) => [eventId, eventDigestMaps[index]!] as const),
   );
 
   return {

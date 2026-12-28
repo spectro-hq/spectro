@@ -112,7 +112,13 @@ describe('ProcessorWorker', () => {
   });
 
   it('retries without ACK or writer calls when event admission lookup is temporarily unavailable', async () => {
-    const item = delivery();
+    const item = delivery({
+      admitted: {
+        ...createAdmissionMetadata(envelope, 1_789_368_124_000),
+        submissionId: 'a'.repeat(64),
+        envelope,
+      },
+    });
     const append = vi.fn<ProcessedEventWriter['append']>();
     const source: AdmissionSource = { next: async () => item };
     const worker = new ProcessorWorker(
