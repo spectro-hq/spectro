@@ -1336,9 +1336,9 @@ suite('Gate C2 multi-replica quota enforcement, flood isolation, and rollback ma
 
     // Verify staging nats.conf least-privilege jetstream_admin upgrades SPECTRO_ADMITTED while ingest cannot.
     const stagingNatsName = `spectro-qc2-staging-nats-${suffix}`;
-    const ingestPw = randomBytes(16).toString('hex');
-    const procPw = randomBytes(16).toString('hex');
-    const adminPw = randomBytes(16).toString('hex');
+    const ingestPw = `pw_${randomBytes(16).toString('hex')}`;
+    const procPw = `pw_${randomBytes(16).toString('hex')}`;
+    const adminPw = `pw_${randomBytes(16).toString('hex')}`;
     const started = await runProcess('docker', [
       'run',
       '-d',
@@ -1361,8 +1361,26 @@ suite('Gate C2 multi-replica quota enforcement, flood isolation, and rollback ma
     expect(started.code).toBe(0);
     let stagingIngestConn: NatsConnection | undefined;
     try {
-      const portRes = await runProcess('docker', ['port', stagingNatsName, '4222/tcp']);
-      expect(portRes.code).toBe(0);
+      let portRes = await runProcess('docker', ['port', stagingNatsName, '4222/tcp']);
+      const portDeadline = Date.now() + 5_000;
+      while (portRes.code !== 0 && Date.now() < portDeadline) {
+        // oxlint-disable-next-line no-await-in-loop -- poll container port readiness sequentially.
+        await sleep(100);
+        // oxlint-disable-next-line no-await-in-loop -- poll container port readiness sequentially.
+        portRes = await runProcess('docker', ['port', stagingNatsName, '4222/tcp']);
+      }
+      if (portRes.code !== 0) {
+        const inspectRes = await runProcess('docker', [
+          'inspect',
+          '--format',
+          '{{.State.Status}} exit={{.State.ExitCode}} err={{.State.Error}}',
+          stagingNatsName,
+        ]);
+        const logsRes = await runProcess('docker', ['logs', stagingNatsName]);
+        throw new Error(
+          `docker port failed (code=${String(portRes.code)}): ${portRes.stderr.trim()} | state=${inspectRes.stdout.trim()} | logs=${logsRes.stdout.trim()} ${logsRes.stderr.trim()}`,
+        );
+      }
       const mappedPort = Number(/:(\d+)\s*$/mu.exec(portRes.stdout.trim())?.[1]);
       expect(Number.isInteger(mappedPort) && mappedPort > 0).toBe(true);
       const stagingNatsUrl = `nats://127.0.0.1:${String(mappedPort)}`;
