@@ -273,7 +273,7 @@ describe('spawned CLI and stdio MCP server', () => {
     expect(record(responses[0]?.result).protocolVersion).toBe('2025-06-18');
     expect(record(responses[0]?.result).serverInfo).toEqual({
       name: 'spectro-mcp',
-      version: '0.1.0-private.0',
+      version: '0.1.0-alpha.1',
     });
     const tools = record(responses[1]?.result).tools;
     if (!Array.isArray(tools)) throw new Error('expected tools');

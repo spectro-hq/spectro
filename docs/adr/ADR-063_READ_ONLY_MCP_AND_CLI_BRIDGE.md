@@ -79,7 +79,7 @@ Rejected by Owner Decision D2 on 2026-12-20. It would reduce package and support
 - ADR-024 continues to defer server-side AI features. This decision adds no model dependency, new telemetry event type, or speculative analytics capability.
 - ADR-058 becomes a prerequisite and the only credential path. ADR-059 and ADR-061 improve stack evidence and bounded retrieval, but the MCP layer cannot bypass their API limits.
 - The Event Protocol, SDK, ingestion, processor, and storage schemas remain unchanged. The Product API may need additive read DTOs or routes, which retain normal authorization and execution guards.
-- `@spectro/mcp` is not one of the four MIT packages named by ADR-055. Its package license and publication terms require an explicit decision; this ADR does not imply MIT licensing.
+- `@spectro/mcp` is not one of the four MIT packages named by ADR-055. On 2026-12-28, the owner explicitly authorized MIT licensing and public npm `alpha` publication (`0.1.0-alpha.1`) for `@spectro/mcp`, matching the five MIT frontend SDK packages while repository-wide platform licensing remains open.
 - Tool schemas become a public compatibility surface and must be versioned independently of Event Protocol V1. MCP client behavior and output token accounting require compatibility tests and clear documentation.
 - Local agents may send retrieved evidence to a model selected by their user. Spectro does not control that separate client behavior and must state the boundary rather than claiming end-to-end third-party data handling.
 

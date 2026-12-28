@@ -26,7 +26,7 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 // oxlint-disable-next-line no-control-regex -- origins reject whitespace and control characters.
 const CONTROL_OR_WHITESPACE = /[\s\u0000-\u001f\u007f]/u;
 
-export const PACKAGE_VERSION = '0.1.0-private.0';
+export const PACKAGE_VERSION = '0.1.0-alpha.1';
 
 export interface McpRuntimeConfig {
   readonly apiOrigin: string;

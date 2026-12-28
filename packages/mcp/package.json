@@ -1,8 +1,14 @@
 {
   "name": "@spectro/mcp",
-  "version": "0.1.0-private.0",
-  "private": true,
-  "description": "Private read-only Spectro Product API bridge, CLI, and stdio MCP server",
+  "version": "0.1.0-alpha.1",
+  "description": "Read-only Spectro Product API bridge, CLI, and stdio MCP server",
+  "homepage": "https://github.com/spectro-hq/spectro/tree/main/packages/mcp",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/spectro-hq/spectro.git",
+    "directory": "packages/mcp"
+  },
   "bin": {
     "spectro-mcp": "./dist/src/cli.js"
   },
@@ -19,6 +25,11 @@
       "import": "./dist/src/index.js"
     },
     "./schemas/*": "./dist/schemas/*"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/",
+    "tag": "alpha"
   },
   "scripts": {
     "build": "tsc -b",

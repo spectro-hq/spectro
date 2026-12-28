@@ -84,7 +84,7 @@ describe('stdio JSON-RPC MCP protocol', () => {
     const result = record(initialize.result);
     expect(result.protocolVersion).toBe('2025-06-18');
     expect(result.capabilities).toEqual({ tools: { listChanged: false } });
-    expect(result.serverInfo).toEqual({ name: 'spectro-mcp', version: '0.1.0-private.0' });
+    expect(result.serverInfo).toEqual({ name: 'spectro-mcp', version: '0.1.0-alpha.1' });
     await expect(server.handleLine('')).resolves.toBeNull();
     await expect(server.handleLine('not json')).resolves.toBe(
       JSON.stringify({

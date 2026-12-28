@@ -40,12 +40,11 @@ describe('Console API Guide', () => {
     );
     expect(markup).not.toContain('not active in this version');
     expect(markup).not.toContain('aria-disabled');
-    expect(markup).toContain('Local read-only MCP server');
+    expect(markup).toContain('Read-only MCP server');
     expect(markup).toContain('Copy MCP config');
-    expect(markup).toContain('private and not published');
-    expect(markup).toContain('pnpm --filter @spectro/mcp build');
-    expect(markup).toContain('&lt;local-spectro-repo&gt;/packages/mcp/dist/src/cli.js');
-    expect(markup).not.toContain('npx');
+    expect(markup).toContain('@spectro/mcp@0.1.0-alpha.1');
+    expect(markup).toContain('npx');
+    expect(markup).not.toContain('private and not published');
     expect(markup).toContain('&lt;replace-with-telemetry-read-token&gt;');
   });
 

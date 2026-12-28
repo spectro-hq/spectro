@@ -1,3 +1,4 @@
+export const PUBLISHED_MCP_PACKAGE = '@spectro/mcp@0.1.0-alpha.1';
 export const LOCAL_MCP_CLI_PLACEHOLDER = '<local-spectro-repo>/packages/mcp/dist/src/cli.js';
 
 const PROJECT_ID_PATTERN = /^prj_[A-Za-z0-9_-]{1,120}$/;
@@ -14,11 +15,12 @@ export function mcpConfigExample(input: {
     input.origin.length > 0 && !CONTROL_PATTERN.test(input.origin)
       ? input.origin
       : '<console-origin>';
+  const hasLocalCliPath = input.cliPath !== undefined;
   const config = {
     mcpServers: {
       spectro: {
-        command: 'node',
-        args: [input.cliPath ?? LOCAL_MCP_CLI_PLACEHOLDER, 'serve'],
+        command: hasLocalCliPath ? 'node' : 'npx',
+        args: hasLocalCliPath ? [input.cliPath, 'serve'] : ['-y', PUBLISHED_MCP_PACKAGE, 'serve'],
         env: {
           SPECTRO_API_ORIGIN: origin,
           SPECTRO_API_TOKEN: '<replace-with-telemetry-read-token>',

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const root = resolve(packageRoot, '../..');
-const output = resolve(root, '.local/mcp-package');
+const output = resolve(root, process.env.SPECTRO_MCP_PACK_DIR ?? '.local/mcp-package');
 mkdirSync(output, { recursive: true });
 
 execFileSync('pnpm', ['--filter', '@spectro/mcp', 'build'], { cwd: root, stdio: 'inherit' });
@@ -30,6 +30,8 @@ const protocolArchive = pack(protocolDirectory, 'protocol', protocolManifestSour
 
 const files = execFileSync('tar', ['-tzf', mcpArchive], { encoding: 'utf8' }).trim().split('\n');
 assert.ok(files.includes('package/package.json'));
+assert.ok(files.includes('package/LICENSE'));
+assert.ok(files.includes('package/README.md'));
 assert.ok(files.includes('package/dist/src/cli.js'));
 assert.ok(files.includes('package/dist/src/index.js'));
 assert.ok(files.includes('package/schemas/v1/README.md'));
@@ -39,7 +41,9 @@ const schemaFiles = files.filter((file) =>
 assert.equal(schemaFiles.length, 14, 'expected all 14 v1 schemas in the tarball');
 assert.ok(files.includes('package/dist/schemas/v1/fixtures.json'));
 assert.ok(
-  files.every((file) => /^package\/(dist\/|schemas\/v1\/README\.md$|package\.json$)/u.test(file)),
+  files.every((file) =>
+    /^package\/(dist\/|schemas\/v1\/README\.md$|package\.json$|LICENSE$|README\.md$)/u.test(file),
+  ),
 );
 assert.ok(files.every((file) => !/\.test\.|\.tsbuildinfo|(^|\/)\._|(^|\/)\.env/u.test(file)));
 
@@ -47,9 +51,16 @@ const manifest = JSON.parse(
   execFileSync('tar', ['-xOf', mcpArchive, 'package/package.json'], { encoding: 'utf8' }),
 );
 assert.equal(manifest.name, '@spectro/mcp');
-assert.equal(manifest.private, true);
-assert.equal(Object.hasOwn(manifest, 'license'), false, 'package license must remain undecided');
-assert.equal(manifest.publishConfig, undefined);
+assert.equal(manifest.private, undefined);
+assert.match(manifest.version, /^\d+\.\d+\.\d+-alpha\.\d+$/u);
+assert.equal(manifest.version, protocolManifestSource.version);
+assert.equal(manifest.license, 'MIT');
+assert.deepEqual(manifest.publishConfig, {
+  access: 'public',
+  registry: 'https://registry.npmjs.org/',
+  tag: 'alpha',
+});
+assert.equal(manifest.dependencies['@spectro/protocol'], manifest.version);
 assert.doesNotMatch(JSON.stringify(manifest), /(?:workspace|catalog):/u);
 assert.equal(manifest.bin['spectro-mcp'], './dist/src/cli.js');
 assert.equal(manifest.exports['.'].import, './dist/src/index.js');
@@ -195,7 +206,7 @@ console.log('Independent tarball consumer CLI/stdio/schema smoke passed');
     cwd: consumer,
     stdio: 'inherit',
   });
-  console.log(`Verified private MCP tarball: ${mcpArchive}`);
+  console.log(`Verified MIT alpha MCP tarball: ${mcpArchive}`);
 } finally {
   rmSync(consumer, { recursive: true, force: true });
 }
