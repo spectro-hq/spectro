@@ -106,21 +106,20 @@ export class ClickHousePerformanceQueryStore implements PerformanceQueryStore {
     );
     const cursorClause = query.cursor
       ? expiryActive
-        ? 'HAVING tuple(metric, page_path) < tuple({cursorMetric:String}, {cursorPagePath:String})'
-        : `HAVING last_seen_ms < {cursorLastSeen:UInt64}
-          OR (last_seen_ms = {cursorLastSeen:UInt64} AND metric < {cursorMetric:String})
-          OR (last_seen_ms = {cursorLastSeen:UInt64} AND metric = {cursorMetric:String} AND page_path < {cursorPagePath:String})`
+        ? 'HAVING tuple(metric, unit, page_path) < tuple({cursorMetric:String}, {cursorUnit:String}, {cursorPagePath:String})'
+        : 'HAVING tuple(last_seen_ms, metric, unit, page_path) < tuple({cursorLastSeen:UInt64}, {cursorMetric:String}, {cursorUnit:String}, {cursorPagePath:String})'
       : '';
     if (query.cursor) {
       if (!expiryActive) {
         parameters.cursorLastSeen = String(query.cursor.lastSeen);
       }
       parameters.cursorMetric = query.cursor.metric;
+      parameters.cursorUnit = query.cursor.unit;
       parameters.cursorPagePath = query.cursor.pagePath;
     }
     const orderByClause = expiryActive
-      ? 'ORDER BY metric DESC, page_path DESC'
-      : 'ORDER BY last_seen_ms DESC, metric DESC, page_path DESC';
+      ? 'ORDER BY metric DESC, unit DESC, page_path DESC'
+      : 'ORDER BY last_seen_ms DESC, metric DESC, unit DESC, page_path DESC';
     const result = await this.#client.query({
       query: `
         SELECT
@@ -155,6 +154,7 @@ export class ClickHousePerformanceQueryStore implements PerformanceQueryStore {
       encodePerformanceCursor({
         lastSeen: last.lastSeen,
         metric: last.metric,
+        unit: last.unit,
         pagePath: last.pagePath ?? '',
       }),
     );

@@ -40,6 +40,7 @@ export interface InactiveRetentionState {
   readonly recoveryFloorMs: number;
   readonly coverageVerified: boolean;
   readonly serverNowMs: number;
+  readonly observedHostNowMs?: number;
   readonly updatedAtMs: number;
 }
 
@@ -51,6 +52,7 @@ export interface ActiveRetentionState extends ActiveRetentionPolicy {
   readonly recoveryFloorMs: number;
   readonly coverageVerified: true;
   readonly serverNowMs: number;
+  readonly observedHostNowMs?: number;
   readonly updatedAtMs: number;
 }
 
@@ -75,8 +77,12 @@ export class RetentionPolicyError extends Error {
   }
 }
 
+export interface RetentionPolicyReadOptions {
+  readonly clock?: () => number;
+}
+
 export interface RetentionPolicyPort {
-  getRetentionState(): Promise<RetentionState>;
+  getRetentionState(options?: RetentionPolicyReadOptions): Promise<RetentionState>;
 }
 
 export interface ClickHouseLogicalExpiryClause {
@@ -91,6 +97,7 @@ export interface ClickHouseLogicalExpiryClause {
 
 export interface CreateRetentionPolicyPortOptions {
   readonly policyProtection?: QuotaExternalPolicyCustody;
+  readonly clock?: () => number;
 }
 
 export interface TrustedClockCheckInput {
@@ -397,8 +404,10 @@ export function createRetentionPolicyPort(
   options: CreateRetentionPolicyPortOptions = {},
 ): RetentionPolicyPort {
   const policyProtection = options.policyProtection;
+  const defaultClock = options.clock ?? Date.now;
   return {
-    async getRetentionState(): Promise<RetentionState> {
+    async getRetentionState(readOptions?: RetentionPolicyReadOptions): Promise<RetentionState> {
+      const clock = readOptions?.clock ?? defaultClock;
       let raw: unknown;
       try {
         raw = await readRaw();
@@ -408,6 +417,10 @@ export function createRetentionPolicyPort(
           'Retention policy state is temporarily unavailable.',
         );
       }
+      // Capture host time immediately after reading DB `server_now_ms` so
+      // external S3/KMS latency is never counted as host-vs-DB clock skew.
+      const observedHostNowMs = clock();
+      assertNonNegativeSafeInteger(observedHostNowMs, 'observedHostNowMs');
       const state = parseRetentionStateRow(raw);
       if (policyProtection !== undefined) {
         let floor: number;
@@ -434,7 +447,7 @@ export function createRetentionPolicyPort(
           );
         }
       }
-      return state;
+      return { ...state, observedHostNowMs };
     },
   };
 }

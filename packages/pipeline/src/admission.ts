@@ -15,7 +15,7 @@ const SUBMISSION_ID_PATTERN = /^[0-9a-f]{64}$/u;
 
 export interface AdmissionMetadata {
   envelopeId: string;
-  admittedAt: number;
+  admittedAt?: number;
   submissionId?: string;
 }
 
@@ -71,7 +71,10 @@ export function decodeAdmittedEnvelope(
       'The admitted envelope identity does not match its content.',
     );
   }
-  if (!Number.isSafeInteger(metadata.admittedAt) || metadata.admittedAt < 0) {
+  if (
+    metadata.admittedAt !== undefined &&
+    (!Number.isSafeInteger(metadata.admittedAt) || metadata.admittedAt < 0)
+  ) {
     throw new InvalidAdmittedEnvelopeError('The admitted timestamp is invalid.');
   }
   if (metadata.submissionId !== undefined && !SUBMISSION_ID_PATTERN.test(metadata.submissionId)) {

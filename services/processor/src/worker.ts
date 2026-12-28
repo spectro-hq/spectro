@@ -37,7 +37,9 @@ export class ProcessorWorker {
 
     try {
       const result = await this.#processor.process(delivery.admitted.envelope, {
-        admittedAt: delivery.admitted.admittedAt,
+        ...(delivery.admitted.admittedAt === undefined
+          ? {}
+          : { admittedAt: delivery.admitted.admittedAt }),
         ...(delivery.admitted.submissionId === undefined
           ? {}
           : { submissionId: delivery.admitted.submissionId }),

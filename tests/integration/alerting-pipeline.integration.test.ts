@@ -453,7 +453,7 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
     if (first === undefined) throw new Error('Missing first JetStream delivery');
     await new EventProcessor(writer, () => admittedAt + 1_000, undefined, observer).process(
       first.admitted.envelope,
-      { admittedAt: first.admitted.admittedAt },
+      first.admitted.admittedAt === undefined ? {} : { admittedAt: first.admitted.admittedAt },
     );
     first.retry(0);
     await lifecycle.set({
@@ -469,7 +469,9 @@ describeIntegration('ADR-062 real regression and alert delivery boundaries', () 
     expect(replayed.admitted.admittedAt).toBe(admittedAt);
     await new EventProcessor(writer, () => admittedAt + 10_000, undefined, observer).process(
       replayed.admitted.envelope,
-      { admittedAt: replayed.admitted.admittedAt },
+      replayed.admitted.admittedAt === undefined
+        ? {}
+        : { admittedAt: replayed.admitted.admittedAt },
     );
     replayed.acknowledge();
     expect(await status(fp)).toBe('resolved');

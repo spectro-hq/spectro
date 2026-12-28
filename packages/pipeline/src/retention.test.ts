@@ -381,6 +381,49 @@ describe('retention pure expiry contract', () => {
     });
 
     readFloor.mockResolvedValueOnce(1);
-    await expect(stalePort.getRetentionState()).resolves.toEqual(offState);
+    await expect(stalePort.getRetentionState()).resolves.toMatchObject(offState);
+  });
+
+  it('captures host clock before external S3/KMS latency so maxClockSkewMs=0 succeeds (P2)', async () => {
+    const dbNowMs = CUTOVER + 50_000;
+    let hostClockMs = dbNowMs;
+    const rawActive = {
+      status: 'ok',
+      policy_revision: 2,
+      switch_mode: 'logical',
+      state_mode: 'logical',
+      mode: 'logical',
+      retention_interval_ms: INTERVAL,
+      legacy_cutover_ms: CUTOVER,
+      recovery_floor_ms: 0,
+      coverage_verified: true,
+      server_now_ms: dbNowMs,
+      updated_at_ms: CUTOVER,
+    };
+    const port = createRetentionPolicyPort(async () => rawActive, {
+      clock: () => hostClockMs,
+      policyProtection: {
+        target: 'aws-kms+object-lock-s3',
+        readMinimumTrustedPolicyRevision: async () => {
+          // Simulate 250ms of external S3/KMS latency before returning the floor.
+          await new Promise<void>((resolvePromise) => {
+            setTimeout(resolvePromise, 5);
+          });
+          hostClockMs += 250;
+          return 2;
+        },
+        readCheckpointDigest: async () => undefined,
+      },
+    });
+    const state = await port.getRetentionState();
+    expect(state.observedHostNowMs).toBe(dbNowMs);
+    expect(
+      resolveTrustedProcessorNowMs({
+        hostNowMs: state.observedHostNowMs!,
+        trustedDbNowMs: state.serverNowMs,
+        recoveryFloorMs: state.recoveryFloorMs,
+        maxClockSkewMs: 0,
+      }),
+    ).toBe(dbNowMs);
   });
 });

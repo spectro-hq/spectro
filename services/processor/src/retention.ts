@@ -4,12 +4,14 @@ import {
   resolveTrustedProcessorNowMs,
   type QuotaExternalPolicyCustody,
   type RetentionPolicyPort,
+  type RetentionPolicyReadOptions,
   type RetentionState,
 } from '@spectro/pipeline';
 import type { Sql, TransactionSql } from 'postgres';
 
 export interface PostgresProcessorRetentionPolicyRepositoryOptions {
   readonly policyProtection?: QuotaExternalPolicyCustody;
+  readonly clock?: () => number;
 }
 
 export interface VerifyProcessorRetentionClockSkewOptions {
@@ -37,8 +39,8 @@ export class PostgresProcessorRetentionPolicyRepository implements RetentionPoli
     }, options);
   }
 
-  async getRetentionState(): Promise<RetentionState> {
-    return this.#port.getRetentionState();
+  async getRetentionState(options?: RetentionPolicyReadOptions): Promise<RetentionState> {
+    return this.#port.getRetentionState(options);
   }
 }
 
@@ -71,9 +73,10 @@ export async function verifyProcessorRetentionClockSkew(
   retentionPolicy: RetentionPolicyPort,
   options: VerifyProcessorRetentionClockSkewOptions = {},
 ): Promise<void> {
-  const state = await retentionPolicy.getRetentionState();
+  const clock = options.clock ?? Date.now;
+  const state = await retentionPolicy.getRetentionState({ clock });
   resolveTrustedProcessorNowMs({
-    hostNowMs: (options.clock ?? Date.now)(),
+    hostNowMs: state.observedHostNowMs ?? clock(),
     trustedDbNowMs: state.serverNowMs,
     recoveryFloorMs: state.recoveryFloorMs,
     maxClockSkewMs: options.maxClockSkewMs ?? DEFAULT_RETENTION_MAX_CLOCK_SKEW_MS,

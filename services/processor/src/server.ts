@@ -163,7 +163,12 @@ try {
             ...(emailDelivery === undefined ? {} : { email: emailDelivery }),
           }),
           secrets: alertSecrets,
-          ...(alertRetentionPolicy === undefined ? {} : { retentionPolicy: alertRetentionPolicy }),
+          ...(alertRetentionPolicy === undefined
+            ? {}
+            : {
+                retentionPolicy: alertRetentionPolicy,
+                maxClockSkewMs: retentionConfig.enabled ? retentionConfig.maxClockSkewMs : 5_000,
+              }),
         })
       : undefined;
 

@@ -357,7 +357,7 @@ export class JetStreamAdmissionSink implements AdmissionSink, FencedAdmissionPub
     const metadata = createAdmissionMetadata(envelope, admittedAt);
     const messageHeaders = headers();
     messageHeaders.set(ENVELOPE_ID_HEADER, metadata.envelopeId);
-    messageHeaders.set(ADMITTED_AT_HEADER, String(metadata.admittedAt));
+    messageHeaders.set(ADMITTED_AT_HEADER, String(admittedAt));
     if (options.submissionId !== undefined) {
       messageHeaders.set(SUBMISSION_ID_HEADER, options.submissionId);
     }
@@ -394,15 +394,19 @@ export class JetStreamAdmissionSink implements AdmissionSink, FencedAdmissionPub
 
 function metadataFromHeaders(messageHeaders: JsMsg['headers'] | undefined): AdmissionMetadata {
   const envelopeId = messageHeaders?.get(ENVELOPE_ID_HEADER);
-  const admittedAt = Number(messageHeaders?.get(ADMITTED_AT_HEADER));
+  const rawAdmittedAt = messageHeaders?.get(ADMITTED_AT_HEADER);
+  const admittedAt =
+    rawAdmittedAt !== undefined && rawAdmittedAt.trim() !== '' ? Number(rawAdmittedAt) : undefined;
   const submissionId = messageHeaders?.get(SUBMISSION_ID_HEADER) || undefined;
   if (!envelopeId) {
     throw new Error('The admitted envelope is missing its identity header.');
   }
 
-  return submissionId === undefined
-    ? { envelopeId, admittedAt }
-    : { envelopeId, admittedAt, submissionId };
+  return {
+    envelopeId,
+    ...(admittedAt === undefined ? {} : { admittedAt }),
+    ...(submissionId === undefined ? {} : { submissionId }),
+  };
 }
 
 class JetStreamAdmissionDelivery implements AdmissionDelivery {

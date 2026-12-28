@@ -139,9 +139,9 @@ export class EventProcessor {
     const retentionState =
       this.#retentionPolicy === undefined
         ? undefined
-        : await this.#retentionPolicy.getRetentionState();
+        : await this.#retentionPolicy.getRetentionState({ clock: this.#clock });
     const rawEvents = envelope.items.map((item) => item.payload);
-    const processedAt = this.#clock();
+    const processedAt = retentionState?.observedHostNowMs ?? this.#clock();
     const isRetentionActive = retentionState !== undefined && retentionState.mode !== 'off';
     const trustedNowMs = isRetentionActive
       ? resolveTrustedProcessorNowMs({

@@ -244,8 +244,13 @@ describe('API retention config and repository', () => {
       updated_at_ms: CUTOVER,
     };
     const sql = (async () => [{ state: rawActive }]) as unknown as Sql;
-    const repo = new PostgresRetentionPolicyRepository(sql);
-    await expect(repo.getRetentionState()).resolves.toEqual(activeState);
+    const repo = new PostgresRetentionPolicyRepository(sql, {
+      clock: () => CUTOVER + 60_000,
+    });
+    await expect(repo.getRetentionState()).resolves.toEqual({
+      ...activeState,
+      observedHostNowMs: CUTOVER + 60_000,
+    });
 
     const unverifiedSql = (async () => [
       { state: { ...rawActive, coverage_verified: false } },
@@ -368,7 +373,7 @@ describe('cursor anti-forgery', () => {
       ).toThrow(/Invalid issue query cursor/u);
       expect(() =>
         decodePerformanceCursor(
-          encodeRaw({ lastSeen: from, metric: 'lcp', pagePath: '/', ...extra }),
+          encodeRaw({ lastSeen: from, metric: 'lcp', unit: 'ms', pagePath: '/', ...extra }),
         ),
       ).toThrow(/Invalid performance query cursor/u);
       expect(() =>
@@ -432,7 +437,13 @@ describe('cursor anti-forgery', () => {
       },
       {
         url: '/v1/projects/prj_test/performance',
-        cursor: encodeRaw({ lastSeen: from, metric: 'lcp', pagePath: '/', recoveryFloorMs: 0 }),
+        cursor: encodeRaw({
+          lastSeen: from,
+          metric: 'lcp',
+          unit: 'ms',
+          pagePath: '/',
+          recoveryFloorMs: 0,
+        }),
       },
       {
         url: '/v1/projects/prj_test/network',
@@ -513,7 +524,9 @@ describe('centralized ClickHouse logical expiry across all 7 query stores', () =
     }
     // Off mode preserves last_seen_ms DESC ordering on all 4 aggregate list stores.
     expect(calls[1]?.query).toContain('ORDER BY last_seen_ms DESC, error_fingerprint DESC');
-    expect(calls[2]?.query).toContain('ORDER BY last_seen_ms DESC, metric DESC, page_path DESC');
+    expect(calls[2]?.query).toContain(
+      'ORDER BY last_seen_ms DESC, metric DESC, unit DESC, page_path DESC',
+    );
     expect(calls[3]?.query).toContain(
       'ORDER BY last_seen_ms DESC, initiator DESC, method DESC, request_url DESC, page_path DESC',
     );
@@ -535,7 +548,7 @@ describe('centralized ClickHouse logical expiry across all 7 query stores', () =
     });
     await new ClickHousePerformanceQueryStore(client, {}, opts).list({
       ...base,
-      cursor: { lastSeen: CUTOVER, metric: 'lcp', pagePath: '/' },
+      cursor: { lastSeen: CUTOVER, metric: 'lcp', unit: 'ms', pagePath: '/' },
     });
     await new ClickHouseNetworkQueryStore(client, {}, opts).list({
       ...base,
@@ -574,10 +587,11 @@ describe('centralized ClickHouse logical expiry across all 7 query stores', () =
     expect(calls[1]?.query).toContain('ORDER BY error_fingerprint DESC');
     expect(calls[1]?.query_params).not.toHaveProperty('cursorLastSeen');
     expect(calls[2]?.query).toContain(
-      'HAVING tuple(metric, page_path) < tuple({cursorMetric:String}, {cursorPagePath:String})',
+      'HAVING tuple(metric, unit, page_path) < tuple({cursorMetric:String}, {cursorUnit:String}, {cursorPagePath:String})',
     );
-    expect(calls[2]?.query).toContain('ORDER BY metric DESC, page_path DESC');
+    expect(calls[2]?.query).toContain('ORDER BY metric DESC, unit DESC, page_path DESC');
     expect(calls[2]?.query_params).not.toHaveProperty('cursorLastSeen');
+    expect(calls[2]?.query_params).toMatchObject({ cursorUnit: 'ms' });
     expect(calls[3]?.query).toContain(
       'HAVING tuple(initiator, method, request_url, page_path) < tuple({cursorInitiator:String}, {cursorMethod:String}, {cursorUrl:String}, {cursorPagePath:String})',
     );

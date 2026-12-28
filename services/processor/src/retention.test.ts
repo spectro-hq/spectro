@@ -40,7 +40,7 @@ const activeState: ActiveRetentionState = {
   policyRevision: 2,
   retentionIntervalMs: INTERVAL,
   legacyCutoverMs: CUTOVER,
-  recoveryFloorMs: CUTOVER + 100_000,
+  recoveryFloorMs: CUTOVER + 120_000,
   coverageVerified: true,
   serverNowMs: CUTOVER + 110_000,
   updatedAtMs: CUTOVER,
@@ -207,14 +207,19 @@ describe('PostgresProcessorRetentionPolicyRepository', () => {
       mode: 'logical',
       retention_interval_ms: INTERVAL,
       legacy_cutover_ms: CUTOVER,
-      recovery_floor_ms: CUTOVER + 100_000,
+      recovery_floor_ms: CUTOVER + 120_000,
       coverage_verified: true,
       server_now_ms: CUTOVER + 110_000,
       updated_at_ms: CUTOVER,
     };
     const sql = (async () => [{ state: raw }]) as unknown as Sql;
-    const repo = new PostgresProcessorRetentionPolicyRepository(sql);
-    await expect(repo.getRetentionState()).resolves.toEqual(activeState);
+    const repo = new PostgresProcessorRetentionPolicyRepository(sql, {
+      clock: () => CUTOVER + 110_000,
+    });
+    await expect(repo.getRetentionState()).resolves.toEqual({
+      ...activeState,
+      observedHostNowMs: CUTOVER + 110_000,
+    });
 
     const unverifiedSql = (async () => [
       { state: { ...raw, coverage_verified: false } },
@@ -387,5 +392,138 @@ describe('AlertDeliveryWorker logical expiry', () => {
     expect(result).toEqual({ evaluated: 0, evaluationErrors: 1 });
     expect(clickhouseQuery).not.toHaveBeenCalled();
     expect(updates).not.toContain('advance_watermark');
+  });
+
+  it('gates runOnce() before claiming/sending pending outbound deliveries when coverage is unverified, lookup fails, or clock is ahead', async () => {
+    const emailSend = vi.fn<() => Promise<void>>();
+    const gatedGateway = new NotificationDeliveryGateway({
+      publicOrigin: 'https://console.example.test',
+      email: { send: emailSend },
+    });
+    const sqlCalls: string[] = [];
+    const fn = async (strings: TemplateStringsArray) => {
+      const query = strings.join(' ');
+      sqlCalls.push(query);
+      if (query.includes('FROM alert_rules AS rule')) {
+        return [makeRule('error_count')];
+      }
+      return [];
+    };
+    const gatedSql = Object.assign(fn, {
+      begin: async (cb: (tx: Sql) => Promise<unknown>) => cb(gatedSql as unknown as Sql),
+      json: (v: unknown) => v,
+    }) as unknown as Sql;
+    const clickhouseQuery = vi.fn<AlertMetricsClient['query']>();
+
+    // coverage_verified = false
+    const unverifiedWorker = new AlertDeliveryWorker({
+      sql: gatedSql,
+      clickhouse: { query: clickhouseQuery },
+      gateway: gatedGateway,
+      secrets,
+      clock: () => activeState.serverNowMs,
+      retentionPolicy: {
+        getRetentionState: async () => {
+          throw new RetentionPolicyError('coverage_unverified', 'unverified');
+        },
+      },
+    });
+    await expect(unverifiedWorker.runOnce()).rejects.toMatchObject({
+      code: 'coverage_unverified',
+    });
+    expect(sqlCalls).toHaveLength(0);
+    expect(emailSend).not.toHaveBeenCalled();
+    expect(clickhouseQuery).not.toHaveBeenCalled();
+
+    // Retention outage
+    const outageWorker = new AlertDeliveryWorker({
+      sql: gatedSql,
+      clickhouse: { query: clickhouseQuery },
+      gateway: gatedGateway,
+      secrets,
+      clock: () => activeState.serverNowMs,
+      retentionPolicy: {
+        getRetentionState: async () => {
+          throw new RetentionPolicyError('retention_unavailable', 'down');
+        },
+      },
+    });
+    await expect(outageWorker.runOnce()).rejects.toMatchObject({
+      code: 'retention_unavailable',
+    });
+    expect(sqlCalls).toHaveLength(0);
+    expect(emailSend).not.toHaveBeenCalled();
+    expect(clickhouseQuery).not.toHaveBeenCalled();
+
+    // Clock ahead beyond maxClockSkewMs
+    const { sql: evalSql, updates: evalUpdates } = makeFakeAlertSql([makeRule('error_count')]);
+    const skewedWorker = new AlertDeliveryWorker({
+      sql: evalSql,
+      clickhouse: { query: clickhouseQuery },
+      gateway: gatedGateway,
+      secrets,
+      clock: () => activeState.serverNowMs + 5_001,
+      retentionPolicy: { getRetentionState: async () => activeState },
+      maxClockSkewMs: 5_000,
+    });
+    await expect(skewedWorker.runOnce()).rejects.toMatchObject({
+      code: 'clock_skew_exceeded',
+    });
+    expect(emailSend).not.toHaveBeenCalled();
+    expect(clickhouseQuery).not.toHaveBeenCalled();
+    await expect(skewedWorker.evaluateThresholds()).resolves.toEqual({
+      evaluated: 0,
+      evaluationErrors: 1,
+    });
+    expect(clickhouseQuery).not.toHaveBeenCalled();
+    expect(evalUpdates).not.toContain('advance_watermark');
+
+    // Delayed S3/KMS floor check with maxClockSkewMs = 0 succeeds cleanly.
+    let hostClockMs = activeState.serverNowMs;
+    const rawActive = {
+      status: 'ok',
+      policy_revision: 2,
+      switch_mode: 'logical',
+      state_mode: 'logical',
+      mode: 'logical',
+      retention_interval_ms: INTERVAL,
+      legacy_cutover_ms: CUTOVER,
+      recovery_floor_ms: activeState.recoveryFloorMs,
+      coverage_verified: true,
+      server_now_ms: activeState.serverNowMs,
+      updated_at_ms: CUTOVER,
+    };
+    const delayedSql = (async () => [
+      { state: { ...rawActive, server_now_ms: hostClockMs } },
+    ]) as unknown as Sql;
+    const delayedPolicy = new PostgresProcessorRetentionPolicyRepository(delayedSql, {
+      policyProtection: {
+        target: 'aws-kms+object-lock-s3',
+        readMinimumTrustedPolicyRevision: async () => {
+          await new Promise<void>((resolvePromise) => {
+            setTimeout(resolvePromise, 5);
+          });
+          hostClockMs += 250;
+          return 2;
+        },
+        readCheckpointDigest: async () => undefined,
+      },
+    });
+    const okWorker = new AlertDeliveryWorker({
+      sql: evalSql,
+      clickhouse: {
+        query: async () => ({ json: async <T>() => [{ samples: 0, value: 0 }] as T[] }),
+      },
+      gateway: gatedGateway,
+      secrets,
+      clock: () => hostClockMs,
+      retentionPolicy: delayedPolicy,
+      maxClockSkewMs: 0,
+    });
+    await expect(okWorker.runOnce()).resolves.toMatchObject({
+      claimed: 0,
+      evaluated: 1,
+      evaluationErrors: 0,
+    });
   });
 });

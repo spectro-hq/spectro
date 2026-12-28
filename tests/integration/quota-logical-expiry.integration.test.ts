@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createClient } from '@clickhouse/client';
-import { connect, type NatsConnection } from '@nats-io/transport-node';
+import { connect, headers as natsHeaders, type NatsConnection } from '@nats-io/transport-node';
 import {
   ClickHouseEventQueryStore,
   ClickHouseIssueQueryStore,
@@ -25,16 +25,20 @@ import { LocalArtifactBlobStore } from '@spectro/artifacts';
 import { PostgresQuotaAdmissionRepository } from '@spectro/ingest';
 import { executeTool } from '@spectro/mcp';
 import {
+  ADMITTED_AT_HEADER,
   CLICKHOUSE_LOGICAL_EXPIRY_PREDICATE,
+  ENVELOPE_ID_HEADER,
   JetStreamAdmissionSink,
   JetStreamAdmissionSource,
   LocalTestQuotaCustody,
   NotificationDeliveryGateway,
   NotificationSecretBox,
   RETENTION_POLICY_CUSTODY_SCOPE,
+  createEnvelopeId,
   createManagedQuotaCustody,
   createQuotaSubmissionIdentity,
   deleteJetStreamStream,
+  encodeEnvelope,
   encodeEventDigestBytes,
   encodeQuotaPolicyProtectionPayload,
   ensureJetStreamPipeline,
@@ -205,6 +209,7 @@ function makePerformanceEvent(input: {
   readonly timestamp: number;
   readonly rating: 'good' | 'poor';
   readonly value: number;
+  readonly unit?: 'ms' | 'score';
   readonly sessionId?: string;
   readonly release?: string;
   readonly pagePath?: string;
@@ -222,7 +227,7 @@ function makePerformanceEvent(input: {
     }),
     payload: {
       metric: 'lcp',
-      unit: 'ms',
+      unit: input.unit ?? 'ms',
       value: input.value,
       rating: input.rating,
     },
@@ -1171,21 +1176,109 @@ suite('ADR-067 PR 7 logical expiry and legacy cutover (default-off)', () => {
     });
     expect(await queryClickHouseRawRows([pendingZeroEvent.id])).toHaveLength(0);
     expect((await readJetStreamStreamSummary(nats, lzStream)).messages).toBe(1);
+
+    // Item 1 (P1): Missing Spectro-Admitted-At header (NATS headers.get returns '')
+    // produces undefined and fails closed under active retention, distinct from explicit '0'.
+    const hdrStream = `SPECTRO_PR7HDR_${suffix.toUpperCase()}`;
+    const hdrSubject = `spectro.pr7hdr.${suffix}`;
+    const hdrConsumer = `pr7hdr-proc-${suffix}`;
+    CREATED_STREAMS.push(hdrStream);
+    await ensureJetStreamPipeline(nats, {
+      streamName: hdrStream,
+      subject: hdrSubject,
+      consumerName: hdrConsumer,
+    });
+    const hdrSource = await JetStreamAdmissionSource.create(nats, {
+      streamName: hdrStream,
+      consumerName: hdrConsumer,
+    });
+    const missingHeaderEvent = makeCustomEvent({
+      timestamp: BASE_EVENT_TS + 25_000,
+      label: 'missing_admitted_at_header',
+    });
+    const missingHeaderEnv = makeEnvelope([missingHeaderEvent], dbNowMs);
+    const missingHeaders = natsHeaders();
+    missingHeaders.set(ENVELOPE_ID_HEADER, createEnvelopeId(missingHeaderEnv));
+    const missingAck = await nats.request(hdrSubject, encodeEnvelope(missingHeaderEnv), {
+      headers: missingHeaders,
+      timeout: 5_000,
+    });
+    expect(JSON.parse(missingAck.string())).toMatchObject({ stream: hdrStream });
+    const hdrWorker = new ProcessorWorker(
+      hdrSource,
+      new EventProcessor(writer, () => dbNowMs, undefined, undefined, undefined, retentionPolicy),
+      1_000,
+    );
+    await expect(hdrWorker.runOnce(5_000)).rejects.toMatchObject({
+      name: 'RetentionPolicyError',
+      code: 'missing_admission_metadata',
+    });
+    expect(await queryClickHouseRawRows([missingHeaderEvent.id])).toHaveLength(0);
+    expect((await readJetStreamStreamSummary(nats, hdrStream)).messages).toBe(1);
+    await deleteJetStreamStream(nats, hdrStream).catch(() => undefined);
+
+    // Contrast with explicit Spectro-Admitted-At: '0' under unexpired cutover -> succeeds and writes 0.
+    const explicitZeroStream = `SPECTRO_PR7EZ_${suffix.toUpperCase()}`;
+    const explicitZeroSubject = `spectro.pr7ez.${suffix}`;
+    const explicitZeroConsumer = `pr7ez-proc-${suffix}`;
+    CREATED_STREAMS.push(explicitZeroStream);
+    await ensureJetStreamPipeline(nats, {
+      streamName: explicitZeroStream,
+      subject: explicitZeroSubject,
+      consumerName: explicitZeroConsumer,
+    });
+    const ezSource = await JetStreamAdmissionSource.create(nats, {
+      streamName: explicitZeroStream,
+      consumerName: explicitZeroConsumer,
+    });
+    await setRetentionState({
+      switchMode: 'logical',
+      stateMode: 'logical',
+      policyRevision: 6,
+      intervalMs: INTERVAL_MS,
+      cutoverMs: dbNowMs - INTERVAL_MS + 60_000,
+      recoveryFloorMs: 0,
+    });
+    const explicitZeroEvent = makeCustomEvent({
+      timestamp: BASE_EVENT_TS + 26_000,
+      label: 'explicit_zero_header',
+    });
+    const explicitZeroEnv = makeEnvelope([explicitZeroEvent], dbNowMs);
+    const ezHeaders = natsHeaders();
+    ezHeaders.set(ENVELOPE_ID_HEADER, createEnvelopeId(explicitZeroEnv));
+    ezHeaders.set(ADMITTED_AT_HEADER, '0');
+    const ezAck = await nats.request(explicitZeroSubject, encodeEnvelope(explicitZeroEnv), {
+      headers: ezHeaders,
+      timeout: 5_000,
+    });
+    expect(JSON.parse(ezAck.string())).toMatchObject({ stream: explicitZeroStream });
+    const ezWorker = new ProcessorWorker(
+      ezSource,
+      new EventProcessor(writer, () => dbNowMs, undefined, undefined, undefined, retentionPolicy),
+      1_000,
+    );
+    expect(await ezWorker.runOnce(5_000)).toMatchObject({ status: 'processed', processed: 1 });
+    const ezRows = await queryClickHouseRawRows([explicitZeroEvent.id]);
+    expect(ezRows[0]?.admitted_at_ms).toBe('0');
+    expect((await readJetStreamStreamSummary(nats, explicitZeroStream)).messages).toBe(0);
   });
 
   it('filters expired rows across all 10 Product API, alert, and MCP read surfaces with fresh-clock pagination and cursor anti-forgery', async () => {
-    const surfaceTs = Math.floor((CUTOVER_MS + 20 * 60_000) / 60_000) * 60_000 + 30_000;
-    const windowFrom = surfaceTs - 60_000;
-    const windowTo = surfaceTs + 60_000;
-    const liveFrom = surfaceTs - 120_000;
-    const liveTo = surfaceTs + 120_000;
+    const dbNowMs = await readDbNowMs();
+    const windowStart = Math.floor((dbNowMs - 120_000) / 60_000) * 60_000;
+    const surfaceTs = windowStart + 30_000;
+    const windowFrom = windowStart;
+    const windowTo = windowStart + 60_000;
+    const liveFrom = windowStart - 30_000;
+    const liveTo = windowStart + 60_000;
     const sessionId = `ses_qpr7_${suffix}`;
     const expiredRelease = `expired-rel-${suffix}`;
     const liveRelease = `live-rel-${suffix}`;
 
-    const expiredAdmitted = CUTOVER_MS + 10_000;
-    const midExpireAdmitted = CUTOVER_MS + 60_000;
-    const liveAdmitted = CUTOVER_MS + 120_000;
+    const expiredAdmitted = dbNowMs - INTERVAL_MS - 15_000;
+    const testCutoverMs = expiredAdmitted - 10_000;
+    const midExpireAdmitted = dbNowMs - INTERVAL_MS + 10_000;
+    const liveAdmitted = dbNowMs - 30_000;
 
     const expiredError = makeErrorEvent({
       timestamp: surfaceTs,
@@ -1259,9 +1352,9 @@ suite('ADR-067 PR 7 logical expiry and legacy cutover (default-off)', () => {
     await setRetentionState({
       switchMode: 'logical',
       stateMode: 'logical',
-      policyRevision: 6,
+      policyRevision: 7,
       intervalMs: INTERVAL_MS,
-      cutoverMs: CUTOVER_MS,
+      cutoverMs: testCutoverMs,
       recoveryFloorMs: 0,
     });
     virtualClock = expiredAdmitted + INTERVAL_MS + 1;
@@ -1452,7 +1545,7 @@ suite('ADR-067 PR 7 logical expiry and legacy cutover (default-off)', () => {
     // Server clock is alertWindowEnd (< expired deadline), so push recovery floor past expiredAdmitted.
     await sql`
       UPDATE quota.retention_state
-      SET policy_revision = 7, recovery_floor_ms = ${expiredAdmitted + INTERVAL_MS + 1}
+      SET policy_revision = 8, recovery_floor_ms = ${expiredAdmitted + INTERVAL_MS + 1}
       WHERE singleton
     `;
     expect(await alertWorker.evaluateThresholds()).toEqual({ evaluated: 3, evaluationErrors: 0 });
@@ -1617,14 +1710,24 @@ suite('ADR-067 PR 7 logical expiry and legacy cutover (default-off)', () => {
     const perfHighNew = makePerformanceEvent({
       timestamp: p26Ts + 3_000,
       rating: 'good',
-      value: 900,
+      value: 0.25,
+      unit: 'score',
       pagePath: '/z-p26',
       release: `z-rel-p26-${suffix}`,
     });
     const perfHighOld = makePerformanceEvent({
       timestamp: p26Ts - 1_000,
       rating: 'good',
+      value: 0.15,
+      unit: 'score',
+      pagePath: '/z-p26',
+      release: `z-rel-p26-${suffix}`,
+    });
+    const perfMsHigh = makePerformanceEvent({
+      timestamp: p26Ts + 2_000,
+      rating: 'good',
       value: 950,
+      unit: 'ms',
       pagePath: '/z-p26',
       release: `z-rel-p26-${suffix}`,
     });
@@ -1632,6 +1735,7 @@ suite('ADR-067 PR 7 logical expiry and legacy cutover (default-off)', () => {
       timestamp: p26Ts + 2_000,
       rating: 'good',
       value: 1000,
+      unit: 'ms',
       pagePath: '/a-p26',
       release: `a-rel-p26-${suffix}`,
     });
@@ -1667,6 +1771,7 @@ suite('ADR-067 PR 7 logical expiry and legacy cutover (default-off)', () => {
       makeProcessed(issueLow, survivingAdmitted, p26Ts),
       makeProcessed(perfHighNew, soonExpiringAdmitted, p26Ts),
       makeProcessed(perfHighOld, survivingAdmitted, p26Ts),
+      makeProcessed(perfMsHigh, survivingAdmitted, p26Ts),
       makeProcessed(perfLow, survivingAdmitted, p26Ts),
       makeProcessed(netHighNew, soonExpiringAdmitted, p26Ts),
       makeProcessed(netHighOld, survivingAdmitted, p26Ts),
@@ -1703,39 +1808,57 @@ suite('ADR-067 PR 7 logical expiry and legacy cutover (default-off)', () => {
     expect(rel1.status).toBe(200);
 
     const issBody1 = iss1.body as { data: { fingerprint: string }[]; nextCursor?: string };
-    const prfBody1 = prf1.body as { data: { pagePath?: string }[]; nextCursor?: string };
+    const prfBody1 = prf1.body as {
+      data: { unit: string; pagePath?: string }[];
+      nextCursor?: string;
+    };
     const netBody1 = net1.body as { data: { url: string }[]; nextCursor?: string };
     const relBody1 = rel1.body as { data: { release: string }[]; nextCursor?: string };
 
     expect(issBody1.data.map((r) => r.fingerprint)).toEqual([highFp]);
-    expect(prfBody1.data.map((r) => r.pagePath)).toEqual(['/z-p26']);
+    expect(prfBody1.data.map((r) => ({ unit: r.unit, pagePath: r.pagePath }))).toEqual([
+      { unit: 'score', pagePath: '/z-p26' },
+    ]);
     expect(netBody1.data.map((r) => r.url)).toEqual(['https://api.example.test/z-p26']);
     expect(relBody1.data.map((r) => r.release)).toEqual([`z-rel-p26-${suffix}`]);
 
     // Expire Group 1's newest event between page 1 and page 2 while its older event survives.
     virtualClock = soonExpiringAdmitted + INTERVAL_MS;
-    const page2Qs = (cursor: string | undefined): string => {
+    const page2Qs = (cursor: string | undefined, limit = '10'): string => {
       const next = new URLSearchParams({
         environment,
         from: String(p26From),
         to: String(p26To),
-        limit: '10',
+        limit,
         cursor: cursor ?? '',
       });
       return next.toString();
     };
     const iss2 = await apiGet(`/v1/projects/${projectId}/issues?${page2Qs(issBody1.nextCursor)}`);
     const prf2 = await apiGet(
-      `/v1/projects/${projectId}/performance?${page2Qs(prfBody1.nextCursor)}`,
+      `/v1/projects/${projectId}/performance?${page2Qs(prfBody1.nextCursor, '1')}`,
+    );
+    const prfBody2 = prf2.body as {
+      data: { unit: string; pagePath?: string }[];
+      nextCursor?: string;
+    };
+    const prf3 = await apiGet(
+      `/v1/projects/${projectId}/performance?${page2Qs(prfBody2.nextCursor, '10')}`,
     );
     const net2 = await apiGet(`/v1/projects/${projectId}/network?${page2Qs(netBody1.nextCursor)}`);
     const rel2 = await apiGet(`/v1/projects/${projectId}/releases?${page2Qs(relBody1.nextCursor)}`);
     expect(
       (iss2.body as { data: { fingerprint: string }[] }).data.map((r) => r.fingerprint),
     ).toEqual([lowFp]);
-    expect((prf2.body as { data: { pagePath?: string }[] }).data.map((r) => r.pagePath)).toEqual([
-      '/a-p26',
+    expect(prfBody2.data.map((r) => ({ unit: r.unit, pagePath: r.pagePath }))).toEqual([
+      { unit: 'ms', pagePath: '/z-p26' },
     ]);
+    expect(
+      (prf3.body as { data: { unit: string; pagePath?: string }[] }).data.map((r) => ({
+        unit: r.unit,
+        pagePath: r.pagePath,
+      })),
+    ).toEqual([{ unit: 'ms', pagePath: '/a-p26' }]);
     expect((net2.body as { data: { url: string }[] }).data.map((r) => r.url)).toEqual([
       'https://api.example.test/a-p26',
     ]);
@@ -1896,17 +2019,57 @@ suite('ADR-067 PR 7 logical expiry and legacy cutover (default-off)', () => {
     expect((await readJetStreamStreamSummary(nats, restoreStream)).messages).toBe(1);
 
     const wmBefore = await readWatermark();
+    const pendingDeliveryId = `dlv_qpr7_${suffix}`;
+    const deliveryWindowEnd = new Date(Math.floor(dbNowMs / 60_000) * 60_000);
+    const deliveryWindowStart = new Date(deliveryWindowEnd.getTime() - 60_000);
+    await sql`
+      INSERT INTO alert_deliveries (
+        id, organization_id, project_id, environment, rule_id, rule_revision, channel_id,
+        idempotency_key, rule_type, window_start, window_end, payload_json, state, next_attempt_at
+      ) VALUES (
+        ${pendingDeliveryId}, ${orgId}, ${projectId}, ${environment}, ${rule.id}, 1, ${ch.id},
+        ${`qpr7-restore-pending-${suffix}`}, 'threshold', ${deliveryWindowStart}, ${deliveryWindowEnd},
+        ${sql.json({
+          deliveryId: pendingDeliveryId,
+          ruleId: rule.id,
+          ruleRevision: 1,
+          ruleType: 'threshold',
+          projectId,
+          environment,
+          windowStart: deliveryWindowStart.toISOString(),
+          windowEnd: deliveryWindowEnd.toISOString(),
+          metric: 'error_count',
+          value: 1,
+          sampleCount: 1,
+          evidencePath: `/app/?project=${projectId}&environment=${environment}&range=1h&source=live`,
+        })},
+        'queued', now() - interval '1 minute'
+      )
+    `;
+    let emailSendCount = 0;
     const unverifiedAlertWorker = new AlertDeliveryWorker({
       sql,
       clickhouse,
       gateway: new NotificationDeliveryGateway({
         publicOrigin: 'https://console.pr7.test',
-        email: { send: async () => {} },
+        email: {
+          send: async () => {
+            emailSendCount += 1;
+          },
+        },
       }),
       secrets: secretBox,
       clock: () => dbNowMs,
       retentionPolicy: plainProcRetention,
     });
+    await expect(unverifiedAlertWorker.runOnce()).rejects.toMatchObject({
+      code: 'coverage_unverified',
+    });
+    expect(emailSendCount).toBe(0);
+    const [pendingRow] = await sql<{ readonly state: string }[]>`
+      SELECT state FROM alert_deliveries WHERE id = ${pendingDeliveryId}
+    `;
+    expect(pendingRow?.state).toBe('queued');
     expect(await unverifiedAlertWorker.evaluateThresholds()).toMatchObject({
       evaluated: 0,
     });
@@ -1989,6 +2152,30 @@ suite('ADR-067 PR 7 logical expiry and legacy cutover (default-off)', () => {
         submissionId: controlSubId,
       }),
     ).rejects.toMatchObject({ code: 'clock_skew_exceeded' });
+
+    // Item 3 (P1): AlertDeliveryWorker blocks outbound sends and threshold evaluation when host clock is ahead.
+    const skewedAlertWorker = new AlertDeliveryWorker({
+      sql,
+      clickhouse,
+      gateway: new NotificationDeliveryGateway({
+        publicOrigin: 'https://console.pr7.test',
+        email: {
+          send: async () => {
+            emailSendCount += 1;
+          },
+        },
+      }),
+      secrets: secretBox,
+      clock: () => liveDbNow + 10_000,
+      retentionPolicy: plainProcRetention,
+      maxClockSkewMs: 5_000,
+    });
+    await expect(skewedAlertWorker.runOnce()).rejects.toMatchObject({
+      code: 'clock_skew_exceeded',
+    });
+    expect(emailSendCount).toBe(0);
+    expect((await skewedAlertWorker.evaluateThresholds()).evaluationErrors).toBeGreaterThan(0);
+    expect(await readWatermark()).toBe(wmBefore);
 
     // P1-1: Real AwsManagedQuotaCustody (mock HTTP fetch) wired into API, Processor, and AlertWorker.
     let floorMode: number | 'outage' = 20;

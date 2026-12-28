@@ -47,10 +47,13 @@ export const performanceListQuerySchema = z
     validateTagFilterPair(value, context);
   });
 
+const performanceUnitSchema = z.enum(['ms', 'score']);
+
 const performanceCursorSchema = z
   .object({
     lastSeen: z.number().int().nonnegative().safe(),
     metric: performanceMetricSchema,
+    unit: performanceUnitSchema,
     pagePath: z.string().max(2_048),
   })
   .strict();
@@ -60,6 +63,7 @@ export type PerformanceMetric = z.infer<typeof performanceMetricSchema>;
 export interface PerformanceCursor {
   readonly lastSeen: number;
   readonly metric: PerformanceMetric;
+  readonly unit: 'ms' | 'score';
   readonly pagePath: string;
 }
 

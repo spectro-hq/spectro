@@ -9,12 +9,14 @@ import {
   ADMITTED_STREAM,
   ADMITTED_SUBJECT,
   ENVELOPE_ID_HEADER,
+  InvalidAdmittedEnvelopeError,
   SUBMISSION_ID_HEADER,
   createEnvelopeId,
 } from './admission.js';
 import {
   AdmissionPublishError,
   JetStreamAdmissionSink,
+  JetStreamAdmissionSource,
   MAX_JETSTREAM_MESSAGE_BYTES,
   classifyJetStreamPublishError,
   ensureJetStreamPipeline,
@@ -41,6 +43,15 @@ const mocks = vi.hoisted(() => ({
   streamsUpdate: vi.fn<(name: string, config: Record<string, unknown>) => Promise<void>>(),
   streamsAdd: vi.fn<(config: Record<string, unknown>) => Promise<void>>(),
   consumersInfo: vi.fn<() => Promise<{ config: { ack_policy: string } }>>(),
+  consumerNext: vi.fn<
+    () => Promise<{
+      data: Uint8Array;
+      headers: { get(name: string): string };
+      ack(): void;
+      nak(delayMs?: number): void;
+      term(): void;
+    } | null>
+  >(),
   getMessage: vi.fn<
     () => Promise<{
       seq: number;
@@ -54,7 +65,14 @@ vi.mock('@nats-io/jetstream', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nats-io/jetstream')>();
   return {
     ...actual,
-    jetstream: () => ({ publish: mocks.publish }),
+    jetstream: () => ({
+      publish: mocks.publish,
+      consumers: {
+        get: async () => ({
+          next: mocks.consumerNext,
+        }),
+      },
+    }),
     jetstreamManager: async () => ({
       streams: {
         info: mocks.streamsInfo,
@@ -309,5 +327,73 @@ describe('ensureJetStreamPipeline and upgradeJetStreamMaxMsgSize (P1-3)', () => 
       currentMaxMsgSize: MAX_JETSTREAM_MESSAGE_BYTES,
       upgraded: false,
     });
+  });
+});
+
+describe('JetStreamAdmissionSource metadata headers', () => {
+  function makeMessage(headerValues: ReadonlyMap<string, string>) {
+    const ack = vi.fn<() => void>();
+    const nak = vi.fn<(delayMs?: number) => void>();
+    const term = vi.fn<() => void>();
+    return {
+      message: {
+        data: new TextEncoder().encode(JSON.stringify(envelope)),
+        headers: { get: (name: string) => headerValues.get(name) ?? '' },
+        ack,
+        nak,
+        term,
+      },
+      term,
+    };
+  }
+
+  it('distinguishes missing/empty Spectro-Admitted-At headers from explicit 0 and terminates malformed values', async () => {
+    const source = await JetStreamAdmissionSource.create(connection());
+    const envelopeId = createEnvelopeId(envelope);
+
+    // Missing header (NATS headers.get returns '') -> undefined, NOT 0.
+    const missing = makeMessage(new Map([[ENVELOPE_ID_HEADER, envelopeId]]));
+    mocks.consumerNext.mockResolvedValueOnce(missing.message);
+    const missingDelivery = await source.next(1_000);
+    expect(missingDelivery?.admitted.admittedAt).toBeUndefined();
+    expect(missing.term).not.toHaveBeenCalled();
+
+    // Whitespace-only header -> undefined, NOT 0.
+    const whitespace = makeMessage(
+      new Map([
+        [ENVELOPE_ID_HEADER, envelopeId],
+        [ADMITTED_AT_HEADER, '   '],
+      ]),
+    );
+    mocks.consumerNext.mockResolvedValueOnce(whitespace.message);
+    const whitespaceDelivery = await source.next(1_000);
+    expect(whitespaceDelivery?.admitted.admittedAt).toBeUndefined();
+    expect(whitespace.term).not.toHaveBeenCalled();
+
+    // Explicit '0' -> 0.
+    const explicitZero = makeMessage(
+      new Map([
+        [ENVELOPE_ID_HEADER, envelopeId],
+        [ADMITTED_AT_HEADER, '0'],
+      ]),
+    );
+    mocks.consumerNext.mockResolvedValueOnce(explicitZero.message);
+    const zeroDelivery = await source.next(1_000);
+    expect(zeroDelivery?.admitted.admittedAt).toBe(0);
+    expect(explicitZero.term).not.toHaveBeenCalled();
+
+    // Malformed values terminate the message and throw InvalidAdmittedEnvelopeError.
+    for (const badValue of ['abc', '-1']) {
+      const bad = makeMessage(
+        new Map([
+          [ENVELOPE_ID_HEADER, envelopeId],
+          [ADMITTED_AT_HEADER, badValue],
+        ]),
+      );
+      mocks.consumerNext.mockResolvedValueOnce(bad.message);
+      // oxlint-disable-next-line no-await-in-loop -- test each rejected header sequentially.
+      await expect(source.next(1_000)).rejects.toBeInstanceOf(InvalidAdmittedEnvelopeError);
+      expect(bad.term).toHaveBeenCalledOnce();
+    }
   });
 });

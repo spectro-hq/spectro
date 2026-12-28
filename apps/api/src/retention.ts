@@ -4,6 +4,7 @@ import {
   type ManagedQuotaCustodyConfig,
   type QuotaExternalPolicyCustody,
   type RetentionPolicyPort,
+  type RetentionPolicyReadOptions,
   type RetentionState,
 } from '@spectro/pipeline';
 import type { Sql, TransactionSql } from 'postgres';
@@ -41,6 +42,7 @@ export function resolveApiRetentionConfig(
 
 export interface PostgresRetentionPolicyRepositoryOptions {
   readonly policyProtection?: QuotaExternalPolicyCustody;
+  readonly clock?: () => number;
 }
 
 /**
@@ -60,8 +62,8 @@ export class PostgresRetentionPolicyRepository implements RetentionPolicyPort {
     }, options);
   }
 
-  async getRetentionState(): Promise<RetentionState> {
-    return this.#port.getRetentionState();
+  async getRetentionState(options?: RetentionPolicyReadOptions): Promise<RetentionState> {
+    return this.#port.getRetentionState(options);
   }
 }
 
