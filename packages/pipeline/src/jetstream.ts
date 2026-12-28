@@ -539,8 +539,18 @@ export async function findJetStreamSubmissionEvidence(
 
 export interface JetStreamStreamSummary {
   readonly messages: number;
+  readonly bytes: number;
   readonly firstSequence: number;
   readonly lastSequence: number;
+}
+
+export interface JetStreamConsumerSummary {
+  readonly pending: number;
+  readonly ackPending: number;
+  readonly deliveredStreamSequence: number;
+  readonly deliveredConsumerSequence: number;
+  readonly acknowledgedStreamSequence: number;
+  readonly acknowledgedConsumerSequence: number;
 }
 
 export interface JetStreamStoredMessageSummary {
@@ -558,8 +568,31 @@ export async function readJetStreamStreamSummary(
   const info = await manager.streams.info(streamName);
   return {
     messages: info.state.messages,
+    bytes: info.state.bytes,
     firstSequence: info.state.first_seq,
     lastSequence: info.state.last_seq,
+  };
+}
+
+/**
+ * Read-only consumer position summary for checkpoint manifests and recovery
+ * drills: pending and ACK-pending counts plus delivered/acknowledged
+ * stream and consumer sequences.
+ */
+export async function readJetStreamConsumerSummary(
+  connection: NatsConnection,
+  streamName: string,
+  consumerName: string,
+): Promise<JetStreamConsumerSummary> {
+  const manager = await jetstreamManager(connection);
+  const info = await manager.consumers.info(streamName, consumerName);
+  return {
+    pending: info.num_pending,
+    ackPending: info.num_ack_pending,
+    deliveredStreamSequence: info.delivered.stream_seq,
+    deliveredConsumerSequence: info.delivered.consumer_seq,
+    acknowledgedStreamSequence: info.ack_floor.stream_seq,
+    acknowledgedConsumerSequence: info.ack_floor.consumer_seq,
   };
 }
 

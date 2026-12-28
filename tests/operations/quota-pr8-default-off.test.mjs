@@ -57,12 +57,58 @@ test('quota PR 8 CLI is syntactically valid and refuses unconfirmed destructive 
   assert.match(badApplyRef.stderr, /must match/u);
 });
 
+test('quota PR 8 CLI refuses option-shaped confirmations, duplicate flags, and conflicting actions', () => {
+  const cases = [
+    {
+      label: 'apply approval swallows --help',
+      argv: [physicalTtlCli, '--apply', '--confirm-owner-c4-approval', '--help'],
+      expect: /non-option value/u,
+    },
+    {
+      label: 'remove reason swallows --status',
+      argv: [physicalTtlCli, '--remove', '--confirm-remove', '--status'],
+      expect: /non-option value/u,
+    },
+    {
+      label: 'duplicate action flag',
+      argv: [physicalTtlCli, '--plan', '--plan'],
+      expect: /Duplicate option/u,
+    },
+    {
+      label: 'conflicting actions',
+      argv: [physicalTtlCli, '--plan', '--apply'],
+      expect: /Conflicting actions/u,
+    },
+    {
+      label: 'duplicate database option',
+      argv: [physicalTtlCli, '--status', '--database', 'spectro', '--database', 'spectro'],
+      expect: /Duplicate option/u,
+    },
+    {
+      label: 'help combined with an action',
+      argv: [physicalTtlCli, '--plan', '--help'],
+      expect: /cannot be combined/u,
+    },
+    {
+      label: 'hyphen-leading approval reference',
+      argv: [physicalTtlCli, '--apply', '--confirm-owner-c4-approval', '-ref123'],
+      expect: /non-option value|must match/u,
+    },
+  ];
+  for (const c of cases) {
+    const result = spawnSync(process.execPath, c.argv, { encoding: 'utf8' });
+    assert.equal(result.status, 2, c.label);
+    assert.match(result.stderr, c.expect, c.label);
+  }
+});
+
 test('quota PR 8 keeps zero AWS SDK coupling and zero forced-materialization statements', () => {
   const cliSource = readFileSync(physicalTtlCli, 'utf8');
   const pipelinePackageJson = readFileSync(
     join(root, 'packages', 'pipeline', 'package.json'),
     'utf8',
   );
+  const lockfile = readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8');
   const retentionSource = readFileSync(
     join(root, 'packages', 'pipeline', 'src', 'retention.ts'),
     'utf8',
@@ -70,8 +116,15 @@ test('quota PR 8 keeps zero AWS SDK coupling and zero forced-materialization sta
 
   assert.doesNotMatch(cliSource, /@aws-sdk|@smithy/);
   assert.doesNotMatch(pipelinePackageJson, /@aws-sdk|@smithy/);
-  assert.doesNotMatch(cliSource, /MATERIALIZE\s+TTL|OPTIMIZE\s+FINAL/i);
-  assert.doesNotMatch(retentionSource, /MATERIALIZE\s+TTL|OPTIMIZE\s+FINAL/i);
+  assert.doesNotMatch(lockfile, /@aws-sdk|@smithy/);
+  // No forced merges or materialization in the CLI or the SQL builders,
+  // including the OPTIMIZE TABLE ... FINAL spelling.
+  assert.doesNotMatch(cliSource, /MATERIALIZE\s+TTL|OPTIMIZE\s+FINAL|OPTIMIZE\s+TABLE/i);
+  assert.doesNotMatch(retentionSource, /MATERIALIZE\s+TTL|OPTIMIZE\s+FINAL|OPTIMIZE\s+TABLE/i);
+  // Implicit TTL materialization on MODIFY is explicitly disabled.
+  assert.match(retentionSource, /materialize_ttl_after_modify\s*=\s*0/u);
+  assert.match(cliSource, /materialize_ttl_after_modify\s*=\s*0/u);
+  assert.match(cliSource, /materialize_ttl_after_modify: 0/u);
 });
 
 test('quota PR 8 tooling is never wired into migrations, deploy, or staging compose', () => {

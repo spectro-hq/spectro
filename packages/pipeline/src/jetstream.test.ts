@@ -21,6 +21,8 @@ import {
   classifyJetStreamPublishError,
   ensureJetStreamPipeline,
   findJetStreamSubmissionEvidence,
+  readJetStreamConsumerSummary,
+  readJetStreamStreamSummary,
   upgradeJetStreamMaxMsgSize,
 } from './jetstream.js';
 import { createSubmissionId } from './quota-identity.js';
@@ -37,12 +39,20 @@ const mocks = vi.hoisted(() => ({
   streamsInfo: vi.fn<
     () => Promise<{
       config?: { subjects?: string[]; max_msg_size?: number };
-      state: { messages: number; first_seq: number; last_seq: number };
+      state: { messages: number; bytes?: number; first_seq: number; last_seq: number };
     }>
   >(),
   streamsUpdate: vi.fn<(name: string, config: Record<string, unknown>) => Promise<void>>(),
   streamsAdd: vi.fn<(config: Record<string, unknown>) => Promise<void>>(),
-  consumersInfo: vi.fn<() => Promise<{ config: { ack_policy: string } }>>(),
+  consumersInfo: vi.fn<
+    () => Promise<{
+      config?: { ack_policy: string };
+      num_pending?: number;
+      num_ack_pending?: number;
+      delivered?: { stream_seq: number; consumer_seq: number };
+      ack_floor?: { stream_seq: number; consumer_seq: number };
+    }>
+  >(),
   consumerNext: vi.fn<
     () => Promise<{
       data: Uint8Array;
@@ -395,5 +405,36 @@ describe('JetStreamAdmissionSource metadata headers', () => {
       await expect(source.next(1_000)).rejects.toBeInstanceOf(InvalidAdmittedEnvelopeError);
       expect(bad.term).toHaveBeenCalledOnce();
     }
+  });
+});
+
+describe('checkpoint summary readers', () => {
+  it('reads stream and consumer positions for checkpoint manifests', async () => {
+    mocks.streamsInfo.mockResolvedValueOnce({
+      state: { messages: 7, bytes: 12_345, first_seq: 1, last_seq: 7 },
+    });
+    await expect(readJetStreamStreamSummary(connection(), 'SPECTRO_CHECKPOINT')).resolves.toEqual({
+      messages: 7,
+      bytes: 12_345,
+      firstSequence: 1,
+      lastSequence: 7,
+    });
+
+    mocks.consumersInfo.mockResolvedValueOnce({
+      num_pending: 1,
+      num_ack_pending: 1,
+      delivered: { stream_seq: 7, consumer_seq: 7 },
+      ack_floor: { stream_seq: 6, consumer_seq: 6 },
+    });
+    await expect(
+      readJetStreamConsumerSummary(connection(), 'SPECTRO_CHECKPOINT', 'spectro-processor'),
+    ).resolves.toEqual({
+      pending: 1,
+      ackPending: 1,
+      deliveredStreamSequence: 7,
+      deliveredConsumerSequence: 7,
+      acknowledgedStreamSequence: 6,
+      acknowledgedConsumerSequence: 6,
+    });
   });
 });

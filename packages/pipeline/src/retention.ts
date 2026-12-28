@@ -472,32 +472,44 @@ function assertClickHouseIdentifier(value: string, label: string): void {
 }
 
 /**
- * Builds the ClickHouse row-TTL expression for physical deletion.
+ * Maximum millisecond deadline that a ClickHouse `DateTime` TTL can represent
+ * exactly (`CLICKHOUSE_MAX_DATETIME_SECONDS * 1000`). Deadlines beyond it are
+ * excluded from physical deletion entirely by the conditional TTL guard so a
+ * clamped ceiling can never delete a still-unexpired row.
+ */
+export const CLICKHOUSE_MAX_DATETIME_MS = 4_294_967_295_000;
+
+/**
+ * Builds the complete ClickHouse row-TTL clause for physical deletion:
+ * `<expr> DELETE WHERE <deadline guard>`.
  *
  * ClickHouse `TTL ... DELETE` requires a second-precision `DateTime`
  * expression, so the immutable millisecond deadline
  * (`admitted_at_ms > 0 ? admitted_at_ms : legacyCutoverMs` + interval) is
  * rounded up to the next whole second with overflow-free `UInt128` arithmetic
- * and clamped to `CLICKHOUSE_MAX_DATETIME_SECONDS`. Rounding up plus clamping
- * guarantees the physical deletion instant can never precede the
- * `CLICKHOUSE_LOGICAL_EXPIRY_PREDICATE` deadline: at any second where the row
- * is eligible for physical deletion, `isLogicallyExpired` is already true.
- * UInt64 millisecond values cannot overflow UInt128 addition.
+ * and clamped to `CLICKHOUSE_MAX_DATETIME_SECONDS`.
+ *
+ * The conditional `DELETE WHERE` guard additionally excludes every row whose
+ * deadline exceeds `CLICKHOUSE_MAX_DATETIME_MS` (the last representable
+ * DateTime second): such rows can never become logically expired at any time
+ * ClickHouse can express, so the clamped ceiling must never be allowed to
+ * delete them early. Together with rounding up, this guarantees that physical
+ * eligibility always implies `isLogicallyExpired` — even for extreme UInt64
+ * millisecond values, which cannot overflow UInt128 addition.
  */
 export function buildClickHousePhysicalTtlExpression(policy: ActiveRetentionPolicy): string {
   assertPositiveSafeInteger(policy.retentionIntervalMs, 'retentionIntervalMs');
   assertPositiveSafeInteger(policy.legacyCutoverMs, 'legacyCutoverMs');
-  return [
+  const anchorMs = `if(admitted_at_ms > 0, admitted_at_ms, ${String(policy.legacyCutoverMs)})`;
+  const intervalMs = String(policy.retentionIntervalMs);
+  const ceilSeconds = [
     'toDateTime(toUInt32(least(',
     'intDiv(',
-    'toUInt128(if(admitted_at_ms > 0, admitted_at_ms, ',
-    String(policy.legacyCutoverMs),
-    ')) + toUInt128(',
-    String(policy.retentionIntervalMs),
-    ') + toUInt128(999), toUInt128(1000)',
+    `toUInt128(${anchorMs}) + toUInt128(${intervalMs}) + toUInt128(999), toUInt128(1000)`,
     '), toUInt128(4294967295))), ',
     "'UTC')",
   ].join('');
+  return `${ceilSeconds} DELETE WHERE (toUInt128(${anchorMs}) + toUInt128(${intervalMs})) <= toUInt128(4294967295000)`;
 }
 
 export interface ClickHouseTtlTableTarget {
@@ -506,11 +518,14 @@ export interface ClickHouseTtlTableTarget {
 }
 
 /**
- * Builds the exact `ALTER TABLE <db>.<table> MODIFY TTL <expr> DELETE`
+ * Builds the exact
+ * `ALTER TABLE <db>.<table> MODIFY TTL <expr> DELETE WHERE <guard> SETTINGS materialize_ttl_after_modify = 0`
  * statement for a reviewed active retention policy. Identifiers are strictly
- * validated, and the emitted statement never includes forced materialization
- * or final-merge optimization: physical deletion happens only during normal
- * ClickHouse merges.
+ * validated. The trailing setting disables ClickHouse's implicit
+ * TTL-materialization mutation on MODIFY (on by default in 26.3.33.24), and
+ * the emitted statement never includes forced materialization or final-merge
+ * optimization: physical deletion happens only during normal ClickHouse
+ * merges.
  */
 export function buildClickHouseModifyTtlSql(input: {
   readonly database?: string;
@@ -521,7 +536,7 @@ export function buildClickHouseModifyTtlSql(input: {
   const table = input.table ?? 'events_v1';
   assertClickHouseIdentifier(database, 'database');
   assertClickHouseIdentifier(table, 'table');
-  return `ALTER TABLE ${database}.${table} MODIFY TTL ${buildClickHousePhysicalTtlExpression(input.policy)} DELETE`;
+  return `ALTER TABLE ${database}.${table} MODIFY TTL ${buildClickHousePhysicalTtlExpression(input.policy)} SETTINGS materialize_ttl_after_modify = 0`;
 }
 
 /**
@@ -539,9 +554,23 @@ export function buildClickHouseRemoveTtlSql(input?: ClickHouseTtlTableTarget): s
 
 export const RETENTION_CHECKPOINT_MANIFEST_SCHEMA_VERSION = 1 as const;
 
+export const RESERVATION_STATES = [
+  'reserved',
+  'publishing',
+  'uncertain',
+  'confirmed',
+  'released',
+] as const;
+export type ReservationState = (typeof RESERVATION_STATES)[number];
+
+const RESERVATION_STATE_SET = new Set<string>(RESERVATION_STATES);
+
+/** UTC period start in ISO 8601 millisecond form, e.g. `2026-12-29T07:00:00.000Z`. */
+const MANIFEST_PERIOD_START_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+
 export interface RetentionCheckpointReservationCount {
-  readonly periodStart: number;
-  readonly state: string;
+  readonly periodStart: string;
+  readonly state: ReservationState;
   readonly count: number;
 }
 
@@ -573,6 +602,7 @@ export interface RetentionCheckpointManifest {
     readonly consumer: string;
     readonly streamStoredMessages: number;
     readonly streamBytes: number;
+    readonly streamLastSequence: number;
     readonly consumerPending: number;
     readonly consumerAckPending: number;
     readonly consumerDeliveredSequence: number;
@@ -593,7 +623,8 @@ export interface RetentionCheckpointManifest {
   };
   readonly custody: {
     readonly digestKeyVersions: readonly number[];
-    readonly knownAnswerRefs: readonly string[];
+    /** Version-keyed known-answer references (one per digest key version). */
+    readonly knownAnswerRefs: Readonly<Record<string, string>>;
     readonly externalFloorRef: string;
   };
   readonly protectedRefs: {
@@ -629,6 +660,7 @@ export interface RetentionCheckpointManifestInput {
     readonly consumer: string;
     readonly streamStoredMessages: number;
     readonly streamBytes: number;
+    readonly streamLastSequence: number;
     readonly consumerPending: number;
     readonly consumerAckPending: number;
     readonly consumerDeliveredSequence: number;
@@ -649,7 +681,8 @@ export interface RetentionCheckpointManifestInput {
   };
   readonly custody: {
     readonly digestKeyVersions: readonly number[];
-    readonly knownAnswerRefs: readonly string[];
+    /** Version-keyed known-answer references (one per digest key version). */
+    readonly knownAnswerRefs: Readonly<Record<string, string>>;
     readonly externalFloorRef: string;
   };
   readonly protectedRefs?: {
@@ -666,16 +699,53 @@ const MAX_MANIFEST_REPLAY_SOURCES = 1_000;
 const MAX_MANIFEST_DIGEST_KEY_VERSIONS = 64;
 const MAX_MANIFEST_KNOWN_ANSWER_REFS = 64;
 
-// Key names that would carry secret material. The manifest records
-// references and versions only; these names are rejected at any nesting
-// depth so a raw credential can never ride along in a checkpoint.
-const FORBIDDEN_MANIFEST_KEY_PATTERN =
-  /(password|passwd|secret|credential|token|private[_ -]?key|api[_ -]?key|access[_ -]?key|authorization|cookie)/iu;
+// Key-name screening uses bounded word-segment matching instead of naive
+// substrings so benign names like `tokenizer` pass while `apiKey`,
+// `access_token`, `secret`, `password`, `authorization`, `cookie`,
+// `private_key`, `payload`, and `traits` are rejected at any nesting depth.
+const FORBIDDEN_MANIFEST_KEY_SEGMENTS = new Set([
+  'password',
+  'passwd',
+  'secret',
+  'secrets',
+  'token',
+  'tokens',
+  'credential',
+  'credentials',
+  'authorization',
+  'cookie',
+  'cookies',
+  'payload',
+  'payloads',
+  'trait',
+  'traits',
+]);
 
-// Value patterns that would leak raw SDK keys, PEM private keys, or AWS
-// access key IDs even under a benign field name.
+const FORBIDDEN_MANIFEST_KEY_COMPOUND =
+  /privatekey|apikey|accesskey|accesstoken|secretkey|secretaccess|sessiontoken|authtoken/u;
+
+function isForbiddenManifestKeyName(key: string): boolean {
+  const segments = key
+    .split(/[_\-. ]+/u)
+    .flatMap((part) =>
+      part
+        .replaceAll(/([a-z0-9])([A-Z])/gu, '$1 $2')
+        .toLowerCase()
+        .split(' '),
+    )
+    .filter((segment) => segment.length > 0);
+  if (segments.some((segment) => FORBIDDEN_MANIFEST_KEY_SEGMENTS.has(segment))) {
+    return true;
+  }
+  const normalized = key.toLowerCase().replaceAll(/[_\-. ]+/gu, '');
+  return FORBIDDEN_MANIFEST_KEY_COMPOUND.test(normalized);
+}
+
+// Value patterns that would leak raw SDK keys (embedded or standalone),
+// PEM private keys, AWS access key IDs, credential-bearing URLs, or
+// secret-carrying query parameters even under a benign field name.
 const FORBIDDEN_MANIFEST_VALUE_PATTERN =
-  /^spk_[A-Za-z0-9_-]{8,}$|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b/u;
+  /spk_[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\/\/[^/\s:@]+:[^/\s@]+@|[?&](password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|cookie)=[^&\s]+/u;
 
 function manifestError(message: string): RetentionPolicyError {
   return new RetentionPolicyError('invalid_manifest', message);
@@ -690,7 +760,7 @@ function assertManifestObjectKeys(
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
       throw manifestError(`${path} contains the forbidden key "${key}".`);
     }
-    if (FORBIDDEN_MANIFEST_KEY_PATTERN.test(key)) {
+    if (isForbiddenManifestKeyName(key)) {
       throw manifestError(`${path} contains a secret-like key name.`);
     }
     if (!allowed.has(key)) {
@@ -762,10 +832,19 @@ function parseManifestReservationRows(
       throw manifestError(`${entryPath} must be an object.`);
     }
     assertManifestObjectKeys(entry, new Set(['periodStart', 'state', 'count']), entryPath);
-    const state = assertManifestReference(entry.state, `${entryPath}.state`, 64);
+    const state = entry.state;
+    if (typeof state !== 'string' || !RESERVATION_STATE_SET.has(state)) {
+      throw manifestError(`${entryPath}.state must be one of ${RESERVATION_STATES.join(', ')}.`);
+    }
+    const periodStart = entry.periodStart;
+    if (typeof periodStart !== 'string' || !MANIFEST_PERIOD_START_PATTERN.test(periodStart)) {
+      throw manifestError(
+        `${entryPath}.periodStart must be an ISO 8601 UTC period start like 2026-12-29T07:00:00.000Z.`,
+      );
+    }
     return {
-      periodStart: manifestNonNegativeInt(entry.periodStart, `${entryPath}.periodStart`),
-      state,
+      periodStart,
+      state: state as ReservationState,
       count: manifestNonNegativeInt(entry.count, `${entryPath}.count`),
     };
   });
@@ -794,10 +873,35 @@ function parseManifestImageVersions(raw: unknown, path: string): Record<string, 
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
       throw manifestError(`${path} contains the forbidden key "${key}".`);
     }
-    if (FORBIDDEN_MANIFEST_KEY_PATTERN.test(key) || key.length > 128) {
+    if (isForbiddenManifestKeyName(key) || key.length > 128) {
       throw manifestError(`${path} contains an invalid key name.`);
     }
     result[key] = assertManifestReference(raw[key], `${path}.${key}`, 512);
+  }
+  return result;
+}
+
+function parseManifestReferenceMap(
+  raw: unknown,
+  path: string,
+  maxEntries: number,
+): Record<string, string> {
+  if (!isRecord(raw) || Object.keys(raw).length > maxEntries) {
+    throw manifestError(`${path} must be an object with at most ${maxEntries} entries.`);
+  }
+  const result: Record<string, string> = {};
+  for (const key of Object.keys(raw)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      throw manifestError(`${path} contains the forbidden key "${key}".`);
+    }
+    if (isForbiddenManifestKeyName(key) || !/^\d+$/u.test(key)) {
+      throw manifestError(`${path} keys must be decimal digest key versions.`);
+    }
+    result[key] = assertManifestReference(
+      raw[key],
+      `${path}.${key}`,
+      MAX_MANIFEST_REFERENCE_LENGTH,
+    );
   }
   return result;
 }
@@ -870,10 +974,11 @@ function parseManifestRetentionSection(
 
 /**
  * Builds a version-1 retention checkpoint manifest (plan Section 11.2) from
- * typed inputs, applying defaults for optional metadata, then strictly
- * validates the assembled record. Records only versions, counts, and
- * references — never raw keys, payloads, secrets, or expanded environment
- * files.
+ * typed inputs, applying defaults for optional metadata, then strictly parses
+ * the assembled record. Records only versions, counts, and references —
+ * never raw keys, payloads, secrets, or expanded environment files. Recovery
+ * readiness is asserted separately by
+ * `assertRetentionCheckpointReadyForRecovery` / `validateRetentionCheckpointManifest`.
  */
 export function buildRetentionCheckpointManifest(
   input: RetentionCheckpointManifestInput,
@@ -901,17 +1006,18 @@ export function buildRetentionCheckpointManifest(
       alertLedgerRef: input.protectedRefs?.alertLedgerRef ?? '',
     },
   };
-  return validateRetentionCheckpointManifest(raw);
+  return parseRetentionCheckpointManifest(raw);
 }
 
 /**
- * Strictly parses and validates a retention checkpoint manifest. Rejects
- * unknown keys at every nesting level, prototype-pollution keys, secret-like
- * key names, raw `spk_` tokens / PEM headers / AWS key IDs in strings,
- * inconsistent retention metadata, and a recovery floor below the recorded
- * backup cutoff.
+ * Strictly parses a retention checkpoint manifest as a descriptive snapshot.
+ * Rejects unknown keys at every nesting level, prototype-pollution keys,
+ * secret-like key names, raw `spk_` tokens / PEM headers / AWS key IDs /
+ * credential-bearing URLs in strings, inconsistent retention metadata,
+ * reservation states outside the strict allowlist, and a recovery floor
+ * below the recorded backup cutoff.
  */
-export function validateRetentionCheckpointManifest(raw: unknown): RetentionCheckpointManifest {
+export function parseRetentionCheckpointManifest(raw: unknown): RetentionCheckpointManifest {
   if (!isRecord(raw)) {
     throw manifestError('Manifest must be an object.');
   }
@@ -993,6 +1099,7 @@ export function validateRetentionCheckpointManifest(raw: unknown): RetentionChec
       'consumer',
       'streamStoredMessages',
       'streamBytes',
+      'streamLastSequence',
       'consumerPending',
       'consumerAckPending',
       'consumerDeliveredSequence',
@@ -1016,6 +1123,10 @@ export function validateRetentionCheckpointManifest(raw: unknown): RetentionChec
         `${sectionPath}.streamStoredMessages`,
       ),
       streamBytes: manifestNonNegativeInt(record.streamBytes, `${sectionPath}.streamBytes`),
+      streamLastSequence: manifestNonNegativeInt(
+        record.streamLastSequence,
+        `${sectionPath}.streamLastSequence`,
+      ),
       consumerPending: manifestNonNegativeInt(
         record.consumerPending,
         `${sectionPath}.consumerPending`,
@@ -1104,11 +1215,10 @@ export function validateRetentionCheckpointManifest(raw: unknown): RetentionChec
         digestKeyVersions: record.digestKeyVersions.map((version, index) =>
           manifestPositiveInt(version, `${sectionPath}.digestKeyVersions[${index}]`),
         ),
-        knownAnswerRefs: parseManifestStringArray(
+        knownAnswerRefs: parseManifestReferenceMap(
           record.knownAnswerRefs,
           `${sectionPath}.knownAnswerRefs`,
           MAX_MANIFEST_KNOWN_ANSWER_REFS,
-          MAX_MANIFEST_REFERENCE_LENGTH,
         ),
         externalFloorRef: assertManifestReference(
           record.externalFloorRef,
@@ -1156,4 +1266,65 @@ export function validateRetentionCheckpointManifest(raw: unknown): RetentionChec
     custody,
     protectedRefs,
   };
+}
+
+/**
+ * Asserts that a parsed checkpoint manifest carries complete recovery
+ * evidence (plan Sections 11.2/11.3): source/image and migration provenance,
+ * protected ledger references, version-specific known-answer references for
+ * every digest key version, verified coverage while retention is active,
+ * attested replay sources, a retention policy revision at or above the
+ * minimum trusted revision, and JetStream admission high-watermarks.
+ */
+export function assertRetentionCheckpointReadyForRecovery(
+  manifest: RetentionCheckpointManifest,
+): void {
+  if (manifest.sourceRevision.length === 0) {
+    throw manifestError('Recovery requires a non-empty sourceRevision.');
+  }
+  if (Object.keys(manifest.imageVersions).length === 0) {
+    throw manifestError('Recovery requires at least one recorded image version.');
+  }
+  if (manifest.migrationVersions.postgres === 0 || manifest.migrationVersions.clickHouse === 0) {
+    throw manifestError('Recovery requires recorded PostgreSQL and ClickHouse migration versions.');
+  }
+  if (
+    manifest.protectedRefs.artifactLedgerRef.length === 0 ||
+    manifest.protectedRefs.alertLedgerRef.length === 0
+  ) {
+    throw manifestError('Recovery requires protected artifact and alert ledger references.');
+  }
+  if (manifest.retention.policyRevision < manifest.minimumTrustedPolicyRevision) {
+    throw manifestError(
+      'Recovery requires a retention policy revision at or above the minimum trusted revision.',
+    );
+  }
+  if (manifest.retention.mode !== 'off' && !manifest.retention.coverageVerified) {
+    throw manifestError('Recovery requires verified coverage while retention is active.');
+  }
+  if (
+    manifest.eventIndex.coverageAttested &&
+    manifest.eventIndex.replaySourcesCovered.length === 0
+  ) {
+    throw manifestError('Recovery requires at least one attested replay source.');
+  }
+  for (const version of manifest.custody.digestKeyVersions) {
+    if (manifest.custody.knownAnswerRefs[String(version)] === undefined) {
+      throw manifestError(
+        `Recovery requires a known-answer reference for digest key version ${version}.`,
+      );
+    }
+  }
+}
+
+/**
+ * Strictly parses a retention checkpoint manifest and asserts it carries
+ * complete recovery evidence. Use `parseRetentionCheckpointManifest` for
+ * descriptive snapshot parsing and `buildRetentionCheckpointManifest` for
+ * typed assembly without readiness requirements.
+ */
+export function validateRetentionCheckpointManifest(raw: unknown): RetentionCheckpointManifest {
+  const manifest = parseRetentionCheckpointManifest(raw);
+  assertRetentionCheckpointReadyForRecovery(manifest);
+  return manifest;
 }

@@ -125,16 +125,53 @@ Rules:
 
 - `--apply` **refuses to run** without `--confirm-owner-c4-approval` and
   prints the exact blocking reason and exits non-zero on any failed check
-  (custody, floor, skew, mode, coverage).
-- **Deletion is irreversible.** `REMOVE TTL` only stops future deletion;
-  previously reclaimed rows cannot be restored by removing the TTL clause.
-  The CLI prints this warning to stderr before `--remove` executes.
+  (custody, floor, skew, mode, coverage). Confirmation references must
+  match a strict bounded format and can never be (or contain) a CLI flag.
 - **No routine `MATERIALIZE TTL` or `OPTIMIZE FINAL`.** Physical deletion
   happens during normal merges; whole-part drops occur only when the
   entire part is eligible. The CLI never emits those statements, and any
   exceptional backfill requires its own resource plan and approval.
+- **Implicit TTL materialization is disabled.** ClickHouse 26.3.33.24
+  defaults `materialize_ttl_after_modify = true`, which schedules a
+  materialization mutation on every `MODIFY TTL`. The reviewed SQL always
+  ends with `SETTINGS materialize_ttl_after_modify = 0`, `--apply` repeats
+  `materialize_ttl_after_modify=0` as an HTTP query parameter, and
+  `--plan` prints the effective setting. After applying, verify with
+  `--status` that `active_mutations` did not increase.
+- **ClickHouse clock is checked, not just the operator clock.** `--apply`
+  (and `--plan` when `SPECTRO_CLICKHOUSE_URL` is configured) compares the
+  ClickHouse server clock against the trusted PostgreSQL clock with
+  `SPECTRO_RETENTION_MAX_CLOCK_SKEW_MS` and refuses to proceed on
+  excessive skew. Positive ClickHouse skew is the dangerous direction: a
+  fast ClickHouse clock can evaluate TTL merges up to the permitted skew
+  earlier than the trusted clock, and the runbook's strict
+  no-early-deletion guarantee assumes ongoing clock monitoring keeps
+  ClickHouse within the approved bound. Alerting on NTP/skew drift is
+  mandatory for the lifetime of any active physical TTL.
+- **Deletion is irreversible.** `REMOVE TTL` only stops future deletion;
+  previously reclaimed rows cannot be restored by removing the TTL clause.
+  The CLI prints this warning to stderr before `--remove` executes.
 - Credentials travel in environment variables, never in URLs, logs, or
-  error output. Error messages are sanitized.
+  error output. ClickHouse errors are reduced to their HTTP status and
+  error code/category; response bodies are never forwarded.
+
+### Table-wide containment
+
+ClickHouse TTL is **table-wide**: it cannot be scoped to a single project
+or environment by expression alone. Containing physical deletion for one
+affected scope therefore means:
+
+1. Pause or close the affected scope in PostgreSQL admission, API reads,
+   processor delivery, and alert evaluation so no new writes or
+   regressions land for that scope.
+2. If physical deletion for the whole table must be halted immediately
+   (for example, when a scope shows incomplete identity coverage), use
+   the global fallback: `--remove --confirm-remove <reason-ref>` to stop
+   all future TTL deletion table-wide. Logical expiry and the recovery
+   floor remain in force; only physical reclamation stops.
+3. Do not re-apply `MODIFY TTL` until the affected scope's coverage,
+   recovery floor, and checkpoint evidence are verified again, and record
+   the removal in the Gate C4 audit trail.
 
 ## 6. Cross-store checkpoint manifest and restore sequence
 
@@ -166,7 +203,12 @@ in `@spectro/pipeline` record:
 ### Restore sequence (plan Section 11.3)
 
 1. Restore into isolated, non-public resources using existing
-   custody/encryption rules.
+   custody/encryption rules. **Restore ClickHouse table definitions
+   without an active `TTL` clause** — or issue `REMOVE TTL` immediately
+   in the isolated offline recovery environment, before background merges
+   start — so a restored table can never begin physical deletion before
+   the recovery floor, coverage, `system.mutations` state, and
+   retirement/erasure checkpoints are fully verified.
 2. Before API, ingestion, processor, or physical TTL starts, validate
    synchronized time and restore the current authenticated retention
    policy. Set the recovery floor to at least the recorded backup cutoff

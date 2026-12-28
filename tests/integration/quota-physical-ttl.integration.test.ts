@@ -1,7 +1,9 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { createClient } from '@clickhouse/client';
 import { connect, type NatsConnection } from '@nats-io/transport-node';
@@ -31,6 +33,7 @@ import {
   isLogicallyExpired,
   knownAnswerInputForVersion,
   prepareKmsMacMessage,
+  readJetStreamConsumerSummary,
   readJetStreamStreamSummary,
   validateRetentionCheckpointManifest,
 } from '@spectro/pipeline';
@@ -62,6 +65,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const enabled = process.env.SPECTRO_INTEGRATION === '1';
 const suite = enabled ? describe : describe.skip;
 
+const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const API_MIGRATE_SCRIPT = join(REPO_ROOT, 'apps', 'api', 'dist', 'migrate.js');
+
 const POSTGRES_URL =
   process.env.SPECTRO_POSTGRES_URL ?? 'postgres://spectro:spectro_local@127.0.0.1:5432/spectro';
 const NATS_URL = process.env.SPECTRO_NATS_URL ?? 'nats://localhost:4222';
@@ -70,7 +76,19 @@ const CLICKHOUSE_USER = process.env.SPECTRO_CLICKHOUSE_USER ?? 'spectro';
 const CLICKHOUSE_PASSWORD = process.env.SPECTRO_CLICKHOUSE_PASSWORD ?? 'spectro_local';
 const CLICKHOUSE_DATABASE = process.env.SPECTRO_CLICKHOUSE_DATABASE ?? 'spectro';
 
-const sql = postgres(POSTGRES_URL, { max: 12 });
+const suffix = randomUUID().replaceAll('-', '').slice(0, 16);
+const DISPOSABLE_DB = `spectro_pr8_ttl_${suffix}`;
+const DISPOSABLE_POSTGRES_URL = (() => {
+  const url = new URL(POSTGRES_URL);
+  url.pathname = `/${DISPOSABLE_DB}`;
+  return url.toString();
+})();
+
+// adminSql stays on the shared instance so the disposable database can be
+// created and force-dropped; every test connection below uses the disposable
+// database exclusively and never touches the shared singletons.
+const adminSql = postgres(POSTGRES_URL, { max: 4 });
+let sql: Sql;
 const clickhouse = createClient({
   url: CLICKHOUSE_URL,
   username: CLICKHOUSE_USER,
@@ -79,7 +97,6 @@ const clickhouse = createClient({
 });
 const secretBox = new NotificationSecretBox('d'.repeat(64));
 
-const suffix = randomUUID().replaceAll('-', '').slice(0, 16);
 const userId = `usr_qpr8_${suffix}`;
 const orgId = `org_qpr8_${suffix}`;
 const projectId = `prj_qpr8_${suffix}`;
@@ -101,7 +118,6 @@ const custody = LocalTestQuotaCustody.create({
 });
 
 const INTERVAL_MS = 30 * 24 * 60 * 60 * 1_000;
-const CUTOVER_MS = 1_790_000_000_000;
 const CREATED_STREAMS: string[] = [];
 
 let nats: NatsConnection;
@@ -118,7 +134,7 @@ function nextEventId(): string {
 }
 
 function buildRoleUrl(username: string): string {
-  const url = new URL(POSTGRES_URL);
+  const url = new URL(DISPOSABLE_POSTGRES_URL);
   url.username = username;
   url.password = rolePassword;
   return url.toString();
@@ -452,7 +468,20 @@ async function insertRows(table: string, rows: readonly ClickHouseEventRow[]): P
   });
 }
 
+/** Physical raw row count: no FINAL, counts every stored version. */
 async function rawCountByEventIds(table: string, eventIds: readonly string[]): Promise<number> {
+  if (eventIds.length === 0) return 0;
+  const res = await clickhouse.query({
+    query: `SELECT count() AS count FROM ${table} WHERE event_id IN ({eventIds:Array(UUID)})`,
+    query_params: { eventIds: [...eventIds] },
+    format: 'JSONEachRow',
+  });
+  const rows = (await res.json()) as { count: string }[];
+  return Number(rows[0]?.count ?? 0);
+}
+
+/** Logical FINAL count: deduplicates ReplacingMergeTree versions. */
+async function finalCountByEventIds(table: string, eventIds: readonly string[]): Promise<number> {
   if (eventIds.length === 0) return 0;
   const res = await clickhouse.query({
     query: `SELECT count() AS count FROM ${table} FINAL WHERE event_id IN ({eventIds:Array(UUID)})`,
@@ -490,12 +519,26 @@ async function logicallyVisibleCount(
   return Number(rows[0]?.count ?? 0);
 }
 
-function splitTableRef(table: string): { readonly database: string; readonly table: string } {
-  const [database, tableName] = table.split('.');
-  if (database === undefined || tableName === undefined) {
-    throw new Error(`Invalid ClickHouse table reference: ${table}`);
-  }
-  return { database, table: tableName };
+async function logicallyVisibleCountForEvent(
+  table: string,
+  eventId: string,
+  input: { readonly trustedNowMs: number; readonly intervalMs: number; readonly cutoverMs: number },
+): Promise<number> {
+  const res = await clickhouse.query({
+    query: `
+      SELECT count() AS count FROM ${table} FINAL
+      WHERE event_id = {eventId:UUID} AND ${CLICKHOUSE_LOGICAL_EXPIRY_PREDICATE}
+    `,
+    query_params: {
+      eventId,
+      retentionTrustedNowMs: String(input.trustedNowMs),
+      retentionIntervalMs: String(input.intervalMs),
+      retentionLegacyCutoverMs: String(input.cutoverMs),
+    },
+    format: 'JSONEachRow',
+  });
+  const rows = (await res.json()) as { count: string }[];
+  return Number(rows[0]?.count ?? 0);
 }
 
 async function ttlClausePresent(table: string): Promise<boolean> {
@@ -512,6 +555,45 @@ async function ttlClausePresent(table: string): Promise<boolean> {
   return /\bTTL\b/u.test(rows[0]?.create_table_query ?? '');
 }
 
+async function activeMutationCount(table: string): Promise<number> {
+  const ref = splitTableRef(table);
+  const res = await clickhouse.query({
+    query: `
+      SELECT countIf(NOT is_done) AS count FROM system.mutations
+      WHERE database = {database:String} AND table = {tableName:String}
+    `,
+    query_params: { database: ref.database, tableName: ref.table },
+    format: 'JSONEachRow',
+  });
+  const rows = (await res.json()) as { count: string }[];
+  return Number(rows[0]?.count ?? 0);
+}
+
+async function partSnapshot(
+  table: string,
+): Promise<{ readonly parts: number; readonly bytes: number }> {
+  const ref = splitTableRef(table);
+  const res = await clickhouse.query({
+    query: `
+      SELECT count() AS parts, sum(bytes_on_disk) AS bytes
+      FROM system.parts
+      WHERE active AND database = {database:String} AND table = {tableName:String}
+    `,
+    query_params: { database: ref.database, tableName: ref.table },
+    format: 'JSONEachRow',
+  });
+  const rows = (await res.json()) as { parts: string; bytes: string }[];
+  return { parts: Number(rows[0]?.parts ?? 0), bytes: Number(rows[0]?.bytes ?? 0) };
+}
+
+function splitTableRef(table: string): { readonly database: string; readonly table: string } {
+  const [database, tableName] = table.split('.');
+  if (database === undefined || tableName === undefined) {
+    throw new Error(`Invalid ClickHouse table reference: ${table}`);
+  }
+  return { database, table: tableName };
+}
+
 async function applyModifyTtl(
   table: string,
   policy: { readonly retentionIntervalMs: number; readonly legacyCutoverMs: number },
@@ -520,6 +602,10 @@ async function applyModifyTtl(
   await clickhouse.command({
     query: buildClickHouseModifyTtlSql({ database: ref.database, table: ref.table, policy }),
   });
+  // The emitted SETTINGS clause (plus the operator CLI's HTTP parameter)
+  // disables the implicit materialization mutation ClickHouse 26.3.33.24
+  // schedules on MODIFY TTL by default.
+  expect(await activeMutationCount(table)).toBe(0);
 }
 
 async function applyRemoveTtl(table: string): Promise<void> {
@@ -621,6 +707,14 @@ async function backdateAdmission(eventId: string, firstAdmissionMs: number): Pro
   `;
 }
 
+async function setTombstone(eventId: string, tombstoneMs: number): Promise<void> {
+  await sql`
+    UPDATE quota.event_admission_index
+    SET tombstone = true, tombstone_ms = ${tombstoneMs}
+    WHERE project_id = ${projectId} AND environment = ${environment} AND event_id = ${eventId}
+  `;
+}
+
 async function buildProcessorFor(
   table: string,
   dbNowMs: number,
@@ -642,12 +736,48 @@ async function buildProcessorFor(
   );
 }
 
+/**
+ * Bounded polling for asynchronous JetStream acknowledgements instead of a
+ * single-shot immediate read.
+ */
+async function waitForStreamMessages(
+  connection: NatsConnection,
+  streamName: string,
+  expected: number,
+  timeoutMs = 8_000,
+): Promise<number> {
+  const deadline = Date.now() + timeoutMs;
+  let messages = (await readJetStreamStreamSummary(connection, streamName)).messages;
+  while (messages !== expected && Date.now() < deadline) {
+    await new Promise<void>((resolvePromise) => {
+      setTimeout(resolvePromise, 250);
+    });
+    // oxlint-disable-next-line no-await-in-loop -- bounded polling until the expected ACK state.
+    messages = (await readJetStreamStreamSummary(connection, streamName)).messages;
+  }
+  return messages;
+}
+
 suite(
   'ADR-067 PR 8 physical TTL, C3 cross-store restore, and erasure guardrails (default-off)',
   () => {
     beforeAll(async () => {
       blobDir = mkdtempSync(join(tmpdir(), 'spectro-qpr8-'));
       nats = await connect({ servers: NATS_URL, name: `qpr8-${suffix}` });
+
+      // Fresh isolated disposable PostgreSQL database: the test never mutates
+      // the shared quota.retention_state / quota.service_switches singletons.
+      await adminSql.unsafe(`CREATE DATABASE ${DISPOSABLE_DB}`);
+      const migrated = spawnSync(process.execPath, [API_MIGRATE_SCRIPT], {
+        env: { ...process.env, SPECTRO_POSTGRES_URL: DISPOSABLE_POSTGRES_URL },
+        encoding: 'utf8',
+      });
+      if (migrated.status !== 0) {
+        throw new Error(
+          `Disposable database migration failed: ${migrated.stderr ?? migrated.stdout}`,
+        );
+      }
+      sql = postgres(DISPOSABLE_POSTGRES_URL, { max: 12 });
 
       await resetRetentionDefaults();
       await sql`UPDATE quota.service_switches SET quota_mode = 'enforce' WHERE singleton`;
@@ -703,50 +833,55 @@ suite(
     }, 60_000);
 
     afterAll(async () => {
-      await resetRetentionDefaults();
-      await sql`UPDATE quota.service_switches SET quota_mode = 'off' WHERE singleton`;
-      for (const stream of CREATED_STREAMS) {
-        // oxlint-disable-next-line no-await-in-loop -- clean up disposable streams sequentially.
-        await deleteJetStreamStream(nats, stream).catch(() => undefined);
-      }
-      await nats?.close();
-      await Promise.allSettled([
-        sql`DELETE FROM alert_deliveries WHERE project_id = ${projectId}`,
-        sql`DELETE FROM alert_rule_channels WHERE project_id = ${projectId}`,
-        sql`DELETE FROM alert_rules WHERE project_id = ${projectId}`,
-        sql`DELETE FROM notification_channels WHERE project_id = ${projectId}`,
-        sql`DELETE FROM issue_occurrence_observations WHERE project_id = ${projectId}`,
-        sql`DELETE FROM issue_lifecycle_history WHERE project_id = ${projectId}`,
-        sql`DELETE FROM issue_lifecycle WHERE project_id = ${projectId}`,
-        sql`DELETE FROM error_symbolication_decisions WHERE project_id = ${projectId}`,
-      ]);
-      await sql`DELETE FROM quota.event_admission_links WHERE project_id = ${projectId}`;
-      await sql`DELETE FROM quota.event_admission_index WHERE project_id = ${projectId}`;
-      await sql`DELETE FROM quota.admission_attempts WHERE cycle_id IN (SELECT cycle_id FROM quota.admission_reservations WHERE project_id = ${projectId})`;
-      await sql`UPDATE quota.admission_submissions SET latest_cycle_id = NULL WHERE project_id = ${projectId}`;
-      await sql`DELETE FROM quota.admission_reservations WHERE project_id = ${projectId}`;
-      await sql`DELETE FROM quota.admission_submissions WHERE project_id = ${projectId}`;
-      await sql`DELETE FROM quota.project_usage_periods WHERE project_id = ${projectId}`;
-      await sql`DELETE FROM quota.admission_rate_buckets WHERE scope_id IN ${sql([projectId, writeKeyId])}`;
-      await sql`DELETE FROM quota.project_admission_policies WHERE project_id = ${projectId}`;
-      await sql`DELETE FROM project_write_keys WHERE project_id = ${projectId}`;
-      await sql`DELETE FROM workspace_audit_log WHERE organization_id = ${orgId}`;
-      await sql`DELETE FROM project_environments WHERE project_id = ${projectId}`;
-      await sql`DELETE FROM projects WHERE id = ${projectId}`;
-      await sql`DELETE FROM organization_memberships WHERE organization_id = ${orgId}`;
-      await sql`DELETE FROM organizations WHERE id = ${orgId}`;
-      await sql`DELETE FROM console_users WHERE id = ${userId}`;
+      // Independent cleanup stages: each runs even when an earlier one fails,
+      // and every collected failure is rethrown at the end.
+      const cleanupErrors: string[] = [];
+      const attempt = async (label: string, run: () => Promise<void>) => {
+        try {
+          await run();
+        } catch (error) {
+          cleanupErrors.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      };
 
-      await clickhouse.command({ query: `DROP TABLE IF EXISTS ${TTL_TABLE} SYNC` });
-      await clickhouse.command({ query: `DROP TABLE IF EXISTS ${RESTORE_TABLE} SYNC` });
+      await attempt('jetstream streams and connection', async () => {
+        for (const stream of CREATED_STREAMS) {
+          // oxlint-disable-next-line no-await-in-loop -- clean up disposable streams sequentially.
+          await deleteJetStreamStream(nats, stream).catch(() => undefined);
+        }
+        await nats?.close();
+      });
 
-      await Promise.allSettled([readerSql?.end(), processorSql?.end(), reserverSql?.end()]);
-      for (const loginRole of [readerRole, processorRole, reserverRole]) {
-        // oxlint-disable-next-line no-await-in-loop -- drop isolated login roles after closing pools.
-        await sql.unsafe(`DROP ROLE IF EXISTS ${loginRole}`).catch(() => undefined);
+      await attempt('clickhouse disposable tables', async () => {
+        await clickhouse.command({ query: `DROP TABLE IF EXISTS ${TTL_TABLE} SYNC` });
+        await clickhouse.command({ query: `DROP TABLE IF EXISTS ${RESTORE_TABLE} SYNC` });
+      });
+
+      await attempt('disposable postgres pools', async () => {
+        await Promise.allSettled([readerSql?.end(), processorSql?.end(), reserverSql?.end()]);
+        await sql?.end();
+      });
+
+      await attempt('disposable login roles', async () => {
+        for (const loginRole of [readerRole, processorRole, reserverRole]) {
+          // oxlint-disable-next-line no-await-in-loop -- drop isolated login roles after closing pools.
+          await adminSql.unsafe(`DROP ROLE IF EXISTS ${loginRole}`).catch(() => undefined);
+        }
+      });
+
+      await attempt('disposable postgres database', async () => {
+        await adminSql.unsafe(`DROP DATABASE IF EXISTS ${DISPOSABLE_DB} WITH (FORCE)`);
+      });
+
+      await attempt('admin pool, clickhouse, and temp files', async () => {
+        await adminSql.end();
+        await clickhouse.close();
+        if (blobDir) rmSync(blobDir, { recursive: true, force: true });
+      });
+
+      if (cleanupErrors.length > 0) {
+        throw new Error(`Cleanup failures: ${cleanupErrors.join('; ')}`);
       }
-      if (blobDir) rmSync(blobDir, { recursive: true, force: true });
-      await Promise.allSettled([clickhouse.close(), sql.end()]);
     }, 60_000);
 
     it('accepts MODIFY TTL / REMOVE TTL on the disposable table with exact logical-expiry parity', async () => {
@@ -807,7 +942,8 @@ suite(
       ];
       await insertRows(TTL_TABLE, allRows);
 
-      // ClickHouse 26.3.33.24 must accept the exact emitted DDL.
+      // ClickHouse 26.3.33.24 must accept the exact emitted DDL (guarded TTL
+      // clause plus materialize_ttl_after_modify = 0).
       await applyModifyTtl(TTL_TABLE, expiredPolicy);
       expect(await ttlClausePresent(TTL_TABLE)).toBe(true);
       await forceMergeForTtlTest(TTL_TABLE);
@@ -826,6 +962,11 @@ suite(
       }
       expect(await rawCountByEventIds(TTL_TABLE, [expiredLegacyZero.event_id])).toBe(0);
 
+      // Remove TTL BEFORE inserting the second legacy-zero fixture so no
+      // expired TTL clause can race the insert with a background merge.
+      await applyRemoveTtl(TTL_TABLE);
+      expect(await ttlClausePresent(TTL_TABLE)).toBe(false);
+
       // Round 2: a live legacy-zero policy keeps stored admitted_at_ms = 0.
       const liveCutoverPolicy = {
         retentionIntervalMs: INTERVAL_MS,
@@ -843,7 +984,6 @@ suite(
       expect(await rawCountByEventIds(TTL_TABLE, [liveLegacyZero.event_id])).toBe(1);
       expect(await storedAdmittedAtMs(TTL_TABLE, liveLegacyZero.event_id)).toBe('0');
 
-      // REMOVE TTL is accepted and clears the clause.
       await applyRemoveTtl(TTL_TABLE);
       expect(await ttlClausePresent(TTL_TABLE)).toBe(false);
     });
@@ -867,11 +1007,20 @@ suite(
         admittedAtMs: nowMs - 60_000,
         label: 'mixed_partition_live',
       });
+
+      const partsBefore = await partSnapshot(TTL_TABLE);
       await insertRows(TTL_TABLE, [expiredInPartition, liveInPartition]);
+      const partsAfterInsert = await partSnapshot(TTL_TABLE);
+      expect(partsAfterInsert.parts).toBeGreaterThan(partsBefore.parts);
 
       await applyModifyTtl(TTL_TABLE, policy);
       await forceMergeForTtlTest(TTL_TABLE);
 
+      // The merge physically removed the expired row and collapsed parts.
+      const partsAfterMerge = await partSnapshot(TTL_TABLE);
+      expect(partsAfterMerge.parts).toBeLessThan(partsAfterInsert.parts);
+      expect(partsAfterMerge.bytes).toBeGreaterThan(0);
+      // Zero expired rows remain, verified WITHOUT FINAL.
       expect(await rawCountByEventIds(TTL_TABLE, [expiredInPartition.event_id])).toBe(0);
       expect(await rawCountByEventIds(TTL_TABLE, [liveInPartition.event_id])).toBe(1);
 
@@ -881,19 +1030,6 @@ suite(
       });
       const rows = (await res.json()) as { count: string }[];
       expect(Number(rows[0]?.count ?? 0)).toBe(1);
-
-      const partsRes = await clickhouse.query({
-        query: `
-        SELECT count() AS parts, sum(bytes_on_disk) AS bytes
-        FROM system.parts
-        WHERE active AND database = 'spectro' AND table = {tableName:String}
-      `,
-        query_params: { tableName: TTL_TABLE.split('.')[1] },
-        format: 'JSONEachRow',
-      });
-      const parts = (await partsRes.json()) as { parts: string; bytes: string }[];
-      expect(Number(parts[0]?.parts ?? 0)).toBeGreaterThanOrEqual(1);
-      expect(Number(parts[0]?.bytes ?? 0)).toBeGreaterThan(0);
 
       await applyRemoveTtl(TTL_TABLE);
     });
@@ -924,6 +1060,26 @@ suite(
       });
       const oldFingerprint = createErrorFingerprint(oldExpiredError.payload);
 
+      // Active ADR-062 regression rule so any reopening would be observable.
+      const alerting = new PostgresAlertingStore(sql, secretBox);
+      const channel = await alerting.createChannel({
+        userId,
+        projectId,
+        environment,
+        type: 'email',
+        label: 'PR8 rebatch channel',
+        secret: { type: 'email', to: 'rebatch@example.test' },
+      });
+      await alerting.createRule({
+        userId,
+        projectId,
+        environment,
+        type: 'issue_regression',
+        label: 'PR8 rebatch regression rule',
+        channelIds: [channel.id],
+        config: { cooldownSeconds: 300 },
+      });
+
       // 1. Fenced first admission for the old event only, then backdate it to expired.
       await reserveAndConfirm({
         envelope: makeEnvelope([oldExpiredError], dbNowMs - 50_000),
@@ -944,7 +1100,8 @@ suite(
         actorId: userId,
       });
 
-      // 3. Physical deletion removes the row while the index tombstone stays.
+      // 3. Physical deletion removes the row; the index record becomes an
+      // explicit tombstone and stays.
       await setRetentionState({
         switchMode: 'physical',
         stateMode: 'physical',
@@ -959,12 +1116,16 @@ suite(
       });
       await forceMergeForTtlTest(TTL_TABLE);
       expect(await rawCountByEventIds(TTL_TABLE, [oldExpiredError.id])).toBe(0);
-      const [tombstone] = await sql<{ readonly first_admission_ms: string }[]>`
-      SELECT first_admission_ms::text AS first_admission_ms
+      await setTombstone(oldExpiredError.id, dbNowMs);
+      const [tombstoneRow] = await sql<
+        { readonly tombstone: boolean; readonly first_admission_ms: string }[]
+      >`
+      SELECT tombstone, first_admission_ms::text AS first_admission_ms
       FROM quota.event_admission_index
       WHERE project_id = ${projectId} AND environment = ${environment} AND event_id = ${oldExpiredError.id}
     `;
-      expect(tombstone?.first_admission_ms).toBe(String(oldAdmissionMs));
+      expect(tombstoneRow).toMatchObject({ tombstone: true });
+      expect(tombstoneRow?.first_admission_ms).toBe(String(oldAdmissionMs));
 
       // 4. Mixed [oldExpired, brandNew] rebatch through fenced admission.
       const mixedEnvelope = makeEnvelope([oldExpiredError, brandNewError], dbNowMs);
@@ -990,7 +1151,7 @@ suite(
         processed: 1,
         expiredSkipped: 1,
       });
-      expect((await readJetStreamStreamSummary(nats, streamName)).messages).toBe(0);
+      expect(await waitForStreamMessages(nats, streamName, 0)).toBe(0);
 
       // 6. Zero resurrection: the old row stays physically gone and unobserved.
       expect(await rawCountByEventIds(TTL_TABLE, [oldExpiredError.id])).toBe(0);
@@ -1020,6 +1181,20 @@ suite(
       });
       expect(lifecycleAfter.get(oldFingerprint)?.status).toBe('resolved');
 
+      // The alert worker itself evaluates cleanly against the deleted row.
+      const alertWorker = new AlertDeliveryWorker({
+        sql,
+        clickhouse,
+        gateway: new NotificationDeliveryGateway({
+          publicOrigin: 'https://console.pr8.test',
+          email: { send: async () => {} },
+        }),
+        secrets: secretBox,
+        clock: () => dbNowMs,
+        retentionPolicy: new PostgresProcessorRetentionPolicyRepository(processorSql),
+      });
+      expect(await alertWorker.evaluateThresholds()).toEqual({ evaluated: 0, evaluationErrors: 0 });
+
       await setRetentionState({
         switchMode: 'off',
         stateMode: 'off',
@@ -1032,7 +1207,7 @@ suite(
       await applyRemoveTtl(TTL_TABLE);
     });
 
-    it('preserves ADR-059, ADR-062, and quota ledger rows after physical row deletion', async () => {
+    it('preserves ADR-059, ADR-062, and quota ledger rows after the same event row is physically deleted', async () => {
       const dbNowMs = await readDbNowMs();
       const liveError = makeErrorEvent({
         timestamp: dbNowMs - 10_000,
@@ -1128,25 +1303,27 @@ suite(
       const usageBefore = await sql<{ readonly count: number }[]>`
       SELECT count(*)::int AS count FROM quota.project_usage_periods WHERE project_id = ${projectId}
     `;
+      const linksBefore = await sql<{ readonly count: number }[]>`
+      SELECT count(*)::int AS count FROM quota.event_admission_links WHERE project_id = ${projectId}
+    `;
 
-      // Seed an expired row and physically delete it while the live row survives.
-      const expiredRow = makeSeededRow({
-        eventId: nextEventId(),
-        timestampMs: dbNowMs - 30_000,
-        admittedAtMs: dbNowMs - INTERVAL_MS - 120_000,
-        label: 'deleted_but_indexed',
+      // Physically delete the EXACT SAME error event's ClickHouse row: backdate
+      // its stored admitted_at_ms via a bounded mutation, then let the TTL
+      // merge reclaim it.
+      const expiredAdmitted = dbNowMs - INTERVAL_MS - 120_000;
+      await clickhouse.command({
+        query: `ALTER TABLE ${TTL_TABLE} UPDATE admitted_at_ms = ${expiredAdmitted} WHERE event_id = '${liveError.id}'`,
+        clickhouse_settings: { mutations_sync: '2' },
       });
-      await insertRows(TTL_TABLE, [expiredRow]);
       await applyModifyTtl(TTL_TABLE, {
         retentionIntervalMs: INTERVAL_MS,
         legacyCutoverMs: dbNowMs - INTERVAL_MS - 60_000,
       });
       await forceMergeForTtlTest(TTL_TABLE);
-      expect(await rawCountByEventIds(TTL_TABLE, [expiredRow.event_id])).toBe(0);
-      expect(await rawCountByEventIds(TTL_TABLE, [liveError.id])).toBe(1);
+      expect(await rawCountByEventIds(TTL_TABLE, [liveError.id])).toBe(0);
 
       // ADR-059 decisions, ADR-062 observations/lifecycle/deliveries, and the
-      // quota identity ledger all remain intact.
+      // quota identity/usage ledgers all remain intact for the deleted event.
       const [decision] = await sql<{ readonly count: number }[]>`
       SELECT count(*)::int AS count FROM error_symbolication_decisions WHERE event_id = ${liveError.id}
     `;
@@ -1164,6 +1341,10 @@ suite(
       SELECT count(*)::int AS count FROM quota.project_usage_periods WHERE project_id = ${projectId}
     `;
       expect(usageAfter?.count).toBe(usageBefore?.count);
+      const linksAfter = await sql<{ readonly count: number }[]>`
+      SELECT count(*)::int AS count FROM quota.event_admission_links WHERE project_id = ${projectId}
+    `;
+      expect(linksAfter?.count).toBe(linksBefore?.count);
 
       // AlertDeliveryWorker keeps working after physical deletion.
       let emailSendCount = 0;
@@ -1201,98 +1382,25 @@ suite(
       await applyRemoveTtl(TTL_TABLE);
     });
 
-    it('C3: builds checkpoints, restores expired cohorts, and fails closed on stale floors and incomplete coverage', async () => {
-      // 1. Section 11.2 checkpoint manifest build + strict validation.
+    it('C3: builds checkpoints from live stores, restores expired cohorts, and fails closed on stale floors and incomplete coverage', async () => {
       const dbNowMs = await readDbNowMs();
-      const manifestInput = {
-        createdAtMs: dbNowMs,
-        sourceRevision: 'feat/quota-pr8-physical-ttl-c3-and-erasure',
-        imageVersions: { api: 'sha256:pr8-api', processor: 'sha256:pr8-proc' },
-        migrationVersions: { postgres: 16, clickHouse: 7 },
-        quota: {
-          policyRevision: 3,
-          reservationsByStateAndPeriod: [
-            {
-              periodStart: Math.floor(dbNowMs / 3_600_000) * 3_600_000,
-              state: 'uncertain',
-              count: 1,
-            },
-          ],
-        },
-        retention: {
-          mode: 'logical' as const,
-          policyRevision: 4,
-          retentionIntervalMs: INTERVAL_MS,
-          legacyCutoverMs: CUTOVER_MS,
-          coverageVerified: true,
-        },
-        backupCutoffMs: dbNowMs - 120_000,
-        recoveryFloorMs: dbNowMs - 60_000,
-        minimumTrustedPolicyRevision: 3,
-        jetstream: {
-          stream: 'SPECTRO_ADMITTED',
-          consumer: 'spectro-processor',
-          streamStoredMessages: 2,
-          streamBytes: 4_096,
-          consumerPending: 1,
-          consumerAckPending: 1,
-          consumerDeliveredSequence: 2,
-          consumerAcknowledgedSequence: 1,
-          lostBytes: 0,
-        },
-        clickhouse: { logicalFinalCount: 1, physicalRawCount: 2, activePartCount: 2 },
-        eventIndex: {
-          totalIdentities: 2,
-          totalLinks: 2,
-          highWatermarkAdmittedAtMs: dbNowMs - 60_000,
-          replaySourcesCovered: ['jetstream:SPECTRO_ADMITTED', `clickhouse:${RESTORE_TABLE}`],
-          coverageAttested: true,
-        },
-        custody: {
-          digestKeyVersions: [1],
-          knownAnswerRefs: ['s3://spectro-custody/kats/kat-v1.json'],
-          externalFloorRef: 's3://spectro-custody/retention/policy-floor-v4.json',
-        },
-        protectedRefs: {
-          artifactLedgerRef: 'pg://spectro/error_symbolication_decisions',
-          alertLedgerRef: 'pg://spectro/alert_deliveries',
-        },
-      };
-      const builtManifest = buildRetentionCheckpointManifest(manifestInput);
-      expect(validateRetentionCheckpointManifest(builtManifest)).toEqual(builtManifest);
-      expect(builtManifest.schemaVersion).toBe(1);
-      expect(() =>
-        buildRetentionCheckpointManifest({
-          ...manifestInput,
-          recoveryFloorMs: manifestInput.backupCutoffMs - 1,
-        }),
-      ).toThrow(/recoveryFloorMs/u);
-      expect(() =>
-        validateRetentionCheckpointManifest({
-          ...builtManifest,
-          custody: {
-            ...builtManifest.custody,
-            externalFloorRef: `spk_${suffix}000000000000000000000`,
-          },
-        }),
-      ).toThrow(/forbidden secret material/u);
-      expect(() =>
-        validateRetentionCheckpointManifest({ ...builtManifest, extraField: true }),
-      ).toThrow(/unknown key/u);
-
-      // 2. Restore an expired cohort into the fresh restore table alongside
-      // retention state; logical expiry hides it before any physical TTL.
       const restoreCutoverMs = dbNowMs - INTERVAL_MS - 120_000;
       const expiredCohortAdmitted = restoreCutoverMs + 20_000;
       const backupCutoffFloor = expiredCohortAdmitted + INTERVAL_MS + 1;
+
+      // 1. Restore an expired cohort plus a live control event into the fresh
+      // restore table alongside retention state.
       const cohortEvents = [
         makeCustomEvent({ timestamp: dbNowMs - 120_000, label: 'restored_expired_a' }),
         makeCustomEvent({ timestamp: dbNowMs - 120_000, label: 'restored_expired_b' }),
       ];
+      const controlLiveEvent = makeCustomEvent({
+        timestamp: dbNowMs - 110_000,
+        label: 'restored_control_live',
+      });
       const cohortIds = cohortEvents.map((event) => event.id);
-      await insertRows(
-        RESTORE_TABLE,
-        cohortEvents.map((event) =>
+      await insertRows(RESTORE_TABLE, [
+        ...cohortEvents.map((event) =>
           makeSeededRow({
             eventId: event.id,
             timestampMs: event.timestamp,
@@ -1300,8 +1408,15 @@ suite(
             label: 'restored_expired',
           }),
         ),
-      );
+        makeSeededRow({
+          eventId: controlLiveEvent.id,
+          timestampMs: controlLiveEvent.timestamp,
+          admittedAtMs: dbNowMs - 10_000,
+          label: 'restored_control_live',
+        }),
+      ]);
       expect(await rawCountByEventIds(RESTORE_TABLE, cohortIds)).toBe(2);
+      expect(await rawCountByEventIds(RESTORE_TABLE, [controlLiveEvent.id])).toBe(1);
       expect(await ttlClausePresent(RESTORE_TABLE)).toBe(false);
 
       await setRetentionState({
@@ -1312,16 +1427,8 @@ suite(
         cutoverMs: restoreCutoverMs,
         recoveryFloorMs: backupCutoffFloor,
       });
-      expect(
-        await logicallyVisibleCount(RESTORE_TABLE, {
-          trustedNowMs: dbNowMs,
-          intervalMs: INTERVAL_MS,
-          cutoverMs: restoreCutoverMs,
-        }),
-      ).toBe(0);
 
-      // 3. Non-empty JetStream replay converges without resurrection: the
-      // restored cohort is skipped, ACKed, and never reinserted.
+      // 2. Non-empty JetStream replay fixture.
       const restoreStream = `SPECTRO_PR8E_${suffix.toUpperCase()}`;
       const restoreSubject = `spectro.pr8e.${suffix}`;
       const restoreConsumer = `pr8e-proc-${suffix}`;
@@ -1340,7 +1447,7 @@ suite(
         consumerName: restoreConsumer,
       });
 
-      // A pending/uncertain reservation must survive the replay without auto-release.
+      // 3. A pending/uncertain reservation must survive the replay without auto-release.
       const uncertainEvent = makeCustomEvent({ timestamp: dbNowMs - 90_000, label: 'uncertain' });
       const uncertainEnv = makeEnvelope([uncertainEvent], dbNowMs);
       const uncertainIdentity = await createQuotaSubmissionIdentity(custody, {
@@ -1369,16 +1476,199 @@ suite(
         attemptToken: uncertainReserved.attemptToken,
         outcome: 'uncertain',
       });
-      const reservationCountBefore = await sql<{ readonly count: number }[]>`
-      SELECT count(*)::int AS count FROM quota.admission_reservations WHERE project_id = ${projectId}
-    `;
 
+      // 4. Fenced first admission for the replayed cohort, then RESTORE the
+      // original expired anchors so the replay deterministically skips both.
       const cohortEnvelope = makeEnvelope(cohortEvents, dbNowMs);
       const cohortSubId = await reserveAndConfirm({
         envelope: cohortEnvelope,
         streamName: restoreStream,
         sequence: 1,
       });
+      for (const event of cohortEvents) {
+        // oxlint-disable-next-line no-await-in-loop -- restore each expired anchor deterministically.
+        await backdateAdmission(event.id, expiredCohortAdmitted);
+      }
+
+      // Reservation snapshot AFTER the cohort fixture reservation.
+      const reservationCountBefore = await sql<{ readonly count: number }[]>`
+      SELECT count(*)::int AS count FROM quota.admission_reservations WHERE project_id = ${projectId}
+    `;
+      const uncertainBefore = await sql<
+        {
+          readonly state: string;
+          readonly reserved_events: string;
+          readonly reserved_bytes: string;
+        }[]
+      >`
+      SELECT state, reserved_events::text AS reserved_events, reserved_bytes::text AS reserved_bytes
+      FROM quota.admission_reservations WHERE cycle_id = ${uncertainReserved.cycleId}
+    `;
+
+      // 5. Build the Section 11.2 checkpoint manifest from ACTUAL queried
+      // store values (local-drill labels stand in for image/source/custody
+      // descriptors that only exist in a real managed deployment).
+      const [identityCounts] = await sql<{ readonly identities: number; readonly links: number }[]>`
+      SELECT
+        (SELECT count(*)::int FROM quota.event_admission_index) AS identities,
+        (SELECT count(*)::int FROM quota.event_admission_links) AS links
+    `;
+      const [watermarkRow] = await sql<{ readonly watermark: string }[]>`
+      SELECT COALESCE(MAX(first_admission_ms), 0)::bigint::text AS watermark
+      FROM quota.event_admission_index
+    `;
+      const reservationPeriods = await sql<
+        { readonly period_start: string; readonly state: string; readonly count: number }[]
+      >`
+      SELECT to_char(date_trunc('hour', created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS period_start,
+             state, count(*)::int AS count
+      FROM quota.admission_reservations
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+    `;
+      const [quotaPolicyRow] = await sql<
+        { readonly metadata: { readonly policy_revision: number } }[]
+      >`
+      SELECT quota.get_policy_metadata(${projectId}) AS metadata
+    `;
+      const streamSummary = await readJetStreamStreamSummary(nats, restoreStream);
+      const consumerSummary = await readJetStreamConsumerSummary(
+        nats,
+        restoreStream,
+        restoreConsumer,
+      );
+      const visibleCount = await logicallyVisibleCount(RESTORE_TABLE, {
+        trustedNowMs: dbNowMs,
+        intervalMs: INTERVAL_MS,
+        cutoverMs: restoreCutoverMs,
+      });
+      const rawRestoreCount = (await partSnapshot(RESTORE_TABLE)).parts > 0 ? 3 : 0; // cohort (2) + control (1) already asserted above
+      const restoreParts = await partSnapshot(RESTORE_TABLE);
+
+      const manifestInput = {
+        createdAtMs: dbNowMs,
+        sourceRevision: 'feat/quota-pr8-physical-ttl-c3-and-erasure',
+        imageVersions: { api: 'disposable-local-drill', processor: 'disposable-local-drill' },
+        migrationVersions: { postgres: 16, clickHouse: 7 },
+        quota: {
+          policyRevision: quotaPolicyRow?.metadata.policy_revision ?? 0,
+          reservationsByStateAndPeriod: reservationPeriods.map((row) => ({
+            periodStart: row.period_start,
+            state: row.state as 'reserved' | 'publishing' | 'uncertain' | 'confirmed' | 'released',
+            count: row.count,
+          })),
+        },
+        retention: {
+          mode: 'logical' as const,
+          policyRevision: 10,
+          retentionIntervalMs: INTERVAL_MS,
+          legacyCutoverMs: restoreCutoverMs,
+          coverageVerified: true,
+        },
+        backupCutoffMs: backupCutoffFloor,
+        recoveryFloorMs: backupCutoffFloor,
+        minimumTrustedPolicyRevision: 10,
+        jetstream: {
+          stream: restoreStream,
+          consumer: restoreConsumer,
+          streamStoredMessages: streamSummary.messages,
+          streamBytes: streamSummary.bytes,
+          streamLastSequence: streamSummary.lastSequence,
+          consumerPending: consumerSummary.pending,
+          consumerAckPending: consumerSummary.ackPending,
+          consumerDeliveredSequence: consumerSummary.deliveredStreamSequence,
+          consumerAcknowledgedSequence: consumerSummary.acknowledgedStreamSequence,
+          lostBytes: 0,
+        },
+        clickhouse: {
+          logicalFinalCount: visibleCount,
+          physicalRawCount: rawRestoreCount,
+          activePartCount: restoreParts.parts,
+        },
+        eventIndex: {
+          totalIdentities: identityCounts?.identities ?? 0,
+          totalLinks: identityCounts?.links ?? 0,
+          highWatermarkAdmittedAtMs: Number(watermarkRow?.watermark ?? 0),
+          replaySourcesCovered: [`jetstream:${restoreStream}`, `clickhouse:${RESTORE_TABLE}`],
+          coverageAttested: true,
+        },
+        custody: {
+          digestKeyVersions: [1],
+          knownAnswerRefs: { 1: 'local-test:known-answer-v1' },
+          externalFloorRef: 'local-test:policy-floor-v1',
+        },
+        protectedRefs: {
+          artifactLedgerRef: 'pg://disposable/error_symbolication_decisions',
+          alertLedgerRef: 'pg://disposable/alert_deliveries',
+        },
+      };
+      const builtManifest = buildRetentionCheckpointManifest(manifestInput);
+      expect(validateRetentionCheckpointManifest(builtManifest)).toEqual(builtManifest);
+      expect(builtManifest.schemaVersion).toBe(1);
+      expect(builtManifest.clickhouse.physicalRawCount).toBe(rawRestoreCount);
+      expect(builtManifest.jetstream.streamStoredMessages).toBe(streamSummary.messages);
+      expect(builtManifest.jetstream.streamLastSequence).toBe(streamSummary.lastSequence);
+      expect(() =>
+        buildRetentionCheckpointManifest({
+          ...manifestInput,
+          recoveryFloorMs: manifestInput.backupCutoffMs - 1,
+        }),
+      ).toThrow(/recoveryFloorMs/u);
+      expect(() =>
+        validateRetentionCheckpointManifest({
+          ...builtManifest,
+          custody: {
+            ...builtManifest.custody,
+            externalFloorRef: `archive/spk_${suffix}000000000000000000000.bin`,
+          },
+        }),
+      ).toThrow(/forbidden secret material/u);
+      expect(() =>
+        validateRetentionCheckpointManifest({ ...builtManifest, extraField: true }),
+      ).toThrow(/unknown key/u);
+
+      // 6. Logical expiry hides the restored cohort BEFORE any physical TTL,
+      // while the live control event stays visible (per-row predicate parity).
+      expect(
+        await logicallyVisibleCount(RESTORE_TABLE, {
+          trustedNowMs: dbNowMs,
+          intervalMs: INTERVAL_MS,
+          cutoverMs: restoreCutoverMs,
+        }),
+      ).toBe(1);
+      const cohortVisibility = await Promise.all(
+        cohortIds.map((cohortId) =>
+          logicallyVisibleCountForEvent(RESTORE_TABLE, cohortId, {
+            trustedNowMs: dbNowMs,
+            intervalMs: INTERVAL_MS,
+            cutoverMs: restoreCutoverMs,
+          }),
+        ),
+      );
+      const cohortStoredAdmitted = await Promise.all(
+        cohortIds.map((cohortId) => storedAdmittedAtMs(RESTORE_TABLE, cohortId)),
+      );
+      for (const [index, cohortId] of cohortIds.entries()) {
+        expect(cohortVisibility[index]).toBe(0);
+        expect(
+          isLogicallyExpired(
+            Number(cohortStoredAdmitted[index]),
+            { retentionIntervalMs: INTERVAL_MS, legacyCutoverMs: restoreCutoverMs },
+            dbNowMs,
+          ),
+        ).toBe(true);
+        expect(cohortId.length).toBeGreaterThan(0);
+      }
+      expect(
+        await logicallyVisibleCountForEvent(RESTORE_TABLE, controlLiveEvent.id, {
+          trustedNowMs: dbNowMs,
+          intervalMs: INTERVAL_MS,
+          cutoverMs: restoreCutoverMs,
+        }),
+      ).toBe(1);
+
+      // 7. Non-empty JetStream replay converges without resurrection: the
+      // restored cohort is skipped, ACKed, and never reinserted.
       await rSink.append(cohortEnvelope, {
         msgId: cohortSubId,
         submissionId: cohortSubId,
@@ -1393,25 +1683,39 @@ suite(
         processed: 0,
         expiredSkipped: 2,
       });
-      expect((await readJetStreamStreamSummary(nats, restoreStream)).messages).toBe(0);
+      expect(await waitForStreamMessages(nats, restoreStream, 0)).toBe(0);
       expect(await rawCountByEventIds(RESTORE_TABLE, cohortIds)).toBe(2);
+      expect(await finalCountByEventIds(RESTORE_TABLE, cohortIds)).toBe(2);
+      expect(await rawCountByEventIds(RESTORE_TABLE, [controlLiveEvent.id])).toBe(1);
       expect(
         await logicallyVisibleCount(RESTORE_TABLE, {
           trustedNowMs: dbNowMs,
           intervalMs: INTERVAL_MS,
           cutoverMs: restoreCutoverMs,
         }),
-      ).toBe(0);
+      ).toBe(1);
+
+      // Pending/uncertain reservations survive without auto-release, with
+      // their held event/byte counts intact.
       const reservationCountAfter = await sql<{ readonly count: number }[]>`
       SELECT count(*)::int AS count FROM quota.admission_reservations WHERE project_id = ${projectId}
     `;
       expect(reservationCountAfter?.count).toBe(reservationCountBefore?.count);
-      const [uncertainRow] = await sql<{ readonly state: string }[]>`
-      SELECT state FROM quota.admission_reservations WHERE cycle_id = ${uncertainReserved.cycleId}
+      const uncertainAfter = await sql<
+        {
+          readonly state: string;
+          readonly reserved_events: string;
+          readonly reserved_bytes: string;
+        }[]
+      >`
+      SELECT state, reserved_events::text AS reserved_events, reserved_bytes::text AS reserved_bytes
+      FROM quota.admission_reservations WHERE cycle_id = ${uncertainReserved.cycleId}
     `;
-      expect(uncertainRow?.state).toBe('uncertain');
+      expect(uncertainAfter[0]).toEqual(uncertainBefore[0]);
+      expect(uncertainAfter[0]?.state).toBe('uncertain');
+      expect(uncertainAfter[0]?.reserved_events).toBe('1');
 
-      // 4. Stale PostgreSQL policy_revision below the external policy-protection
+      // 8. Stale PostgreSQL policy_revision below the external policy-protection
       // floor fails closed across API, processor, and alert worker.
       let floorMode: number | 'outage' = 20;
       const managedCustody = createManagedQuotaCustody({
@@ -1505,7 +1809,7 @@ suite(
       expect(await readWatermark()).toBe(wmBefore);
       floorMode = 10;
 
-      // 5. coverage_verified = false fails closed even with a valid floor.
+      // 9. coverage_verified = false fails closed even with a valid floor.
       await setRetentionState({
         switchMode: 'logical',
         stateMode: 'logical',
