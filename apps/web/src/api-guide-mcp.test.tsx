@@ -49,15 +49,14 @@ async function mountGuide(): Promise<HTMLElement> {
   return container;
 }
 
-describe('API Guide local MCP config entry', () => {
-  it('is always usable locally with a built-path placeholder and copies the exact config', async () => {
+describe('API Guide MCP config entry', () => {
+  it('renders an npx stdio config for the published alpha package and copies it exactly', async () => {
     vi.mocked(writeClipboard).mockResolvedValue(true);
     const container = await mountGuide();
-    expect(container.textContent).toContain('Local read-only MCP server');
-    expect(container.textContent).toContain('private and not published');
-    expect(container.textContent).toContain('pnpm --filter @spectro/mcp build');
-    expect(container.textContent).toContain('<local-spectro-repo>/packages/mcp/dist/src/cli.js');
-    expect(container.textContent).not.toContain('npx');
+    expect(container.textContent).toContain('Read-only MCP server');
+    expect(container.textContent).toContain('@spectro/mcp@0.1.0-alpha.1');
+    expect(container.textContent).toContain('npx');
+    expect(container.textContent).not.toContain('private and not published');
     const button = [...container.querySelectorAll('button')].find(
       (candidate) => candidate.textContent === 'Copy MCP config',
     );
@@ -73,11 +72,8 @@ describe('API Guide local MCP config entry', () => {
     const parsed = JSON.parse(copied) as {
       mcpServers: { spectro: { command: string; args: string[]; env: Record<string, string> } };
     };
-    expect(parsed.mcpServers.spectro.command).toBe('node');
-    expect(parsed.mcpServers.spectro.args).toEqual([
-      '<local-spectro-repo>/packages/mcp/dist/src/cli.js',
-      'serve',
-    ]);
+    expect(parsed.mcpServers.spectro.command).toBe('npx');
+    expect(parsed.mcpServers.spectro.args).toEqual(['-y', '@spectro/mcp@0.1.0-alpha.1', 'serve']);
     expect(parsed.mcpServers.spectro.env.SPECTRO_API_ORIGIN).toBe(window.location.origin);
     expect(parsed.mcpServers.spectro.env.SPECTRO_API_TOKEN).toBe(
       '<replace-with-telemetry-read-token>',

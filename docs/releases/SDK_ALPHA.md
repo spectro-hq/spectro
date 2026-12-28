@@ -1,6 +1,6 @@
 # SDK alpha release
 
-ADR-055 and ADR-064 cover the five MIT packages. Platform services are not licensed by this release. Protocol/envelope versions remain V1. The synchronized React-adapter candidate is `0.1.0-alpha.1`, with npm tag `alpha`. Nothing here publishes automatically on ordinary commits.
+ADR-055, ADR-063, and ADR-064 cover the six MIT packages (`protocol`, `types`, `core`, `browser`, `react`, and `mcp`). Platform services are not licensed by this release. Protocol/envelope versions remain V1. The synchronized alpha release is `0.1.0-alpha.1`, with npm tag `alpha`. Nothing here publishes automatically on ordinary commits.
 
 ## Prepare and inspect
 
@@ -10,7 +10,7 @@ pnpm verify
 pnpm sdk:verify
 ```
 
-The last command packs protocol, types, core, browser and react with pnpm and inspects the real archives. It installs them in an independent temporary consumer, checks runtime delivery and privacy, runs the repository's TypeScript 7 checker against consumer declarations, validates React SSR and the single-peer dependency graph, and builds a browser application with Vite. It requires npm registry access for external dependencies. Artifacts are in `.local/sdk-release/`; package source and README are MIT, while repository-wide licensing remains open. Review archive listings, standalone browser files, declarations, peers, and package metadata before publishing.
+The last command packs protocol, types, core, browser, react, and mcp with pnpm and inspects the real archives. It installs them in independent temporary consumers, checks runtime delivery and privacy, runs the repository's TypeScript 7 checker against consumer declarations, validates React SSR and the single-peer dependency graph, builds a browser application with Vite, and smoke-tests the `@spectro/mcp` CLI, stdio MCP server, and 14 v1 schemas. It requires npm registry access for external dependencies. Artifacts are in `.local/sdk-release/`; package source and README are MIT, while repository-wide licensing remains open. Review archive listings, standalone browser files, declarations, peers, and package metadata before publishing.
 
 ## Staging and publication approval
 
@@ -30,6 +30,7 @@ npm publish .local/sdk-release/spectro-types-0.1.0-alpha.1.tgz --access public -
 npm publish .local/sdk-release/spectro-core-0.1.0-alpha.1.tgz --access public --tag alpha
 npm publish .local/sdk-release/spectro-browser-0.1.0-alpha.1.tgz --access public --tag alpha
 npm publish .local/sdk-release/spectro-react-0.1.0-alpha.1.tgz --access public --tag alpha
+npm publish .local/sdk-release/spectro-mcp-0.1.0-alpha.1.tgz --access public --tag alpha
 ```
 
 These commands make public, immutable npm releases. Run only after artifact review and explicit release authorization. npm may prompt for browser/2FA approval. Stop on errors; after a partial publication, publish only remaining packages. Do not republish or reuse a version. Verify exact version installation from npm in a fresh customer project before announcing availability.

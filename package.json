@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "sdk:verify": "pnpm --filter @spectro/react... build && node scripts/verify-sdk-release.mjs",
+    "sdk:verify": "pnpm --filter @spectro/react... --filter @spectro/mcp... build && node scripts/verify-sdk-release.mjs && SPECTRO_MCP_PACK_DIR=.local/sdk-release node packages/mcp/scripts/verify-package.mjs",
     "build": "pnpm -r --if-present build",
     "check": "pnpm -r --if-present check",
     "format": "oxfmt .",

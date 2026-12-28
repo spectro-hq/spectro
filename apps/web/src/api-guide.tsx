@@ -194,12 +194,12 @@ export function ApiGuide(): ReactNode {
           <section className="settings-key-panel" aria-labelledby="api-mcp-title">
             <div className="settings-section-heading">
               <div>
-                <h2 id="api-mcp-title">Local read-only MCP server</h2>
+                <h2 id="api-mcp-title">Read-only MCP server</h2>
                 <p>
-                  Copy a stdio MCP client configuration for the locally built CLI. @spectro/mcp is
-                  private and not published; build it with{' '}
-                  <code>pnpm --filter @spectro/mcp build</code> and replace the path placeholder
-                  with your local checkout path.
+                  Copy a stdio MCP client configuration to run{' '}
+                  <code>@spectro/mcp@0.1.0-alpha.1</code> locally with a <code>telemetry:read</code>{' '}
+                  token. The server queries only the read-only Product API routes below and never
+                  connects directly to databases.
                 </p>
               </div>
               <button

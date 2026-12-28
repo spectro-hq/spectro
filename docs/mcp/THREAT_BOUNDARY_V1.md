@@ -106,7 +106,7 @@ Residual risks accepted for v1:
   - `scripts/verify-sdk-release.mjs` packs and verifies only `protocol`, `types`, `core`, and `browser`, asserting each is MIT and enforcing archive allowlists.
   - `.github/workflows/sdk-release.yml` publishes only those four tarballs to the `alpha` tag on manual dispatch from `main`.
   - Do not extend the root `sdk:verify` allowlist or the release workflow to `@spectro/mcp` as part of implementation unless the separate license decision, legal/review approval, a package-specific tarball/independent-consumer verification, and an explicit release workflow update are complete.
-- `packages/mcp` is created with `private: true`, version `0.1.0-private.0`, no `license` field, and no `publishConfig`; no license file, publish workflow, or release is added, and the four-package SDK allowlist/workflow remain unchanged. Local tarball verification in an isolated consumer is performed by `packages/mcp/scripts/verify-package.mjs` without publishing. Production readiness, staging acceptance, final package licensing/legal review, and npm publication remain future gates; the local real-boundary integration test is evidence for this workstream, not promotion approval.
+- On 2026-12-28, the owner authorized MIT licensing and public npm `alpha` publication (`0.1.0-alpha.1`) for `@spectro/mcp` under ADR-063. Local tarball verification in an isolated consumer is performed by `packages/mcp/scripts/verify-package.mjs` (also invoked by `pnpm sdk:verify`) before publication.
 
 ## 10. Explicit non-claims
 

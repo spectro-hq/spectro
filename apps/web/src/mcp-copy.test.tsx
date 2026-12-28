@@ -4,11 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { writeClipboard } from './clipboard.js';
-import {
-  LOCAL_MCP_CLI_PLACEHOLDER,
-  buildInvestigationPrompt,
-  mcpConfigExample,
-} from './mcp-copy.js';
+import { PUBLISHED_MCP_PACKAGE, buildInvestigationPrompt, mcpConfigExample } from './mcp-copy.js';
 import { IssueInvestigationPromptButton } from './mcp-copy-control.js';
 
 vi.mock('./clipboard.js', () => ({
@@ -39,7 +35,7 @@ async function mount(element: ReactNode): Promise<HTMLElement> {
 }
 
 describe('Console MCP copy helpers', () => {
-  it('builds a locally usable stdio config without npx, publication claims, or real tokens', () => {
+  it('builds a stdio npx config for the published alpha package without real tokens', () => {
     const text = mcpConfigExample({ origin: 'https://console.spectro.test' });
     const parsed = JSON.parse(text) as {
       mcpServers: {
@@ -50,20 +46,18 @@ describe('Console MCP copy helpers', () => {
         };
       };
     };
-    expect(parsed.mcpServers.spectro.command).toBe('node');
-    expect(parsed.mcpServers.spectro.args).toEqual([LOCAL_MCP_CLI_PLACEHOLDER, 'serve']);
-    expect(parsed.mcpServers.spectro.args[0]).toBe(
-      '<local-spectro-repo>/packages/mcp/dist/src/cli.js',
-    );
+    expect(parsed.mcpServers.spectro.command).toBe('npx');
+    expect(parsed.mcpServers.spectro.args).toEqual(['-y', PUBLISHED_MCP_PACKAGE, 'serve']);
     expect(parsed.mcpServers.spectro.env.SPECTRO_API_ORIGIN).toBe('https://console.spectro.test');
     expect(parsed.mcpServers.spectro.env.SPECTRO_API_TOKEN).toBe(
       '<replace-with-telemetry-read-token>',
     );
-    expect(text).not.toContain('npx');
     expect(text).not.toMatch(/spk_[A-Za-z0-9_-]{43}/u);
-    expect(
+    const localOverride = JSON.parse(
       mcpConfigExample({ origin: 'https://console.example', cliPath: '/tmp/cli.js' }),
-    ).toContain('/tmp/cli.js');
+    ) as { mcpServers: { spectro: { command: string; args: string[] } } };
+    expect(localOverride.mcpServers.spectro.command).toBe('node');
+    expect(localOverride.mcpServers.spectro.args).toEqual(['/tmp/cli.js', 'serve']);
     expect(mcpConfigExample({ origin: 'https://bad\norigin' })).toContain('<console-origin>');
   });
 

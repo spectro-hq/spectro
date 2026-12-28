@@ -161,7 +161,7 @@ describe('Product API GET client', () => {
     expect([...request.headers.keys()].sort()).toEqual(['accept', 'authorization', 'user-agent']);
     expect(request.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
     expect(request.headers.get('accept')).toBe('application/json');
-    expect(request.headers.get('user-agent')).toMatch(/^@spectro\/mcp\/0\.1\.0-private\.0$/u);
+    expect(request.headers.get('user-agent')).toMatch(/^@spectro\/mcp\/0\.1\.0-alpha\.1$/u);
     expect(request.headers.get('cookie')).toBeNull();
     expect(request.url.href).not.toContain(TOKEN);
   });
