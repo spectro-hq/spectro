@@ -26,6 +26,7 @@ export type FencedQuotaAdmissionResult =
       readonly cycleId?: number;
       readonly duplicate: boolean;
       readonly accountingConfirmed: boolean;
+      readonly wouldReject?: QuotaRejectionDetail;
     }
   | ({ readonly status: 'rate_limited' } & QuotaRejectionDetail)
   | { readonly status: 'admission_in_progress'; readonly retryAfter: number }
@@ -50,6 +51,11 @@ export interface QuotaAccountingFailureNotice {
   readonly fence: number;
 }
 
+export interface QuotaWouldRejectNotice extends QuotaRejectionDetail {
+  readonly projectId: string;
+  readonly environment: string;
+}
+
 export interface FencedQuotaAdmissionOptions {
   readonly custody: QuotaDigestKeyCustody;
   readonly quotaAdmission: QuotaAdmissionPort;
@@ -60,6 +66,7 @@ export interface FencedQuotaAdmissionOptions {
   readonly minRemainingLeaseMs?: number;
   readonly monotonicNow?: () => number;
   readonly onAccountingFailure?: (notice: QuotaAccountingFailureNotice) => void;
+  readonly onWouldReject?: (notice: QuotaWouldRejectNotice) => void;
 }
 
 export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHandler {
@@ -71,6 +78,7 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
   readonly #minRemainingLeaseMs: number;
   readonly #monotonicNow: () => number;
   readonly #onAccountingFailure: ((notice: QuotaAccountingFailureNotice) => void) | undefined;
+  readonly #onWouldReject: ((notice: QuotaWouldRejectNotice) => void) | undefined;
 
   constructor(options: FencedQuotaAdmissionOptions) {
     const leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
@@ -113,11 +121,20 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
     this.#minRemainingLeaseMs = minRemainingLeaseMs;
     this.#monotonicNow = options.monotonicNow ?? (() => performance.now());
     this.#onAccountingFailure = options.onAccountingFailure;
+    this.#onWouldReject = options.onWouldReject;
   }
 
   #notifyAccountingFailure(notice: QuotaAccountingFailureNotice): void {
     try {
       this.#onAccountingFailure?.(notice);
+    } catch {
+      // Diagnostic hooks must never alter the HTTP admission decision.
+    }
+  }
+
+  #notifyWouldReject(notice: QuotaWouldRejectNotice): void {
+    try {
+      this.#onWouldReject?.(notice);
     } catch {
       // Diagnostic hooks must never alter the HTTP admission decision.
     }
@@ -190,6 +207,15 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
         return { status: reservation.status };
       case 'reserved':
         break;
+    }
+
+    const wouldReject = reservation.wouldReject;
+    if (wouldReject !== undefined) {
+      this.#notifyWouldReject({
+        projectId: request.projectId,
+        environment: request.environment,
+        ...wouldReject,
+      });
     }
 
     // Bound remaining lease with local monotonic elapsed time since reserve()
@@ -279,6 +305,7 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
       cycleId: reservation.cycleId,
       duplicate: false,
       accountingConfirmed,
+      ...(wouldReject === undefined ? {} : { wouldReject }),
     };
   }
 }

@@ -687,4 +687,90 @@ describe('createIngestApp optional quotaAdmission wiring', () => {
     expect(accepted.statusCode).toBe(202);
     expect(accepted.json()).toEqual({ accepted: 1 });
   });
+
+  it('propagates shadow wouldReject notices without returning 429 and emits bounded redacted logs', async () => {
+    const reserve = vi.fn<QuotaAdmissionPort['reserve']>(async () => ({
+      status: 'reserved',
+      cycleId: 21,
+      fence: 1,
+      attemptToken: TOKEN,
+      leaseExpiresAtMs: Date.now() + 60_000,
+      candidateMs: 1_789_368_124_000,
+      periodMs: 1_788_220_800_000,
+      mode: 'shadow',
+      takeover: false,
+      wouldReject: {
+        retryAfter: 12,
+        scope: 'project',
+        window: 'burst',
+        resource: 'events',
+      },
+    }));
+    const finishAttempt = vi.fn<QuotaAdmissionPort['finishAttempt']>(async () => ({
+      status: 'confirmed',
+      cycleId: 21,
+      fence: 1,
+    }));
+    const publish = vi.fn<FencedAdmissionPublisher['publish']>(async () => ({
+      stream: 'SPECTRO_ADMITTED',
+      sequence: 77,
+      duplicate: false,
+    }));
+    const notices: Record<string, unknown>[] = [];
+    const coordinator = new FencedQuotaAdmissionCoordinator({
+      custody,
+      quotaAdmission: { reserve, finishAttempt },
+      publisher: { publish },
+      onWouldReject: (notice) => {
+        notices.push({ ...notice });
+        throw new Error('shadow-hook-failure-must-be-ignored');
+      },
+    });
+    const logLines: string[] = [];
+    const app = createIngestApp({
+      writeKeyAuthorizer: {
+        authorize: async () => ({
+          writeKeyId: 'key_checkout_prod',
+          projectId: 'prj_checkout',
+          environment: 'production',
+          allowedOrigins: [],
+        }),
+      },
+      quotaAdmission: coordinator,
+      logger: {
+        level: 'info',
+        stream: {
+          write(chunk: string) {
+            logLines.push(chunk);
+          },
+        },
+      },
+    });
+    apps.push(app);
+
+    const rawKey = `spk_${'S'.repeat(43)}`;
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/envelope',
+      headers: { 'x-spectro-key': rawKey },
+      payload: envelope,
+    });
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toEqual({ accepted: 1 });
+    expect(notices).toEqual([
+      {
+        projectId: 'prj_checkout',
+        environment: 'production',
+        retryAfter: 12,
+        scope: 'project',
+        window: 'burst',
+        resource: 'events',
+      },
+    ]);
+    const joinedLogs = logLines.join('');
+    expect(joinedLogs).toContain('"code":"would_reject"');
+    expect(joinedLogs).toContain('"projectId":"prj_checkout"');
+    expect(joinedLogs).not.toContain(rawKey);
+    expect(joinedLogs).not.toContain('fenced_unit_test');
+  });
 });

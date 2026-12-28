@@ -19,6 +19,7 @@ import {
   resolveProcessorSymbolicationConfig,
 } from './config.js';
 import { AlertDeliveryWorker } from './alert-worker.js';
+import { PostgresEventAdmissionRepository } from './event-admission.js';
 import { EventProcessor } from './processor.js';
 import { runProcessorServiceLoops } from './orchestration.js';
 import { PostgresIssueOccurrenceObserver } from './regression.js';
@@ -34,9 +35,6 @@ const natsServers = process.env.SPECTRO_NATS_URL ?? 'nats://localhost:4222';
 const symbolicationConfig = resolveProcessorSymbolicationConfig(process.env);
 const alertingConfig = resolveProcessorAlertingConfig(process.env);
 const eventAdmissionConfig = resolveProcessorEventAdmissionConfig(process.env);
-if (eventAdmissionConfig.enabled) {
-  createManagedQuotaCustody();
-}
 const clickhouse = createClient({
   url: process.env.SPECTRO_CLICKHOUSE_URL ?? 'http://localhost:8123',
   username: process.env.SPECTRO_CLICKHOUSE_USER ?? 'spectro',
@@ -92,7 +90,23 @@ const alertWorker =
       })
     : undefined;
 
+let eventAdmissionSql: ReturnType<typeof postgres> | undefined;
+
 try {
+  const managedCustody = eventAdmissionConfig.enabled
+    ? createManagedQuotaCustody(eventAdmissionConfig.custodyConfig)
+    : undefined;
+  if (managedCustody !== undefined) {
+    await managedCustody.verifyStartup();
+  }
+  eventAdmissionSql = eventAdmissionConfig.enabled
+    ? postgres(eventAdmissionConfig.postgresUrl, { max: 10, prepare: false })
+    : undefined;
+  const eventAdmission =
+    eventAdmissionSql !== undefined && managedCustody !== undefined
+      ? new PostgresEventAdmissionRepository(eventAdmissionSql, managedCustody.digestKeys)
+      : undefined;
+
   const connection = await connect({
     servers: natsServers,
     name: 'spectro-processor',
@@ -108,6 +122,7 @@ try {
     Date.now,
     symbolication,
     occurrenceObserver,
+    eventAdmission,
   );
   const worker = new ProcessorWorker(source, processor, 1_000, (notice) => {
     process.stderr.write(
@@ -142,5 +157,10 @@ try {
   );
   process.exitCode = 1;
 } finally {
-  await Promise.all([clickhouse.close(), controlPlaneSql?.end(), emailDelivery?.close()]);
+  await Promise.all([
+    clickhouse.close(),
+    controlPlaneSql?.end(),
+    eventAdmissionSql?.end(),
+    emailDelivery?.close(),
+  ]);
 }

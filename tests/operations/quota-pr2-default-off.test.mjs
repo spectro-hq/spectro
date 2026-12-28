@@ -90,7 +90,12 @@ test('quota PR 2 runtime source never activates shadow, enforcement, expiry, del
 
   const ingestServer = readFileSync(join(root, 'apps/ingest/src/server.ts'), 'utf8');
   const ingestApp = readFileSync(join(root, 'apps/ingest/src/app.ts'), 'utf8');
-  assert.doesNotMatch(ingestServer, /quota|QuotaAdmission/u);
+  assert.match(ingestServer, /resolveIngestQuotaAdmissionConfig/);
+  assert.match(
+    ingestServer,
+    /if\s*\(\s*managedCustody !== undefined\s*\)\s*\{\s*await managedCustody\.verifyStartup\(\);/s,
+  );
+  assert.doesNotMatch(ingestServer, /LocalTestQuotaCustody/u);
   assert.doesNotMatch(
     ingestApp,
     /from\s+['"]postgres['"]|PostgresQuotaAdmissionRepository|LocalTestQuotaCustody/u,
@@ -112,11 +117,16 @@ test('quota PR 2 runtime source never activates shadow, enforcement, expiry, del
 
 test('quota PR 2 custody encodes the managed target without cloud access or activation', () => {
   const custody = readFileSync(join(root, 'packages/pipeline/src/quota-custody.ts'), 'utf8');
+  const managedCustody = readFileSync(
+    join(root, 'packages/pipeline/src/managed-quota-custody.ts'),
+    'utf8',
+  );
   assert.match(custody, /aws-kms/);
   assert.match(custody, /s3-object-lock/);
   assert.match(custody, /aws-kms\+object-lock-s3/);
   assert.match(custody, /createManagedQuotaCustody/);
   assert.doesNotMatch(custody, /@aws-sdk|@smithy|node:https|node:http|fetch\(/u);
+  assert.doesNotMatch(managedCustody, /@aws-sdk|@smithy/u);
 
   for (const manifestPath of [
     'packages/pipeline/package.json',

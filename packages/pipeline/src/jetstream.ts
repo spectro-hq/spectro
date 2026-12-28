@@ -34,6 +34,14 @@ import {
 import { createSubmissionId } from './quota-identity.js';
 
 const DEFAULT_MAX_STREAM_BYTES = 10 * 1024 * 1024 * 1024;
+/**
+ * NATS counts HPUB header bytes (`Spectro-Envelope-Id`, `Spectro-Admitted-At`,
+ * `Spectro-Submission-Id`, `Nats-Msg-Id`, and framing) inside both server
+ * `max_payload` and stream `max_msg_size`. Reserve 4 KiB above the 1 MiB
+ * protocol envelope limit so maximum legal envelopes remain publishable.
+ */
+export const JETSTREAM_HEADER_HEADROOM_BYTES = 4_096;
+export const MAX_JETSTREAM_MESSAGE_BYTES = MAX_ENVELOPE_BYTES + JETSTREAM_HEADER_HEADROOM_BYTES;
 const DEFAULT_ACK_WAIT_MS = 30_000;
 const DEFAULT_DUPLICATE_WINDOW_MS = 120_000;
 const DEFAULT_RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 120_000, 600_000] as const;
@@ -164,7 +172,7 @@ async function ensureStream(
     storage: StorageType.File,
     discard: DiscardPolicy.New,
     max_bytes: options.maxBytes ?? DEFAULT_MAX_STREAM_BYTES,
-    max_msg_size: MAX_ENVELOPE_BYTES,
+    max_msg_size: MAX_JETSTREAM_MESSAGE_BYTES,
     duplicate_window: nanos(options.duplicateWindowMs ?? DEFAULT_DUPLICATE_WINDOW_MS),
     num_replicas: options.replicas ?? 1,
   });

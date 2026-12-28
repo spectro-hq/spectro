@@ -17,10 +17,59 @@ key or verifier. `@spectro/ingest` also exports `PostgresQuotaAdmissionRepositor
 (`quota.admit` and `quota.finish_attempt` for `spectro_quota_reserver`),
 `FencedQuotaAdmissionCoordinator`, `PostgresQuotaReconciliationRepository`
 (`spectro_quota_reconciler`), `PostgresQuotaOperatorReleaseRepository`
-(`spectro_quota_owner`), and `QuotaReconciliationWorker`. In ADR-067 PR 3 these
-paths remain opt-in and are intentionally not wired into
-`apps/ingest/src/server.ts`: all quota, retention, and self-serve switches
-default to `off`, and C1–C4 gates remain open.
+(`spectro_quota_owner`), and `QuotaReconciliationWorker`.
+
+## Default-off quota admission wiring (ADR-067 PR 6)
+
+All live activation switches remain strictly `off` by default, and **Gates C1,
+C3, and C4 remain open**. Setting `SPECTRO_QUOTA_ADMISSION_MODE=enabled` is an
+explicit opt-in; production enforcement, online shadow traffic, logical expiry,
+physical deletion, and self-serve signup are **not** authorized by PR 6.
+
+- `SPECTRO_QUOTA_ADMISSION_MODE`: `off` (default) or `enabled`. When `off`,
+  `apps/ingest/src/server.ts` creates no quota PostgreSQL pool, initializes no
+  managed custody client, and attaches no `quotaAdmission` handler.
+- `SPECTRO_QUOTA_RESERVER_POSTGRES_URL` (required when `enabled`): dedicated
+  least-privilege `spectro_quota_reserver` PostgreSQL URL, distinct from both
+  `SPECTRO_INGEST_KEY_POSTGRES_URL` and `SPECTRO_POSTGRES_URL`.
+- Timing overrides (optional when `enabled`): `SPECTRO_QUOTA_LEASE_MS`
+  (default `60000`, range `50..300000`), `SPECTRO_QUOTA_PUBLISH_TIMEOUT_MS`
+  (default `15000`), and `SPECTRO_QUOTA_LEASE_SAFETY_MARGIN_MS` (default
+  `1000`), requiring `publishTimeout + safetyMargin < leaseMs`.
+- Managed AWS KMS + Object Lock S3 custody (required when `enabled`; fails
+  closed at startup and rejects `local-test`):
+  - `SPECTRO_QUOTA_CUSTODY_PROVIDER=aws-kms+object-lock-s3`
+  - `SPECTRO_QUOTA_KMS_REGION`, `SPECTRO_QUOTA_KMS_CURRENT_VERSION`,
+    `SPECTRO_QUOTA_KMS_KEYS_JSON` (version -> `{ kmsKeyId, knownAnswerMacHex }`),
+    optional `SPECTRO_QUOTA_KMS_ENDPOINT` (HTTPS required in production)
+  - `SPECTRO_QUOTA_S3_BUCKET`, optional `SPECTRO_QUOTA_S3_REGION`,
+    `SPECTRO_QUOTA_S3_ENDPOINT` (HTTPS required in production),
+    `SPECTRO_QUOTA_S3_PREFIX`, `SPECTRO_QUOTA_S3_FORCE_PATH_STYLE`,
+    `SPECTRO_QUOTA_S3_OBJECT_LOCK_MODE` (`COMPLIANCE` required in production)
+  - `SPECTRO_QUOTA_AWS_ACCESS_KEY_ID`, `SPECTRO_QUOTA_AWS_SECRET_ACCESS_KEY`,
+    optional `SPECTRO_QUOTA_AWS_SESSION_TOKEN`,
+    optional `SPECTRO_QUOTA_CUSTODY_TIMEOUT_MS` (`500..30000`, default `5000`)
+
+Before listening, `apps/ingest/src/server.ts` runs `verifyStartup()` against
+every configured KMS key version's known-answer HMAC check and verifies the S3
+bucket has Object Lock enabled. Arbitrary inputs are SHA-256 pre-hashed with a
+domain separator before KMS `GenerateMac`/`VerifyMac` so raw payloads never
+leave the service boundary. S3 policy-protection records require a version ID,
+active Object Lock (`COMPLIANCE` mode or legal hold), matching scope, valid KMS
+MAC, and a monotonic minimum trusted policy revision floor.
+
+Fastify logging redacts `x-spectro-key`, `authorization`, and `cookie` headers
+and never logs rejected event payloads or AWS secrets. Shadow `would_reject`
+entries emit only bounded scope/window/resource/`retryAfter` metadata.
+
+### Rollback (`enforce -> shadow -> off`)
+
+To roll back an enforced project without losing accounting history, transition
+its policy row from `enforce` to `shadow` (or `off`), or set
+`SPECTRO_QUOTA_ADMISSION_MODE=off` / `quota.service_switches.quota_mode = 'off'`.
+Rollback preserves all reservation cycles, attempt evidence, event-admission
+identities, links, usage periods, and uncertain holds; it never deletes ledger
+rows.
 
 ## CORS and SDK retry compatibility
 
