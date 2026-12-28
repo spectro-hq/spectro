@@ -327,12 +327,7 @@ describe('quota admission response parsing', () => {
       can_admit_checked: true,
       can_finish: true,
       can_metadata: true,
-      can_reconcile_ack: false,
-      can_operator_release: false,
-      can_resolve_admissions: false,
-      can_list_unresolved: false,
-      can_unresolved_metrics: false,
-      can_get_project_usage: false,
+      can_execute_non_allowlisted_quota_function: false,
       has_quota_create: false,
       quota_table_count: 8,
       can_write_any_quota_table: false,
@@ -348,9 +343,7 @@ describe('quota admission response parsing', () => {
     );
 
     for (const override of [
-      { can_reconcile_ack: true },
-      { can_resolve_admissions: true },
-      { can_get_project_usage: true },
+      { can_execute_non_allowlisted_quota_function: true },
       { has_quota_create: true },
       { can_write_any_quota_table: true },
     ]) {

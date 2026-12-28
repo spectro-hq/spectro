@@ -128,9 +128,10 @@ function parsePolicyMetadataRow(raw: unknown): PolicyMetadataRow {
 /**
  * Verifies at startup that the connected PostgreSQL session actually holds
  * only the least-privilege `spectro_quota_processor` execution surface (never
- * superuser, `spectro_quota_owner` membership, schema CREATE, any forbidden
- * `quota.*` mutation/reconciliation/operator function, or direct writes on
- * any table in schema `quota`).
+ * superuser, `spectro_quota_owner` membership, schema CREATE, any
+ * non-allowlisted `quota.*` function including `refill_bucket`/`period_for`/
+ * `admit`/`finish_attempt`/`reconcile_ack`/`operator_release`, or direct
+ * writes on any table in schema `quota`).
  */
 export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise<void> {
   const [roleRow] = await sql<
@@ -169,15 +170,7 @@ export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise
     {
       readonly can_resolve: boolean;
       readonly can_metadata: boolean;
-      readonly can_admit_8: boolean;
-      readonly can_admit_9: boolean;
-      readonly can_admit_checked: boolean;
-      readonly can_finish_attempt: boolean;
-      readonly can_reconcile_ack: boolean;
-      readonly can_operator_release: boolean;
-      readonly can_list_unresolved: boolean;
-      readonly can_unresolved_metrics: boolean;
-      readonly can_get_project_usage: boolean;
+      readonly can_execute_non_allowlisted_quota_function: boolean;
       readonly has_quota_create: boolean;
       readonly quota_table_count: number;
       readonly can_write_any_quota_table: boolean;
@@ -194,51 +187,17 @@ export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise
         'quota.get_policy_metadata(text)',
         'EXECUTE'
       ) AS can_metadata,
-      has_function_privilege(
-        current_user,
-        'quota.admit(text, text, text, text, bigint, jsonb, jsonb, jsonb)',
-        'EXECUTE'
-      ) AS can_admit_8,
-      has_function_privilege(
-        current_user,
-        'quota.admit(text, text, text, text, bigint, jsonb, jsonb, jsonb, integer)',
-        'EXECUTE'
-      ) AS can_admit_9,
-      has_function_privilege(
-        current_user,
-        'quota.admit_checked(text, text, text, text, bigint, jsonb, jsonb, jsonb, integer, text, bigint, integer)',
-        'EXECUTE'
-      ) AS can_admit_checked,
-      has_function_privilege(
-        current_user,
-        'quota.finish_attempt(bigint, bigint, text, text, text, bigint, boolean)',
-        'EXECUTE'
-      ) AS can_finish_attempt,
-      has_function_privilege(
-        current_user,
-        'quota.reconcile_ack(bigint, text, text, text, text, bigint)',
-        'EXECUTE'
-      ) AS can_reconcile_ack,
-      has_function_privilege(
-        current_user,
-        'quota.operator_release(bigint, text, text, text, jsonb)',
-        'EXECUTE'
-      ) AS can_operator_release,
-      has_function_privilege(
-        current_user,
-        'quota.list_unresolved_reservations(integer, bigint, boolean, integer)',
-        'EXECUTE'
-      ) AS can_list_unresolved,
-      has_function_privilege(
-        current_user,
-        'quota.unresolved_reservation_metrics()',
-        'EXECUTE'
-      ) AS can_unresolved_metrics,
-      has_function_privilege(
-        current_user,
-        'quota.get_project_usage(text)',
-        'EXECUTE'
-      ) AS can_get_project_usage,
+      EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_proc AS p
+        JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'quota'
+          AND p.oid NOT IN (
+            'quota.resolve_event_admissions(jsonb)'::regprocedure,
+            'quota.get_policy_metadata(text)'::regprocedure
+          )
+          AND has_function_privilege(current_user, p.oid, 'EXECUTE')
+      ) AS can_execute_non_allowlisted_quota_function,
       has_schema_privilege(current_user, 'quota', 'CREATE') AS has_quota_create,
       (
         SELECT count(*)::int
@@ -270,15 +229,7 @@ export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise
     );
   }
   if (
-    row.can_admit_8 ||
-    row.can_admit_9 ||
-    row.can_admit_checked ||
-    row.can_finish_attempt ||
-    row.can_reconcile_ack ||
-    row.can_operator_release ||
-    row.can_list_unresolved ||
-    row.can_unresolved_metrics ||
-    row.can_get_project_usage ||
+    row.can_execute_non_allowlisted_quota_function ||
     row.has_quota_create ||
     row.can_write_any_quota_table
   ) {

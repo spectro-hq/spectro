@@ -776,6 +776,8 @@ suite('Gate C2 multi-replica quota enforcement, flood isolation, and rollback ma
         'EXECUTE ON FUNCTION quota.admit(text, text, text, text, bigint, jsonb, jsonb, jsonb)',
         'EXECUTE ON FUNCTION quota.finish_attempt(bigint, bigint, text, text, text, bigint, boolean)',
         'EXECUTE ON FUNCTION quota.admit_checked(text, text, text, text, bigint, jsonb, jsonb, jsonb, integer, text, bigint, integer)',
+        'EXECUTE ON FUNCTION quota.period_for(timestamptz)',
+        'EXECUTE ON FUNCTION quota.refill_bucket(text, text, text, numeric, numeric, timestamptz)',
         'UPDATE ON TABLE quota.project_admission_policies',
       ];
       for (const privilege of procGrants) {
@@ -794,6 +796,8 @@ suite('Gate C2 multi-replica quota enforcement, flood isolation, and rollback ma
 
       const resGrants = [
         'EXECUTE ON FUNCTION quota.reconcile_ack(bigint, text, text, text, text, bigint)',
+        'EXECUTE ON FUNCTION quota.period_for(timestamptz)',
+        'EXECUTE ON FUNCTION quota.refill_bucket(text, text, text, numeric, numeric, timestamptz)',
         'UPDATE ON TABLE quota.service_switches',
       ];
       for (const privilege of resGrants) {

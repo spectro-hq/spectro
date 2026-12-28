@@ -377,15 +377,7 @@ describe('PostgresEventAdmissionRepository', () => {
       has_quota_usage: true,
       can_resolve: true,
       can_metadata: true,
-      can_admit_8: false,
-      can_admit_9: false,
-      can_admit_checked: false,
-      can_finish_attempt: false,
-      can_reconcile_ack: false,
-      can_operator_release: false,
-      can_list_unresolved: false,
-      can_unresolved_metrics: false,
-      can_get_project_usage: false,
+      can_execute_non_allowlisted_quota_function: false,
       has_quota_create: false,
       quota_table_count: 8,
       can_write_any_quota_table: false,
@@ -394,11 +386,7 @@ describe('PostgresEventAdmissionRepository', () => {
     await expect(verifyEventAdmissionProcessorPrivileges(validPrivSql)).resolves.toBeUndefined();
 
     for (const override of [
-      { can_admit_8: true },
-      { can_admit_9: true },
-      { can_admit_checked: true },
-      { can_finish_attempt: true },
-      { can_reconcile_ack: true },
+      { can_execute_non_allowlisted_quota_function: true },
       { has_quota_create: true },
       { can_write_any_quota_table: true },
     ]) {
