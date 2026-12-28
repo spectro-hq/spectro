@@ -749,6 +749,7 @@ async function waitForStreamMessages(
   const deadline = Date.now() + timeoutMs;
   let messages = (await readJetStreamStreamSummary(connection, streamName)).messages;
   while (messages !== expected && Date.now() < deadline) {
+    // oxlint-disable-next-line no-await-in-loop -- bounded polling delay until the expected ACK state.
     await new Promise<void>((resolvePromise) => {
       setTimeout(resolvePromise, 250);
     });
@@ -1016,10 +1017,18 @@ suite(
       await applyModifyTtl(TTL_TABLE, policy);
       await forceMergeForTtlTest(TTL_TABLE);
 
-      // The merge physically removed the expired row and collapsed parts.
+      // The merge physically rewrote the mixed 202609 partition: it did not
+      // collapse across distinct partitions, and the surviving live row stays
+      // while the expired row is physically removed (verified WITHOUT FINAL).
       const partsAfterMerge = await partSnapshot(TTL_TABLE);
-      expect(partsAfterMerge.parts).toBeLessThan(partsAfterInsert.parts);
+      expect(partsAfterMerge.parts).toBeLessThanOrEqual(partsAfterInsert.parts);
       expect(partsAfterMerge.bytes).toBeGreaterThan(0);
+      const partitionRowsRes = await clickhouse.query({
+        query: `SELECT coalesce(sum(rows), 0) AS rows FROM system.parts WHERE database = 'spectro' AND table = '${TTL_TABLE.slice('spectro.'.length)}' AND partition = '202609' AND active = 1`,
+        format: 'JSONEachRow',
+      });
+      const partitionRows = (await partitionRowsRes.json()) as { rows: string }[];
+      expect(Number(partitionRows[0]?.rows ?? 0)).toBe(1);
       // Zero expired rows remain, verified WITHOUT FINAL.
       expect(await rawCountByEventIds(TTL_TABLE, [expiredInPartition.event_id])).toBe(0);
       expect(await rawCountByEventIds(TTL_TABLE, [liveInPartition.event_id])).toBe(1);
