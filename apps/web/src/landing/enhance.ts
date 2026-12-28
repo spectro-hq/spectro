@@ -9,6 +9,7 @@ export function enhanceLanding(
   copy: (value: string) => Promise<boolean> = writeClipboard,
 ): () => void {
   const cleanups = [
+    enhanceOnboardingCtas(root),
     enhanceCopyControls(root, copy),
     enhanceAnchors(root),
     enhanceCaptures(root),
@@ -291,5 +292,62 @@ function enhanceCaptures(root: ParentNode): () => void {
     listeners.abort();
     for (const link of links) link.removeAttribute('aria-haspopup');
     if (dialog.open) finish();
+  };
+}
+
+// Keep the Console's validation bundle off the default static landing path.
+async function activeOnboardingConfig() {
+  const response = await fetch('/v1/public/onboarding-config', {
+    credentials: 'omit',
+    cache: 'no-store',
+  });
+  if (!response.ok) return undefined;
+  const value: unknown = await response.json();
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('mode' in value) ||
+    (value.mode !== 'oidc' && value.mode !== 'waitlist')
+  )
+    return undefined;
+  const { onboardingConfigSchema } = await import('../onboarding-client.js');
+  return onboardingConfigSchema.parse(value);
+}
+
+export function enhanceOnboardingCtas(root: ParentNode): () => void {
+  const links = root.querySelectorAll<HTMLAnchorElement>(
+    'a.button.primary[href*="github.com/spectro-hq/spectro/issues/new"]',
+  );
+  let active = true;
+  const restore: Array<() => void> = [];
+  if (links.length)
+    void activeOnboardingConfig()
+      .then((config) => {
+        if (!active || !config || config.mode === 'off') return;
+        const oidc = config.mode === 'oidc';
+        for (const link of links) {
+          const note = root.querySelector<HTMLElement>(
+            link.getAttribute('aria-describedby') === 'hero-access-note'
+              ? '#hero-access-note'
+              : '#access-explanation',
+          );
+          const original = { href: link.href, text: link.textContent, note: note?.textContent };
+          restore.push(() => {
+            link.href = original.href;
+            link.textContent = original.text;
+            if (note && original.note !== undefined) note.textContent = original.note;
+          });
+          link.href = oidc ? '/v1/auth/login?returnTo=%2Fapp%2Fonboarding' : config.waitlistUrl;
+          link.textContent = oidc ? 'Set up your workspace' : 'Join the waitlist';
+          if (note)
+            note.textContent = oidc
+              ? 'Sign in with a verified email to get started.'
+              : 'Open the waitlist to request access.';
+        }
+      })
+      .catch(() => undefined);
+  return () => {
+    active = false;
+    for (const reset of restore) reset();
   };
 }

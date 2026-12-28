@@ -72,7 +72,7 @@ test('quota PR 6 adds additive migration 015 while keeping 012/013/014 intact', 
   assert.ok(migrations.includes('013_quota_fenced_publish.sql'));
   assert.ok(migrations.includes('014_quota_usage_read.sql'));
   assert.ok(migrations.includes('015_quota_policy_metadata.sql'));
-  assert.equal(migrations.at(-1), '016_retention_logical_expiry.sql');
+  assert.equal(migrations.at(-1), '017_self_serve_onboarding.sql');
 
   const migration015 = readFileSync(
     join(root, 'apps/api/migrations/015_quota_policy_metadata.sql'),

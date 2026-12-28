@@ -15,7 +15,7 @@ interface ProjectMembershipRow extends SessionUserRow {
 interface LoginAttemptRow {
   readonly code_verifier: string;
   readonly nonce: string;
-  readonly return_path: '/app' | '/app/invite';
+  readonly return_path: '/app' | '/app/invite' | '/app/onboarding';
 }
 
 function tokenHash(token: string): Buffer {
@@ -41,7 +41,7 @@ export class PostgresAuthControlPlane {
     readonly state: string;
     readonly codeVerifier: string;
     readonly nonce: string;
-    readonly returnPath?: '/app' | '/app/invite';
+    readonly returnPath?: '/app' | '/app/invite' | '/app/onboarding';
   }): Promise<void> {
     await this.#sql`DELETE FROM oidc_login_attempts WHERE expires_at < now()`;
     await this.#sql`
@@ -54,7 +54,7 @@ export class PostgresAuthControlPlane {
     | {
         readonly codeVerifier: string;
         readonly nonce: string;
-        readonly returnPath?: '/app' | '/app/invite';
+        readonly returnPath?: '/app' | '/app/invite' | '/app/onboarding';
       }
     | undefined
   > {

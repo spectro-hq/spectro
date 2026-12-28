@@ -5683,3 +5683,50 @@ tr.selected .session-link {
     margin-bottom: 2px;
   }
 }
+
+.onboarding-panel {
+  display: grid;
+  gap: 1rem;
+  width: min(100%, 39rem);
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.onboarding-panel :is(p, output) {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.onboarding-panel [role='alert'] {
+  color: var(--danger);
+}
+.onboarding-panel a:not(.wordmark) {
+  color: var(--violet-dark);
+  text-decoration: underline;
+}
+.onboarding-copy header,
+.onboarding-panel nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.onboarding-copy h2 {
+  font-weight: 600;
+}
+.onboarding-copy pre,
+.onboarding-status {
+  margin-top: 0.5rem;
+  padding: 1rem;
+  background: var(--readout);
+  border-radius: var(--control-radius);
+  white-space: pre-wrap;
+  font-size: 0.85rem;
+  color: var(--code-ink);
+}
+.onboarding-status strong {
+  color: var(--good);
+}
+.onboarding-panel :focus-visible {
+  outline: 2px solid var(--violet);
+  outline-offset: 3px;
+}

@@ -745,6 +745,7 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         'get_policy_metadata/1',
         'get_project_usage/1',
         'get_retention_state/0',
+        'get_self_serve_mode/0',
         'list_unresolved_reservations/4',
         'operator_release/5',
         'period_for/1',
@@ -756,7 +757,9 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
       for (const fn of functions) {
         expect(fn.public_execute).toBe(false);
         expect(fn.reader_execute).toBe(
-          fn.proname === 'get_project_usage' || fn.proname === 'get_retention_state',
+          fn.proname === 'get_project_usage' ||
+            fn.proname === 'get_retention_state' ||
+            fn.proname === 'get_self_serve_mode',
         );
         expect(fn.config).toContain('search_path=pg_catalog');
         expect(fn.reserver_execute).toBe(

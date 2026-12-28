@@ -18,7 +18,7 @@ const sessionCookie = '__Host-spectro-session=session-credential';
 function setup() {
   const attempts = new Map<
     string,
-    { nonce: string; codeVerifier: string; returnPath?: '/app' | '/app/invite' }
+    { nonce: string; codeVerifier: string; returnPath?: '/app' | '/app/invite' | '/app/onboarding' }
   >();
   const resolveSession = vi.fn<HostedAuthOptions['controlPlane']['resolveSession']>(
     async (token) => (token === 'session-credential' ? { userId: 'usr_one' } : undefined),

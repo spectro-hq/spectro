@@ -762,6 +762,7 @@ suite('staging PostgreSQL upgrade and runtime privilege isolation (P1-5 & P1-6)'
       expect(verified.recordedMigrations).toContain('014_quota_usage_read.sql');
       expect(verified.recordedMigrations).toContain('015_quota_policy_metadata.sql');
       expect(verified.recordedMigrations).toContain('016_retention_logical_expiry.sql');
+      expect(verified.recordedMigrations).toContain('017_self_serve_onboarding.sql');
     } finally {
       await adminSql.end({ timeout: 2 });
       await removeContainer(container.name);

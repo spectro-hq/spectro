@@ -88,6 +88,16 @@ import {
   type PerformanceTimeseriesQuery,
   type TimeseriesQueryStore,
 } from './timeseries.js';
+import { registerSelfServeRoutes, type SelfServeOptions } from './self-serve.js';
+
+export {
+  resolveSelfServeConfig,
+  type SelfServeConfig,
+  type SelfServeStore,
+  type SelfServeMode,
+  type BootstrapResult,
+} from './self-serve.js';
+export { PostgresSelfServeStore } from './postgres-self-serve.js';
 
 const denyAllProjects: ProjectAuthorizer = { authorize: async () => false };
 
@@ -112,6 +122,7 @@ const defaultLifecycleStore: IssueLifecycleStore = {
 export interface ApiAppOptions {
   readonly authorizer?: ProjectAuthorizer;
   readonly hostedAuth?: HostedAuthOptions;
+  readonly selfServe?: SelfServeOptions;
   readonly workspaceStore?: WorkspaceStore;
   readonly organizationMemberStore?: OrganizationMemberStore;
   readonly alertingStore?: AlertingStore;
@@ -421,6 +432,15 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
       ...(options.artifactLimits === undefined ? {} : { limits: options.artifactLimits }),
     });
   }
+
+  registerSelfServeRoutes(
+    app,
+    options.hostedAuth,
+    options.selfServe,
+    eventStore,
+    options.ingestionEndpoint ?? 'http://localhost:4401',
+    clock,
+  );
 
   app.get('/health', async () => ({ service: 'spectro-api', status: 'ok' }));
 

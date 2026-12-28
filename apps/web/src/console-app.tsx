@@ -100,6 +100,8 @@ import {
 function AppFrame() {
   const location = useLocation();
   const loginFailed = hasHostedLoginFailure(location.searchStr);
+  const onboarding = location.pathname === '/onboarding';
+  const loginHref = onboarding ? '/v1/auth/login?returnTo=%2Fapp%2Fonboarding' : '/v1/auth/login';
   const session = useQuery({
     queryKey: ['console-session'],
     queryFn: fetchConsoleSession,
@@ -133,7 +135,7 @@ function AppFrame() {
               If you just created your account, verify your email using the link in your inbox, then
               try again.
             </p>
-            <a className="primary-button" href="/v1/auth/login">
+            <a className="primary-button" href={loginHref}>
               Try sign-in again
             </a>
           </section>
@@ -158,13 +160,14 @@ function AppFrame() {
               ? 'Your workspace requires a secure session.'
               : 'The service could not verify your session. Please try again.'}
           </p>
-          <a className="primary-button" href="/v1/auth/login">
+          <a className="primary-button" href={loginHref}>
             Sign in
           </a>
         </section>
       </main>
     );
   }
+  if (onboarding) return <Outlet key={session.data?.userId} />;
   if (hostedConsole) return <WorkspaceGate />;
   return <Outlet />;
 }
@@ -567,6 +570,11 @@ const schemaRoute = createRoute({
   validateSearch: parseSchemaSearch,
   component: lazyRouteComponent(() => import('./schema-reference.js'), 'SchemaReference'),
 });
+const onboardingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/onboarding',
+  component: lazyRouteComponent(() => import('./self-serve-onboarding.js'), 'SelfServeOnboarding'),
+});
 const invitationRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/invite',
@@ -584,6 +592,7 @@ const routeTree = rootRoute.addChildren([
   liveRoute,
   schemaRoute,
   invitationRoute,
+  onboardingRoute,
 ]);
 function buildRouter(options?: { readonly history?: RouterHistory; readonly isServer?: boolean }) {
   return createRouter({
