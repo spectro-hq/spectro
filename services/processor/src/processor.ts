@@ -120,10 +120,16 @@ export class EventProcessor {
       );
     }
     const rawEvents = envelope.items.map((item) => item.payload);
-    const verifiedAdmissions =
-      this.#eventAdmission === undefined
-        ? undefined
-        : await this.#eventAdmission.resolveAndVerify(rawEvents);
+    let verifiedAdmissions: Awaited<ReturnType<EventAdmissionPort['resolveAndVerify']>> | undefined;
+    if (options.submissionId !== undefined) {
+      // Fenced deliveries ALWAYS require full EventAdmissionPort verification.
+      verifiedAdmissions = await this.#eventAdmission!.resolveAndVerify(rawEvents);
+    } else if (this.#eventAdmission?.verifyPolicyFloor !== undefined) {
+      // Non-fenced (`off`-mode or pre-upgrade) deliveries skip index lookup so
+      // rolled-back `off` traffic continues flowing, while still failing closed
+      // on stale/missing/unavailable external policy floors when configured.
+      await this.#eventAdmission.verifyPolicyFloor(rawEvents);
+    }
     if (verifiedAdmissions !== undefined && verifiedAdmissions.length !== rawEvents.length) {
       throw new EventAdmissionVerificationError(
         'invalid_response',

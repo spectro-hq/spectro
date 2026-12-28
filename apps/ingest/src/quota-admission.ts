@@ -100,9 +100,32 @@ export type QuotaFinishAttemptResult =
       readonly fence: number;
     };
 
+export type QuotaPolicyMode = 'off' | 'shadow' | 'enforce';
+
+export type QuotaPolicyMetadataResult =
+  | {
+      readonly status: 'ok';
+      readonly projectId: string;
+      readonly switchMode: QuotaPolicyMode;
+      readonly policyMode: QuotaPolicyMode;
+      readonly effectiveMode: QuotaPolicyMode;
+      readonly policyRevision: number;
+      readonly currentDigestVersion: number;
+    }
+  | {
+      readonly status: 'off';
+      readonly switchMode: 'off';
+      readonly policyMode: null;
+      readonly effectiveMode: 'off';
+      readonly policyRevision: null;
+      readonly currentDigestVersion: null;
+    }
+  | { readonly status: 'quota_unavailable' };
+
 export interface QuotaAdmissionPort {
   reserve(request: QuotaReservationRequest): Promise<QuotaReservationResult>;
   finishAttempt(request: QuotaFinishAttemptRequest): Promise<QuotaFinishAttemptResult>;
+  getPolicyMetadata?(projectId: string): Promise<QuotaPolicyMetadataResult>;
 }
 
 export class QuotaAdmissionResponseError extends Error {
@@ -310,18 +333,179 @@ export function parseQuotaFinishAttemptResult(raw: unknown): QuotaFinishAttemptR
   }
 }
 
+function requirePolicyMode(record: Record<string, unknown>, key: string): QuotaPolicyMode {
+  const mode = record[key];
+  if (mode !== 'off' && mode !== 'shadow' && mode !== 'enforce') {
+    throw new QuotaAdmissionResponseError(`Quota policy metadata has an invalid ${key} field.`);
+  }
+  return mode;
+}
+
+export function parseQuotaPolicyMetadataResult(raw: unknown): QuotaPolicyMetadataResult {
+  if (!isRecord(raw)) {
+    throw new QuotaAdmissionResponseError('Quota policy metadata returned a non-object result.');
+  }
+  switch (raw.status) {
+    case 'quota_unavailable':
+      return { status: 'quota_unavailable' };
+    case 'off':
+      if (
+        raw.switch_mode !== 'off' ||
+        raw.policy_mode !== null ||
+        raw.effective_mode !== 'off' ||
+        raw.policy_revision !== null ||
+        raw.current_digest_version !== null
+      ) {
+        throw new QuotaAdmissionResponseError('Quota policy metadata off shape is invalid.');
+      }
+      return {
+        status: 'off',
+        switchMode: 'off',
+        policyMode: null,
+        effectiveMode: 'off',
+        policyRevision: null,
+        currentDigestVersion: null,
+      };
+    case 'ok': {
+      const projectId = raw.project_id;
+      if (typeof projectId !== 'string' || projectId.trim().length < 1 || projectId.length > 128) {
+        throw new QuotaAdmissionResponseError(
+          'Quota policy metadata has an invalid project_id field.',
+        );
+      }
+      return {
+        status: 'ok',
+        projectId,
+        switchMode: requirePolicyMode(raw, 'switch_mode'),
+        policyMode: requirePolicyMode(raw, 'policy_mode'),
+        effectiveMode: requirePolicyMode(raw, 'effective_mode'),
+        policyRevision: requirePositiveInteger(raw, 'policy_revision'),
+        currentDigestVersion: requirePositiveInteger(raw, 'current_digest_version'),
+      };
+    }
+    default:
+      throw new QuotaAdmissionResponseError('Quota policy metadata returned an unknown status.');
+  }
+}
+
 /**
- * PostgreSQL-backed quota reservation repository for the narrow `quota.admit`
- * and `quota.finish_attempt` functions. Construct it with the dedicated
- * least-privilege `spectro_quota_reserver` role. PR 3 intentionally keeps
- * production ingestion default-off (`apps/ingest/src/server.ts` does not wire
- * this repository).
+ * Verifies at startup that the connected PostgreSQL session actually holds
+ * only the least-privilege `spectro_quota_reserver` execution surface (never
+ * superuser, `spectro_quota_owner` membership, `quota.operator_release`, or
+ * direct table writes on `quota.admission_reservations`).
+ */
+export async function verifyQuotaReserverPrivileges(sql: Sql): Promise<void> {
+  const [roleRow] = await sql<
+    {
+      readonly is_super: boolean;
+      readonly owner_member: boolean;
+      readonly owner_usage: boolean;
+      readonly owner_set: boolean;
+      readonly has_quota_usage: boolean;
+    }[]
+  >`
+    SELECT
+      r.rolsuper AS is_super,
+      pg_has_role(current_user, 'spectro_quota_owner', 'MEMBER') AS owner_member,
+      pg_has_role(current_user, 'spectro_quota_owner', 'USAGE') AS owner_usage,
+      pg_has_role(current_user, 'spectro_quota_owner', 'SET') AS owner_set,
+      has_schema_privilege(current_user, 'quota', 'USAGE') AS has_quota_usage
+    FROM pg_roles AS r
+    WHERE r.rolname = current_user
+  `;
+  if (roleRow === undefined) {
+    throw new Error('Could not verify quota reserver database privileges.');
+  }
+  if (roleRow.is_super || roleRow.owner_member || roleRow.owner_usage || roleRow.owner_set) {
+    throw new Error(
+      'Quota reserver database role must not be a superuser or hold spectro_quota_owner membership.',
+    );
+  }
+  if (!roleRow.has_quota_usage) {
+    throw new Error(
+      'Quota reserver database role is missing required EXECUTE privileges on quota admission functions.',
+    );
+  }
+
+  const [row] = await sql<
+    {
+      readonly can_admit_8: boolean;
+      readonly can_admit_9: boolean;
+      readonly can_finish: boolean;
+      readonly can_metadata: boolean;
+      readonly can_operator_release: boolean;
+      readonly can_insert_reservations: boolean;
+      readonly can_update_reservations: boolean;
+      readonly can_delete_reservations: boolean;
+    }[]
+  >`
+    SELECT
+      has_function_privilege(
+        current_user,
+        'quota.admit(text, text, text, text, bigint, jsonb, jsonb, jsonb)',
+        'EXECUTE'
+      ) AS can_admit_8,
+      has_function_privilege(
+        current_user,
+        'quota.admit(text, text, text, text, bigint, jsonb, jsonb, jsonb, integer)',
+        'EXECUTE'
+      ) AS can_admit_9,
+      has_function_privilege(
+        current_user,
+        'quota.finish_attempt(bigint, bigint, text, text, text, bigint, boolean)',
+        'EXECUTE'
+      ) AS can_finish,
+      has_function_privilege(
+        current_user,
+        'quota.get_policy_metadata(text)',
+        'EXECUTE'
+      ) AS can_metadata,
+      has_function_privilege(
+        current_user,
+        'quota.operator_release(bigint, text, text, text, jsonb)',
+        'EXECUTE'
+      ) AS can_operator_release,
+      has_table_privilege(current_user, 'quota.admission_reservations', 'INSERT') AS can_insert_reservations,
+      has_table_privilege(current_user, 'quota.admission_reservations', 'UPDATE') AS can_update_reservations,
+      has_table_privilege(current_user, 'quota.admission_reservations', 'DELETE') AS can_delete_reservations
+  `;
+  if (row === undefined) {
+    throw new Error('Could not verify quota reserver database privileges.');
+  }
+  if (!row.can_admit_8 || !row.can_admit_9 || !row.can_finish || !row.can_metadata) {
+    throw new Error(
+      'Quota reserver database role is missing required EXECUTE privileges on quota admission functions.',
+    );
+  }
+  if (
+    row.can_operator_release ||
+    row.can_insert_reservations ||
+    row.can_update_reservations ||
+    row.can_delete_reservations
+  ) {
+    throw new Error(
+      'Quota reserver database role holds forbidden operator_release or direct table write privileges.',
+    );
+  }
+}
+
+/**
+ * PostgreSQL-backed quota reservation repository for the narrow `quota.admit`,
+ * `quota.finish_attempt`, and `quota.get_policy_metadata` functions. Construct
+ * it with a dedicated `LOGIN` user inheriting `spectro_quota_reserver`.
  */
 export class PostgresQuotaAdmissionRepository implements QuotaAdmissionPort {
   readonly #sql: Sql | TransactionSql;
 
   constructor(sql: Sql | TransactionSql) {
     this.#sql = sql;
+  }
+
+  async getPolicyMetadata(projectId: string): Promise<QuotaPolicyMetadataResult> {
+    const [row] = await this.#sql<{ readonly result: unknown }[]>`
+      SELECT quota.get_policy_metadata(${projectId}::text) AS result
+    `;
+    return parseQuotaPolicyMetadataResult(row?.result);
   }
 
   async reserve(request: QuotaReservationRequest): Promise<QuotaReservationResult> {

@@ -95,7 +95,7 @@ describe('resolveProcessorEventAdmissionConfig', () => {
       resolveProcessorEventAdmissionConfig({
         SPECTRO_EVENT_ADMISSION_MODE: 'enabled',
         SPECTRO_EVENT_ADMISSION_POSTGRES_URL:
-          'postgres://spectro_quota_processor:proc_pw@127.0.0.1:5432/spectro',
+          'postgres://spectro_processor_admission:proc_pw@127.0.0.1:5432/spectro',
       }),
     ).toThrow(/SPECTRO_QUOTA_KMS_REGION/);
     expect(() =>
@@ -108,6 +108,12 @@ describe('resolveProcessorEventAdmissionConfig', () => {
     expect(() =>
       resolveProcessorEventAdmissionConfig({
         SPECTRO_EVENT_ADMISSION_MODE: 'enabled',
+        SPECTRO_EVENT_ADMISSION_POSTGRES_URL: 'postgres://127.0.0.1:5432/spectro',
+      }),
+    ).toThrow(/explicit least-privilege login username/);
+    expect(() =>
+      resolveProcessorEventAdmissionConfig({
+        SPECTRO_EVENT_ADMISSION_MODE: 'enabled',
         SPECTRO_POSTGRES_URL: 'postgres://custom_api:pw@127.0.0.1:5432/spectro',
         SPECTRO_EVENT_ADMISSION_POSTGRES_URL: 'postgres://custom_api:pw@127.0.0.1:5432/spectro',
       }),
@@ -115,8 +121,15 @@ describe('resolveProcessorEventAdmissionConfig', () => {
     expect(() =>
       resolveProcessorEventAdmissionConfig({
         SPECTRO_EVENT_ADMISSION_MODE: 'enabled',
+        SPECTRO_INGEST_KEY_POSTGRES_URL: 'postgres://ingest_ro:pw@127.0.0.1:5432/spectro',
+        SPECTRO_EVENT_ADMISSION_POSTGRES_URL: 'postgres://ingest_ro:pw@127.0.0.1:5432/spectro',
+      }),
+    ).toThrow(/distinct from SPECTRO_INGEST_KEY_POSTGRES_URL/);
+    expect(() =>
+      resolveProcessorEventAdmissionConfig({
+        SPECTRO_EVENT_ADMISSION_MODE: 'enabled',
         SPECTRO_EVENT_ADMISSION_POSTGRES_URL:
-          'postgres://spectro_quota_processor:proc_pw@127.0.0.1:5432/spectro',
+          'postgres://spectro_processor_admission:proc_pw@127.0.0.1:5432/spectro',
         SPECTRO_QUOTA_CUSTODY_PROVIDER: 'local-test',
       }),
     ).toThrow(/aws-kms\+object-lock-s3/);
@@ -126,7 +139,7 @@ describe('resolveProcessorEventAdmissionConfig', () => {
       SPECTRO_EVENT_ADMISSION_MODE: 'enabled',
       SPECTRO_POSTGRES_URL: 'postgres://spectro_api:api_pw@127.0.0.1:5432/spectro',
       SPECTRO_EVENT_ADMISSION_POSTGRES_URL:
-        'postgres://spectro_quota_processor:proc_pw@127.0.0.1:5432/spectro',
+        'postgres://spectro_processor_admission:proc_pw@127.0.0.1:5432/spectro',
       SPECTRO_QUOTA_CUSTODY_PROVIDER: 'aws-kms+object-lock-s3',
       SPECTRO_QUOTA_KMS_REGION: 'us-east-1',
       SPECTRO_QUOTA_KMS_CURRENT_VERSION: '1',
@@ -143,7 +156,7 @@ describe('resolveProcessorEventAdmissionConfig', () => {
     expect(resolved.enabled).toBe(true);
     if (!resolved.enabled) throw new Error('expected enabled config');
     expect(resolved.postgresUrl).toBe(
-      'postgres://spectro_quota_processor:proc_pw@127.0.0.1:5432/spectro',
+      'postgres://spectro_processor_admission:proc_pw@127.0.0.1:5432/spectro',
     );
     expect(resolved.custodyConfig.s3.bucket).toBe('spectro-quota-custody-prod');
   });

@@ -8,7 +8,7 @@ import {
 
 const KEY_V1_MAC = 'a'.repeat(64);
 const WRITE_KEY_URL = 'postgres://spectro_ingest:write_key_secret@db.internal:5432/spectro';
-const RESERVER_URL = 'postgres://spectro_quota_reserver:reserver_secret@db.internal:5432/spectro';
+const RESERVER_URL = 'postgres://spectro_ingest_quota:reserver_secret@db.internal:5432/spectro';
 const API_URL = 'postgres://spectro_api:api_secret@db.internal:5432/spectro';
 
 function validQuotaEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -105,6 +105,12 @@ describe('resolveIngestQuotaAdmissionConfig', () => {
           'postgres://spectro_quota_owner:owner_pw@db.internal:5432/spectro',
       }),
       validQuotaEnv({
+        SPECTRO_QUOTA_RESERVER_POSTGRES_URL: 'postgres://db.internal:5432/spectro',
+      }),
+      validQuotaEnv({
+        SPECTRO_EVENT_ADMISSION_POSTGRES_URL: RESERVER_URL,
+      }),
+      validQuotaEnv({
         SPECTRO_QUOTA_RESERVER_POSTGRES_URL:
           'postgres://spectro_admin:admin_pw@db.internal:5432/spectro',
       }),
@@ -118,7 +124,7 @@ describe('resolveIngestQuotaAdmissionConfig', () => {
       }),
     ]) {
       expect(() => resolveIngestQuotaAdmissionConfig(badEnv)).toThrow(
-        /distinct|dedicated|aws-kms|SECRET_ACCESS_KEY|strictly shorter/u,
+        /distinct|dedicated|explicit|aws-kms|SECRET_ACCESS_KEY|strictly shorter/u,
       );
       expect(() => resolveIngestQuotaAdmissionConfig(badEnv)).toThrow(
         expect.objectContaining({

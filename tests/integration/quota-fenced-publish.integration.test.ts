@@ -1387,7 +1387,10 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
       eventAdmissionOnlyV2,
     );
     await expect(
-      missingKeyProcessor.process(mixedEnvelope, { admittedAt: newAdmittedMs }),
+      missingKeyProcessor.process(mixedEnvelope, {
+        admittedAt: newAdmittedMs,
+        submissionId: mixedReserved.identity.submissionId,
+      }),
     ).rejects.toMatchObject({ code: 'key_unavailable' });
     expect(await queryClickHouseEvents(fixture.projectId, [oldError.id, newError.id])).toEqual([]);
 
@@ -1399,7 +1402,10 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
       observer,
       eventAdmissionV2,
     );
-    await v2Processor.process(makeEnvelope([oldError]), { admittedAt: newAdmittedMs + 50_000 });
+    await v2Processor.process(makeEnvelope([oldError]), {
+      admittedAt: newAdmittedMs + 50_000,
+      submissionId: firstReserved.identity.submissionId,
+    });
     const [afterOld] = await sql<{ readonly status: string }[]>`
       SELECT status FROM issue_lifecycle
       WHERE project_id = ${fixture.projectId} AND environment = 'production'
@@ -1410,6 +1416,7 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
     // 3. Reordered mixed batch [newError, oldError] preserves exact per-event times in ClickHouse and triggers regression only from newError.
     await v2Processor.process(makeEnvelope([newError, oldError]), {
       admittedAt: newAdmittedMs + 99_999,
+      submissionId: mixedReserved.identity.submissionId,
     });
     const rows = await queryClickHouseEvents(fixture.projectId, [oldError.id, newError.id]);
     const byId = new Map(rows.map((row) => [row.event_id, row]));
@@ -1453,7 +1460,10 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
     // 5. Missing index record & same-ID content conflict fail closed with zero ClickHouse writes.
     const missingEvent = makeCustomEvent(nextEventId(), fixture.projectId, 'production', 'missing');
     await expect(
-      v2Processor.process(makeEnvelope([missingEvent]), { admittedAt: Date.now() }),
+      v2Processor.process(makeEnvelope([missingEvent]), {
+        admittedAt: Date.now(),
+        submissionId: 'c'.repeat(64),
+      }),
     ).rejects.toMatchObject({ code: 'missing_record' });
     const tamperedOld = makeErrorEvent(
       oldError.id,
@@ -1463,7 +1473,10 @@ suite('quota fenced publish, reconciliation, and processor verification (ADR-067
       oldError.timestamp,
     );
     await expect(
-      v2Processor.process(makeEnvelope([tamperedOld]), { admittedAt: Date.now() }),
+      v2Processor.process(makeEnvelope([tamperedOld]), {
+        admittedAt: Date.now(),
+        submissionId: firstReserved.identity.submissionId,
+      }),
     ).rejects.toMatchObject({ code: 'digest_mismatch' });
     expect(await queryClickHouseEvents(fixture.projectId, [missingEvent.id])).toEqual([]);
 

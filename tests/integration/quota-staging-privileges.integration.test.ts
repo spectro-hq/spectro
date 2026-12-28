@@ -443,6 +443,9 @@ async function verifyPrivilegeIsolation(
       apiSql.unsafe("SELECT quota.resolve_event_admissions('[]'::jsonb)"),
     ).rejects.toThrow(/permission denied/i);
     await expect(
+      apiSql.unsafe("SELECT quota.get_policy_metadata('prj_priv_drill')"),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
       apiSql.unsafe('SELECT count(*) FROM quota.admission_reservations'),
     ).rejects.toThrow(/permission denied/i);
     await expect(apiSql.unsafe('CREATE SCHEMA unauthorized_runtime_schema')).rejects.toThrow(
@@ -494,6 +497,9 @@ async function verifyPrivilegeIsolation(
     ).rejects.toThrow(/permission denied/i);
     await expect(
       ingestSql.unsafe("SELECT quota.get_project_usage('prj_priv_drill')"),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      ingestSql.unsafe("SELECT quota.get_policy_metadata('prj_priv_drill')"),
     ).rejects.toThrow(/permission denied/i);
     await expect(
       ingestSql.unsafe('SELECT count(*) FROM quota.admission_reservations'),
@@ -714,6 +720,7 @@ suite('staging PostgreSQL upgrade and runtime privilege isolation (P1-5 & P1-6)'
       ]);
       expect(verified.recordedMigrations).toContain('013_quota_fenced_publish.sql');
       expect(verified.recordedMigrations).toContain('014_quota_usage_read.sql');
+      expect(verified.recordedMigrations).toContain('015_quota_policy_metadata.sql');
     } finally {
       await adminSql.end({ timeout: 2 });
       await removeContainer(container.name);

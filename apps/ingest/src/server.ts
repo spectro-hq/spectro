@@ -15,7 +15,10 @@ import {
 } from './config.js';
 import { FencedQuotaAdmissionCoordinator } from './fenced-admission.js';
 import { PostgresIngestWriteKeyAuthorizer } from './postgres-write-key-authorizer.js';
-import { PostgresQuotaAdmissionRepository } from './quota-admission.js';
+import {
+  PostgresQuotaAdmissionRepository,
+  verifyQuotaReserverPrivileges,
+} from './quota-admission.js';
 
 const port = Number(process.env.SPECTRO_INGEST_PORT ?? 4401);
 const host = process.env.SPECTRO_INGEST_HOST ?? '0.0.0.0';
@@ -43,6 +46,9 @@ try {
   quotaSql = quotaConfig.enabled
     ? postgres(quotaConfig.reserverPostgresUrl, { max: 10, prepare: false })
     : undefined;
+  if (quotaSql !== undefined) {
+    await verifyQuotaReserverPrivileges(quotaSql);
+  }
 
   connection = await connect({
     servers: natsServers,
@@ -57,7 +63,7 @@ try {
   const quotaAdmission =
     quotaConfig.enabled && managedCustody !== undefined && quotaSql !== undefined
       ? new FencedQuotaAdmissionCoordinator({
-          custody: managedCustody.digestKeys,
+          custody: managedCustody,
           quotaAdmission: new PostgresQuotaAdmissionRepository(quotaSql),
           publisher: sink,
           leaseMs: quotaConfig.leaseMs,

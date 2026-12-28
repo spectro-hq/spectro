@@ -29,21 +29,32 @@ physical deletion, and self-serve signup are **not** authorized by PR 6.
 - `SPECTRO_QUOTA_ADMISSION_MODE`: `off` (default) or `enabled`. When `off`,
   `apps/ingest/src/server.ts` creates no quota PostgreSQL pool, initializes no
   managed custody client, and attaches no `quotaAdmission` handler.
-- `SPECTRO_QUOTA_RESERVER_POSTGRES_URL` (required when `enabled`): dedicated
-  least-privilege `spectro_quota_reserver` PostgreSQL URL, distinct from both
-  `SPECTRO_INGEST_KEY_POSTGRES_URL` and `SPECTRO_POSTGRES_URL`.
+- `SPECTRO_QUOTA_RESERVER_POSTGRES_URL` (required when `enabled`): PostgreSQL
+  URL for a dedicated `LOGIN` runtime account that inherits the `NOLOGIN`
+  capability role `spectro_quota_reserver` (`WITH INHERIT TRUE, SET FALSE`),
+  distinct from `SPECTRO_INGEST_KEY_POSTGRES_URL`, `SPECTRO_POSTGRES_URL`, and
+  `SPECTRO_EVENT_ADMISSION_POSTGRES_URL`. On startup,
+  `verifyQuotaReserverPrivileges()` queries PostgreSQL directly and fails closed
+  if the connected session is a superuser, holds `spectro_quota_owner`
+  membership (`USAGE`/`SET`), lacks `EXECUTE` on `quota.admit`,
+  `quota.finish_attempt`, or `quota.get_policy_metadata`, or can invoke
+  `quota.operator_release` / write directly to `quota.admission_reservations`.
 - Timing overrides (optional when `enabled`): `SPECTRO_QUOTA_LEASE_MS`
   (default `60000`, range `50..300000`), `SPECTRO_QUOTA_PUBLISH_TIMEOUT_MS`
   (default `15000`), and `SPECTRO_QUOTA_LEASE_SAFETY_MARGIN_MS` (default
   `1000`), requiring `publishTimeout + safetyMargin < leaseMs`.
 - Managed AWS KMS + Object Lock S3 custody (required when `enabled`; fails
-  closed at startup and rejects `local-test`):
+  closed at startup and rejects `local-test`, mutable KMS aliases, HTTP
+  redirects, and non-AWS production endpoints):
   - `SPECTRO_QUOTA_CUSTODY_PROVIDER=aws-kms+object-lock-s3`
   - `SPECTRO_QUOTA_KMS_REGION`, `SPECTRO_QUOTA_KMS_CURRENT_VERSION`,
-    `SPECTRO_QUOTA_KMS_KEYS_JSON` (version -> `{ kmsKeyId, knownAnswerMacHex }`),
-    optional `SPECTRO_QUOTA_KMS_ENDPOINT` (HTTPS required in production)
+    `SPECTRO_QUOTA_KMS_KEYS_JSON` (version -> `{ kmsKeyId, knownAnswerMacHex }`
+    using immutable key IDs or key ARNs, never aliases), optional
+    `SPECTRO_QUOTA_KMS_ENDPOINT` (trusted AWS HTTPS endpoint in production),
+    optional `SPECTRO_QUOTA_KMS_MAX_CONCURRENCY` (default `16`) and
+    `SPECTRO_QUOTA_KMS_MAX_QUEUE` (default `128`)
   - `SPECTRO_QUOTA_S3_BUCKET`, optional `SPECTRO_QUOTA_S3_REGION`,
-    `SPECTRO_QUOTA_S3_ENDPOINT` (HTTPS required in production),
+    `SPECTRO_QUOTA_S3_ENDPOINT` (trusted AWS HTTPS endpoint in production),
     `SPECTRO_QUOTA_S3_PREFIX`, `SPECTRO_QUOTA_S3_FORCE_PATH_STYLE`,
     `SPECTRO_QUOTA_S3_OBJECT_LOCK_MODE` (`COMPLIANCE` required in production)
   - `SPECTRO_QUOTA_AWS_ACCESS_KEY_ID`, `SPECTRO_QUOTA_AWS_SECRET_ACCESS_KEY`,
@@ -51,12 +62,18 @@ physical deletion, and self-serve signup are **not** authorized by PR 6.
     optional `SPECTRO_QUOTA_CUSTODY_TIMEOUT_MS` (`500..30000`, default `5000`)
 
 Before listening, `apps/ingest/src/server.ts` runs `verifyStartup()` against
-every configured KMS key version's known-answer HMAC check and verifies the S3
-bucket has Object Lock enabled. Arbitrary inputs are SHA-256 pre-hashed with a
+every configured KMS key version's known-answer HMAC check, verifies the S3
+bucket has Object Lock enabled, verifies PostgreSQL runtime privileges, and
+verifies `max_payload` / stream `max_msg_size` >= `1052672` bytes (use
+`infra/staging/upgrade-jetstream-max-msg-size.mjs` with admin NATS credentials
+to upgrade pre-existing streams). During live admission,
+`FencedQuotaAdmissionCoordinator` checks `quota.get_policy_metadata` against the
+cross-version maximum `COMPLIANCE`-locked S3 policy-revision floor (via
+`ListObjectVersions`, failing closed on delete markers, stale DB revisions,
+missing floors, S3 outages, or `current_digest_version` mismatches) with bounded
+per-project concurrency gating. Arbitrary inputs are SHA-256 pre-hashed with a
 domain separator before KMS `GenerateMac`/`VerifyMac` so raw payloads never
-leave the service boundary. S3 policy-protection records require a version ID,
-active Object Lock (`COMPLIANCE` mode or legal hold), matching scope, valid KMS
-MAC, and a monotonic minimum trusted policy revision floor.
+leave the service boundary.
 
 Fastify logging redacts `x-spectro-key`, `authorization`, and `cookie` headers
 and never logs rejected event payloads or AWS secrets. Shadow `would_reject`

@@ -19,7 +19,10 @@ import {
   resolveProcessorSymbolicationConfig,
 } from './config.js';
 import { AlertDeliveryWorker } from './alert-worker.js';
-import { PostgresEventAdmissionRepository } from './event-admission.js';
+import {
+  PostgresEventAdmissionRepository,
+  verifyEventAdmissionProcessorPrivileges,
+} from './event-admission.js';
 import { EventProcessor } from './processor.js';
 import { runProcessorServiceLoops } from './orchestration.js';
 import { PostgresIssueOccurrenceObserver } from './regression.js';
@@ -102,9 +105,12 @@ try {
   eventAdmissionSql = eventAdmissionConfig.enabled
     ? postgres(eventAdmissionConfig.postgresUrl, { max: 10, prepare: false })
     : undefined;
+  if (eventAdmissionSql !== undefined) {
+    await verifyEventAdmissionProcessorPrivileges(eventAdmissionSql);
+  }
   const eventAdmission =
     eventAdmissionSql !== undefined && managedCustody !== undefined
-      ? new PostgresEventAdmissionRepository(eventAdmissionSql, managedCustody.digestKeys)
+      ? new PostgresEventAdmissionRepository(eventAdmissionSql, managedCustody)
       : undefined;
 
   const connection = await connect({

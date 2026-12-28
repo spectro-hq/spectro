@@ -122,6 +122,11 @@ export function resolveIngestQuotaAdmissionConfig(
     'SPECTRO_QUOTA_RESERVER_POSTGRES_URL',
   );
 
+  if (reserverEndpoint.username.length < 1) {
+    throw new Error(
+      'SPECTRO_QUOTA_RESERVER_POSTGRES_URL must include an explicit least-privilege login username.',
+    );
+  }
   if (FORBIDDEN_QUOTA_RESERVER_ROLES.has(reserverEndpoint.username)) {
     throw new Error(
       'SPECTRO_QUOTA_RESERVER_POSTGRES_URL must use a dedicated least-privilege reservation role.',
@@ -138,17 +143,21 @@ export function resolveIngestQuotaAdmissionConfig(
     );
   }
 
-  const apiPostgresUrl = environment.SPECTRO_POSTGRES_URL?.trim();
-  if (apiPostgresUrl) {
-    const apiEndpoint = parsePostgresUrl(apiPostgresUrl, 'SPECTRO_POSTGRES_URL');
+  for (const [envName, rawUrl] of [
+    ['SPECTRO_POSTGRES_URL', environment.SPECTRO_POSTGRES_URL?.trim()],
+    [
+      'SPECTRO_EVENT_ADMISSION_POSTGRES_URL',
+      environment.SPECTRO_EVENT_ADMISSION_POSTGRES_URL?.trim(),
+    ],
+  ] as const) {
+    if (!rawUrl) continue;
+    const otherEndpoint = parsePostgresUrl(rawUrl, envName);
     if (
-      reserverPostgresUrl === apiPostgresUrl ||
-      reserverEndpoint.normalizedTarget === apiEndpoint.normalizedTarget ||
-      (reserverEndpoint.username.length > 0 && reserverEndpoint.username === apiEndpoint.username)
+      reserverPostgresUrl === rawUrl ||
+      reserverEndpoint.normalizedTarget === otherEndpoint.normalizedTarget ||
+      reserverEndpoint.username === otherEndpoint.username
     ) {
-      throw new Error(
-        'SPECTRO_QUOTA_RESERVER_POSTGRES_URL must be distinct from SPECTRO_POSTGRES_URL.',
-      );
+      throw new Error(`SPECTRO_QUOTA_RESERVER_POSTGRES_URL must be distinct from ${envName}.`);
     }
   }
 

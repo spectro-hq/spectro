@@ -154,22 +154,29 @@ export function resolveProcessorEventAdmissionConfig(
     postgresUrl,
     'SPECTRO_EVENT_ADMISSION_POSTGRES_URL',
   );
+  if (admissionEndpoint.username.length < 1) {
+    throw new Error(
+      'SPECTRO_EVENT_ADMISSION_POSTGRES_URL must include an explicit least-privilege login username.',
+    );
+  }
   if (FORBIDDEN_EVENT_ADMISSION_ROLES.has(admissionEndpoint.username)) {
     throw new Error(
       'SPECTRO_EVENT_ADMISSION_POSTGRES_URL must use a dedicated least-privilege processor role.',
     );
   }
-  const apiPostgresUrl = env.SPECTRO_POSTGRES_URL?.trim();
-  if (apiPostgresUrl) {
-    const apiEndpoint = parsePostgresEndpoint(apiPostgresUrl, 'SPECTRO_POSTGRES_URL');
+  for (const [envName, rawUrl] of [
+    ['SPECTRO_POSTGRES_URL', env.SPECTRO_POSTGRES_URL?.trim()],
+    ['SPECTRO_INGEST_KEY_POSTGRES_URL', env.SPECTRO_INGEST_KEY_POSTGRES_URL?.trim()],
+    ['SPECTRO_QUOTA_RESERVER_POSTGRES_URL', env.SPECTRO_QUOTA_RESERVER_POSTGRES_URL?.trim()],
+  ] as const) {
+    if (!rawUrl) continue;
+    const otherEndpoint = parsePostgresEndpoint(rawUrl, envName);
     if (
-      postgresUrl === apiPostgresUrl ||
-      admissionEndpoint.normalizedTarget === apiEndpoint.normalizedTarget ||
-      (admissionEndpoint.username.length > 0 && admissionEndpoint.username === apiEndpoint.username)
+      postgresUrl === rawUrl ||
+      admissionEndpoint.normalizedTarget === otherEndpoint.normalizedTarget ||
+      admissionEndpoint.username === otherEndpoint.username
     ) {
-      throw new Error(
-        'SPECTRO_EVENT_ADMISSION_POSTGRES_URL must be distinct from SPECTRO_POSTGRES_URL.',
-      );
+      throw new Error(`SPECTRO_EVENT_ADMISSION_POSTGRES_URL must be distinct from ${envName}.`);
     }
   }
   const custodyConfig = resolveManagedQuotaCustodyConfigFromEnv(env);

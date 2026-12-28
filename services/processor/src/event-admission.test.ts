@@ -9,6 +9,7 @@ import {
   EventAdmissionVerificationError,
   PostgresEventAdmissionRepository,
   parseEventAdmissionResolutionResult,
+  verifyEventAdmissionProcessorPrivileges,
 } from './event-admission.js';
 
 const KEY_V1 = Buffer.from('processor-event-admission-key-v1-0123456789');
@@ -39,7 +40,22 @@ function makeEvent(id: string, tag: string): SpectroEvent<'custom'> {
 }
 
 function fakeSql(handler: (keys: unknown) => Promise<unknown>): Sql {
-  const fn = async (_strings: TemplateStringsArray, value: unknown) => {
+  const fn = async (strings: TemplateStringsArray, value: unknown) => {
+    if (strings.join(' ').includes('get_policy_metadata')) {
+      return [
+        {
+          result: {
+            status: 'ok',
+            project_id: 'prj_checkout',
+            switch_mode: 'enforce',
+            policy_mode: 'enforce',
+            effective_mode: 'enforce',
+            policy_revision: 1,
+            current_digest_version: 2,
+          },
+        },
+      ];
+    }
     const result = await handler(value);
     return [{ result }];
   };
@@ -281,6 +297,97 @@ describe('PostgresEventAdmissionRepository', () => {
     );
     await expect(outageRepo.resolveAndVerify([event])).rejects.toBeInstanceOf(
       EventAdmissionLookupUnavailableError,
+    );
+  });
+
+  it('enforces live external policy floor and database privilege checks (P1-1, P1-4)', async () => {
+    const event = makeEvent('01994f36-017a-78db-82af-8d463d754f21', 'floor');
+    const digest = await custody.computeMac(1, encodeEventDigestBytes(event));
+    let dbRevision = 3;
+    const floorSql = (async (strings: TemplateStringsArray) => {
+      const query = strings.join(' ');
+      if (query.includes('get_policy_metadata')) {
+        return [
+          {
+            result: {
+              status: 'ok',
+              project_id: 'prj_checkout',
+              switch_mode: 'enforce',
+              policy_mode: 'enforce',
+              effective_mode: 'enforce',
+              policy_revision: dbRevision,
+              current_digest_version: 2,
+            },
+          },
+        ];
+      }
+      return [
+        {
+          result: {
+            records: [
+              {
+                project_id: 'prj_checkout',
+                environment: 'production',
+                event_id: event.id,
+                digest,
+                digest_key_version: 1,
+                epoch: 1,
+                first_admission_ms: 1_000,
+                state: 'confirmed',
+                tombstone: false,
+                tombstone_ms: null,
+                has_active_link: true,
+              },
+            ],
+          },
+        },
+      ];
+    }) as unknown as Sql;
+    Object.assign(floorSql, { json: (value: unknown) => value });
+
+    let externalFloor = 5;
+    let throwFloor = false;
+    const repo = new PostgresEventAdmissionRepository(floorSql, custody, {
+      policyFloorCacheTtlMs: 0,
+      policyProtection: {
+        target: 'aws-kms+object-lock-s3',
+        readMinimumTrustedPolicyRevision: async () => {
+          if (throwFloor) throw new Error('s3 unavailable');
+          return externalFloor;
+        },
+        readCheckpointDigest: async () => undefined,
+      },
+    });
+
+    await expect(repo.resolveAndVerify([event])).rejects.toMatchObject({
+      code: 'stale_policy_floor',
+    });
+    throwFloor = true;
+    await expect(repo.resolveAndVerify([event])).rejects.toMatchObject({
+      code: 'policy_floor_unavailable',
+    });
+    throwFloor = false;
+    dbRevision = 5;
+    await expect(repo.resolveAndVerify([event])).resolves.toHaveLength(1);
+
+    const badPrivSql = (async () => [
+      {
+        is_super: false,
+        owner_member: false,
+        owner_usage: false,
+        owner_set: false,
+        has_quota_usage: true,
+        can_resolve: true,
+        can_metadata: true,
+        can_admit: true,
+        can_operator_release: false,
+        can_insert_reservations: false,
+        can_update_reservations: false,
+        can_delete_reservations: false,
+      },
+    ]) as unknown as Sql;
+    await expect(verifyEventAdmissionProcessorPrivileges(badPrivSql)).rejects.toThrow(
+      /forbidden admission mutation/u,
     );
   });
 });

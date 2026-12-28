@@ -15,8 +15,11 @@ import {
 import {
   AdmissionPublishError,
   JetStreamAdmissionSink,
+  MAX_JETSTREAM_MESSAGE_BYTES,
   classifyJetStreamPublishError,
+  ensureJetStreamPipeline,
   findJetStreamSubmissionEvidence,
+  upgradeJetStreamMaxMsgSize,
 } from './jetstream.js';
 import { createSubmissionId } from './quota-identity.js';
 
@@ -29,8 +32,15 @@ const mocks = vi.hoisted(() => ({
         options: { msgID?: string; headers: { get(name: string): string }; timeout?: number },
       ) => Promise<{ stream: string; seq: number; duplicate: boolean }>
     >(),
-  streamsInfo:
-    vi.fn<() => Promise<{ state: { messages: number; first_seq: number; last_seq: number } }>>(),
+  streamsInfo: vi.fn<
+    () => Promise<{
+      config?: { subjects?: string[]; max_msg_size?: number };
+      state: { messages: number; first_seq: number; last_seq: number };
+    }>
+  >(),
+  streamsUpdate: vi.fn<(name: string, config: Record<string, unknown>) => Promise<void>>(),
+  streamsAdd: vi.fn<(config: Record<string, unknown>) => Promise<void>>(),
+  consumersInfo: vi.fn<() => Promise<{ config: { ack_policy: string } }>>(),
   getMessage: vi.fn<
     () => Promise<{
       seq: number;
@@ -48,7 +58,12 @@ vi.mock('@nats-io/jetstream', async (importOriginal) => {
     jetstreamManager: async () => ({
       streams: {
         info: mocks.streamsInfo,
+        update: mocks.streamsUpdate,
+        add: mocks.streamsAdd,
         getMessage: mocks.getMessage,
+      },
+      consumers: {
+        info: mocks.consumersInfo,
       },
     }),
   };
@@ -77,10 +92,13 @@ const envelope: Envelope = {
   ],
 };
 
-function connection(state: { closed?: boolean; draining?: boolean } = {}): NatsConnection {
+function connection(
+  state: { closed?: boolean; draining?: boolean; maxPayload?: number } = {},
+): NatsConnection {
   return {
     isClosed: () => state.closed ?? false,
     isDraining: () => state.draining ?? false,
+    ...(state.maxPayload === undefined ? {} : { info: { max_payload: state.maxPayload } }),
   } as unknown as NatsConnection;
 }
 
@@ -240,6 +258,56 @@ describe('findJetStreamSubmissionEvidence', () => {
     await expect(findJetStreamSubmissionEvidence(connection(), submissionId)).resolves.toEqual({
       stream: ADMITTED_STREAM,
       sequence: 1,
+    });
+  });
+});
+
+describe('ensureJetStreamPipeline and upgradeJetStreamMaxMsgSize (P1-3)', () => {
+  it('fails closed on undersized broker max_payload or existing stream max_msg_size', async () => {
+    await expect(ensureJetStreamPipeline(connection({ maxPayload: 1_048_576 }))).rejects.toThrow(
+      /max_payload.*1052672/u,
+    );
+
+    mocks.streamsInfo.mockResolvedValueOnce({
+      config: { subjects: [ADMITTED_SUBJECT], max_msg_size: 1_048_576 },
+      state: { messages: 2, first_seq: 1, last_seq: 2 },
+    });
+    await expect(
+      ensureJetStreamPipeline(connection({ maxPayload: MAX_JETSTREAM_MESSAGE_BYTES })),
+    ).rejects.toThrow(/upgrade-jetstream-max-msg-size\.mjs/u);
+  });
+
+  it('upgrades undersized stream idempotently while preserving existing configuration', async () => {
+    mocks.streamsInfo.mockResolvedValueOnce({
+      config: { subjects: [ADMITTED_SUBJECT], max_msg_size: 1_048_576 },
+      state: { messages: 5, first_seq: 1, last_seq: 5 },
+    });
+    mocks.streamsUpdate.mockResolvedValueOnce(undefined);
+
+    await expect(
+      upgradeJetStreamMaxMsgSize(connection({ maxPayload: MAX_JETSTREAM_MESSAGE_BYTES })),
+    ).resolves.toEqual({
+      streamName: ADMITTED_STREAM,
+      previousMaxMsgSize: 1_048_576,
+      currentMaxMsgSize: MAX_JETSTREAM_MESSAGE_BYTES,
+      upgraded: true,
+    });
+    expect(mocks.streamsUpdate).toHaveBeenCalledWith(ADMITTED_STREAM, {
+      subjects: [ADMITTED_SUBJECT],
+      max_msg_size: MAX_JETSTREAM_MESSAGE_BYTES,
+    });
+
+    mocks.streamsInfo.mockResolvedValueOnce({
+      config: { subjects: [ADMITTED_SUBJECT], max_msg_size: MAX_JETSTREAM_MESSAGE_BYTES },
+      state: { messages: 5, first_seq: 1, last_seq: 5 },
+    });
+    await expect(
+      upgradeJetStreamMaxMsgSize(connection({ maxPayload: MAX_JETSTREAM_MESSAGE_BYTES })),
+    ).resolves.toEqual({
+      streamName: ADMITTED_STREAM,
+      previousMaxMsgSize: MAX_JETSTREAM_MESSAGE_BYTES,
+      currentMaxMsgSize: MAX_JETSTREAM_MESSAGE_BYTES,
+      upgraded: false,
     });
   });
 });

@@ -15,6 +15,14 @@ const AWS_REGION_PATTERN = /^[a-z]{2}(?:-[a-z]+)+-\d+$/u;
 const S3_BUCKET_PATTERN = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/u;
 const VERSION_KEY_PATTERN = /^[1-9][0-9]{0,4}$/u;
 const OBJECT_LOCK_ENABLED_PATTERN = /<ObjectLockEnabled>\s*Enabled\s*<\/ObjectLockEnabled>/u;
+const TRUSTED_KMS_HOST_PATTERN =
+  /^(?:[a-z0-9-]+\.)?kms(?:-fips)?\.[a-z]{2}(?:-[a-z]+)+-\d+(?:\.vpce)?\.amazonaws\.com(?:\.cn)?$/u;
+const TRUSTED_S3_HOST_PATTERN =
+  /^(?:[a-z0-9.-]+\.)?s3(?:[.-](?:fips|dualstack))?(?:[.-][a-z]{2}(?:-[a-z]+)+-\d+)?(?:\.vpce)?\.amazonaws\.com(?:\.cn)?$/u;
+const IMMUTABLE_KMS_KEY_ID_PATTERN =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$/iu;
+const IMMUTABLE_KMS_KEY_ARN_PATTERN =
+  /^arn:aws(?:-[a-z0-9-]+)?:kms:([a-z]{2}(?:-[a-z]+)+-\d+):\d{12}:key\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$/iu;
 const KMS_MAC_ALGORITHM = 'HMAC_SHA_256';
 const KMS_TARGET_GENERATE_MAC = 'TrentService.GenerateMac';
 const KMS_TARGET_VERIFY_MAC = 'TrentService.VerifyMac';
@@ -25,10 +33,19 @@ const DEFAULT_S3_PREFIX = 'quota-custody/';
 const DEFAULT_TIMEOUT_MS = 5_000;
 const MIN_TIMEOUT_MS = 500;
 const MAX_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_CONCURRENT_KMS_CALLS = 16;
+const MIN_CONCURRENT_KMS_CALLS = 1;
+const MAX_CONCURRENT_KMS_CALLS = 128;
+const DEFAULT_MAX_QUEUED_KMS_CALLS = 128;
+const MAX_QUEUED_KMS_CALLS = 4_096;
 const MAX_VERSIONS = 64;
 const MAX_KMS_KEY_ID_LENGTH = 2_048;
 const MAX_POLICY_OBJECT_BYTES = 16_384;
 const MAX_KMS_RESPONSE_BYTES = 16_384;
+const MAX_LIST_VERSIONS_BYTES = 262_144;
+const MAX_LIST_VERSION_PAGES = 10;
+const MAX_INSPECTED_VERSIONS = 100;
+const MAX_CONCURRENT_S3_VERSION_READS = 4;
 const MAX_VERSION_NUMBER = 65_535;
 const MAC_BYTE_LENGTH = 32;
 
@@ -65,6 +82,9 @@ export interface ManagedQuotaCustodyConfig {
   readonly kmsEndpoint?: string;
   readonly s3: ManagedQuotaS3ObjectLockConfig;
   readonly timeoutMs?: number;
+  readonly allowCustomEndpoint?: boolean;
+  readonly maxConcurrentKmsCalls?: number;
+  readonly maxQueuedKmsCalls?: number;
   readonly now?: () => Date;
   readonly fetchImpl?: typeof fetch;
 }
@@ -90,7 +110,87 @@ interface QuotaPolicyProtectionPayload {
 interface NormalizedKeyVersion {
   readonly version: number;
   readonly kmsKeyId: string;
+  readonly kmsKeyArnRegion?: string;
+  readonly rawKeyUuid: string;
+  readonly isArn: boolean;
   readonly knownAnswerMacHex: string;
+}
+
+interface ListedObjectVersion {
+  readonly key: string;
+  readonly versionId: string;
+  readonly isLatest: boolean;
+}
+
+interface ParsedListObjectVersionsPage {
+  readonly versions: readonly ListedObjectVersion[];
+  readonly deleteMarkers: readonly ListedObjectVersion[];
+  readonly isTruncated: boolean;
+  readonly nextKeyMarker?: string;
+  readonly nextVersionIdMarker?: string;
+}
+
+interface SemaphoreWaiter {
+  readonly resolve: () => void;
+  readonly reject: (error: QuotaCustodyUnavailableError) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+class AsyncSemaphore {
+  readonly #maxConcurrent: number;
+  readonly #maxQueued: number;
+  #inFlight = 0;
+  readonly #queue: SemaphoreWaiter[] = [];
+
+  constructor(maxConcurrent: number, maxQueued: number) {
+    this.#maxConcurrent = maxConcurrent;
+    this.#maxQueued = maxQueued;
+  }
+
+  async run<T>(timeoutMs: number, task: () => Promise<T>): Promise<T> {
+    await this.#acquire(timeoutMs);
+    try {
+      return await task();
+    } finally {
+      this.#release();
+    }
+  }
+
+  #acquire(timeoutMs: number): Promise<void> {
+    if (this.#inFlight < this.#maxConcurrent) {
+      this.#inFlight += 1;
+      return Promise.resolve();
+    }
+    if (this.#queue.length >= this.#maxQueued) {
+      return Promise.reject(
+        new QuotaCustodyUnavailableError('AWS KMS custody concurrency limit exceeded.'),
+      );
+    }
+    return new Promise<void>((resolve, reject) => {
+      const waiter: SemaphoreWaiter = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const index = this.#queue.indexOf(waiter);
+          if (index !== -1) {
+            this.#queue.splice(index, 1);
+          }
+          reject(new QuotaCustodyUnavailableError('AWS KMS custody concurrency wait timed out.'));
+        }, timeoutMs),
+      };
+      this.#queue.push(waiter);
+    });
+  }
+
+  #release(): void {
+    const next = this.#queue.shift();
+    if (next !== undefined) {
+      clearTimeout(next.timer);
+      next.resolve();
+      return;
+    }
+    this.#inFlight = Math.max(0, this.#inFlight - 1);
+  }
 }
 
 function sha256Hex(data: string | Uint8Array): string {
@@ -160,18 +260,96 @@ function validatePrefix(prefix: string): string {
   return prefix.endsWith('/') ? prefix : `${prefix}/`;
 }
 
-function validateEndpoint(raw: string, label: string, requireHttps: boolean): URL {
+function parseImmutableKmsKey(
+  rawKeyId: string,
+  expectedRegion: string,
+): {
+  readonly kmsKeyId: string;
+  readonly kmsKeyArnRegion?: string;
+  readonly rawKeyUuid: string;
+  readonly isArn: boolean;
+} {
+  const trimmed = rawKeyId.trim();
+  if (trimmed.length < 1 || trimmed.length > MAX_KMS_KEY_ID_LENGTH) {
+    throw new QuotaCustodyUnavailableError('Managed quota custody KMS key ID is invalid.');
+  }
+  if (trimmed.startsWith('alias/') || /:alias\//iu.test(trimmed)) {
+    throw new QuotaCustodyUnavailableError(
+      'Managed quota custody forbids mutable KMS aliases; configure an immutable key ID or key ARN.',
+    );
+  }
+  const arnMatch = IMMUTABLE_KMS_KEY_ARN_PATTERN.exec(trimmed);
+  if (arnMatch !== null) {
+    const arnRegion = arnMatch[1]!.toLowerCase();
+    const keyUuid = arnMatch[2]!.toLowerCase();
+    if (arnRegion !== expectedRegion.toLowerCase()) {
+      throw new QuotaCustodyUnavailableError(
+        'Managed quota custody KMS key ARN region does not match configured KMS region.',
+      );
+    }
+    return {
+      kmsKeyId: trimmed,
+      kmsKeyArnRegion: arnRegion,
+      rawKeyUuid: keyUuid,
+      isArn: true,
+    };
+  }
+  if (IMMUTABLE_KMS_KEY_ID_PATTERN.test(trimmed)) {
+    return {
+      kmsKeyId: trimmed,
+      rawKeyUuid: trimmed.toLowerCase(),
+      isArn: false,
+    };
+  }
+  throw new QuotaCustodyUnavailableError(
+    'Managed quota custody requires an immutable AWS KMS key ID or key ARN.',
+  );
+}
+
+function assertReturnedKmsKeyMatches(
+  config: NormalizedKeyVersion,
+  expectedRegion: string,
+  returnedKeyId: unknown,
+): void {
+  if (typeof returnedKeyId !== 'string' || returnedKeyId.trim().length < 1) {
+    throw new QuotaCustodyUnavailableError('AWS KMS response did not include the immutable KeyId.');
+  }
+  const returned = returnedKeyId.trim();
+  if (config.isArn) {
+    if (returned.toLowerCase() !== config.kmsKeyId.toLowerCase()) {
+      throw new QuotaCustodyUnavailableError(
+        'AWS KMS response KeyId does not match the configured immutable key ARN.',
+      );
+    }
+    return;
+  }
+  if (returned.toLowerCase() === config.rawKeyUuid) {
+    return;
+  }
+  const arnMatch = IMMUTABLE_KMS_KEY_ARN_PATTERN.exec(returned);
+  if (
+    arnMatch !== null &&
+    arnMatch[1]!.toLowerCase() === expectedRegion.toLowerCase() &&
+    arnMatch[2]!.toLowerCase() === config.rawKeyUuid
+  ) {
+    return;
+  }
+  throw new QuotaCustodyUnavailableError(
+    'AWS KMS response KeyId does not match the configured immutable key ID.',
+  );
+}
+
+function validateEndpoint(
+  raw: string,
+  service: 'kms' | 's3',
+  label: string,
+  allowCustomEndpoint: boolean,
+): URL {
   let parsed: URL;
   try {
     parsed = new URL(raw);
   } catch {
     throw new QuotaCustodyUnavailableError(`${label} is not a valid URL.`);
-  }
-  if (requireHttps && parsed.protocol !== 'https:') {
-    throw new QuotaCustodyUnavailableError(`${label} must use HTTPS in production.`);
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new QuotaCustodyUnavailableError(`${label} must use HTTP or HTTPS.`);
   }
   if (
     parsed.username !== '' ||
@@ -182,6 +360,20 @@ function validateEndpoint(raw: string, label: string, requireHttps: boolean): UR
     throw new QuotaCustodyUnavailableError(
       `${label} must not contain credentials, query parameters, or fragments.`,
     );
+  }
+  if (!allowCustomEndpoint) {
+    if (parsed.protocol !== 'https:') {
+      throw new QuotaCustodyUnavailableError(`${label} must use HTTPS.`);
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    const pattern = service === 'kms' ? TRUSTED_KMS_HOST_PATTERN : TRUSTED_S3_HOST_PATTERN;
+    if (!pattern.test(hostname)) {
+      throw new QuotaCustodyUnavailableError(`${label} must target a trusted AWS endpoint.`);
+    }
+    return parsed;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new QuotaCustodyUnavailableError(`${label} must use HTTP or HTTPS.`);
   }
   return parsed;
 }
@@ -270,14 +462,116 @@ async function readBoundedBytes(
   if (contentLengthHeader !== null) {
     const declaredLength = Number(contentLengthHeader);
     if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
       throw new QuotaCustodyUnavailableError(errorMessage);
     }
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.byteLength > maxBytes) {
-    throw new QuotaCustodyUnavailableError(errorMessage);
+  if (response.body === null) {
+    return Buffer.alloc(0);
   }
-  return buffer;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      // oxlint-disable-next-line no-await-in-loop -- stream chunks sequentially to enforce byte bound immediately.
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        // oxlint-disable-next-line no-await-in-loop -- cancel stream immediately before failing closed.
+        await reader.cancel().catch(() => undefined);
+        throw new QuotaCustodyUnavailableError(errorMessage);
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (error instanceof QuotaCustodyUnavailableError) {
+      throw error;
+    }
+    throw new QuotaCustodyUnavailableError('Managed quota custody response stream failed.');
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
+function unescapeXml(value: string): string {
+  return value
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&apos;', "'")
+    .replaceAll('&amp;', '&');
+}
+
+function readXmlTag(block: string, tagName: string): string | undefined {
+  const pattern = new RegExp(`<${tagName}>([\\s\\S]*?)</${tagName}>`, 'u');
+  const match = pattern.exec(block);
+  if (match === null || match[1] === undefined) return undefined;
+  return unescapeXml(match[1].trim());
+}
+
+function parseListObjectVersionsXml(
+  xml: string,
+  expectedKey: string,
+): ParsedListObjectVersionsPage {
+  if (!/<ListVersionsResult(?:\s|>)/u.test(xml) || !/<\/ListVersionsResult>/u.test(xml)) {
+    throw new QuotaCustodyUnavailableError(
+      'AWS S3 ListObjectVersions returned an invalid XML payload.',
+    );
+  }
+  const versions: ListedObjectVersion[] = [];
+  const versionPattern = /<Version>([\s\S]*?)<\/Version>/gu;
+  for (const match of xml.matchAll(versionPattern)) {
+    const block = match[1] ?? '';
+    const key = readXmlTag(block, 'Key');
+    const versionId = readXmlTag(block, 'VersionId');
+    const isLatestRaw = readXmlTag(block, 'IsLatest');
+    if (key === undefined || versionId === undefined || versionId.length < 1) {
+      throw new QuotaCustodyUnavailableError(
+        'AWS S3 ListObjectVersions returned a malformed Version entry.',
+      );
+    }
+    if (key === expectedKey) {
+      versions.push({ key, versionId, isLatest: isLatestRaw === 'true' });
+    }
+  }
+
+  const deleteMarkers: ListedObjectVersion[] = [];
+  const deleteMarkerPattern = /<DeleteMarker>([\s\S]*?)<\/DeleteMarker>/gu;
+  for (const match of xml.matchAll(deleteMarkerPattern)) {
+    const block = match[1] ?? '';
+    const key = readXmlTag(block, 'Key');
+    const versionId = readXmlTag(block, 'VersionId');
+    const isLatestRaw = readXmlTag(block, 'IsLatest');
+    if (key === undefined || versionId === undefined || versionId.length < 1) {
+      throw new QuotaCustodyUnavailableError(
+        'AWS S3 ListObjectVersions returned a malformed DeleteMarker entry.',
+      );
+    }
+    if (key === expectedKey) {
+      deleteMarkers.push({ key, versionId, isLatest: isLatestRaw === 'true' });
+    }
+  }
+
+  const isTruncatedRaw = readXmlTag(xml, 'IsTruncated');
+  const isTruncated = isTruncatedRaw === 'true';
+  const nextKeyMarker = readXmlTag(xml, 'NextKeyMarker');
+  const nextVersionIdMarker = readXmlTag(xml, 'NextVersionIdMarker');
+  if (isTruncated && (!nextKeyMarker || nextKeyMarker.length < 1)) {
+    throw new QuotaCustodyUnavailableError(
+      'AWS S3 ListObjectVersions truncated response is missing pagination markers.',
+    );
+  }
+  return {
+    versions,
+    deleteMarkers,
+    isTruncated,
+    ...(nextKeyMarker === undefined ? {} : { nextKeyMarker }),
+    ...(nextVersionIdMarker === undefined ? {} : { nextVersionIdMarker }),
+  };
 }
 
 function extractKmsErrorType(response: Response, bodyText: string): string | undefined {
@@ -312,7 +606,7 @@ function parsePositiveIntegerEnv(raw: string, name: string, min: number, max: nu
   return parsed;
 }
 
-function parseKmsKeysJson(raw: string): readonly ManagedQuotaKeyVersionConfig[] {
+function parseKmsKeysJson(raw: string, region: string): readonly ManagedQuotaKeyVersionConfig[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -339,15 +633,12 @@ function parseKmsKeysJson(raw: string): readonly ManagedQuotaKeyVersionConfig[] 
     validateVersion(version);
     const kmsKeyId = value.kmsKeyId;
     const knownAnswerMacHex = value.knownAnswerMacHex;
-    if (
-      typeof kmsKeyId !== 'string' ||
-      kmsKeyId.trim().length < 1 ||
-      kmsKeyId.length > MAX_KMS_KEY_ID_LENGTH
-    ) {
+    if (typeof kmsKeyId !== 'string') {
       throw new QuotaCustodyUnavailableError(
         'SPECTRO_QUOTA_KMS_KEYS_JSON entry has an invalid kmsKeyId.',
       );
     }
+    const normalizedKey = parseImmutableKmsKey(kmsKeyId, region);
     if (typeof knownAnswerMacHex !== 'string' || !DIGEST_HEX_PATTERN.test(knownAnswerMacHex)) {
       throw new QuotaCustodyUnavailableError(
         'SPECTRO_QUOTA_KMS_KEYS_JSON entry has an invalid knownAnswerMacHex.',
@@ -355,7 +646,7 @@ function parseKmsKeysJson(raw: string): readonly ManagedQuotaKeyVersionConfig[] 
     }
     keyVersions.push({
       version,
-      kmsKeyId: kmsKeyId.trim(),
+      kmsKeyId: normalizedKey.kmsKeyId,
       knownAnswerMacHex,
     });
   }
@@ -452,6 +743,23 @@ export function resolveManagedQuotaCustodyConfigFromEnv(
   }
 
   const isProduction = env.NODE_ENV === 'production';
+  const allowCustomRaw = env.SPECTRO_QUOTA_ALLOW_CUSTOM_ENDPOINTS?.trim();
+  let allowCustomEndpoint = false;
+  if (allowCustomRaw !== undefined && allowCustomRaw.length > 0) {
+    if (allowCustomRaw === 'true') {
+      if (isProduction) {
+        throw new QuotaCustodyUnavailableError(
+          'SPECTRO_QUOTA_ALLOW_CUSTOM_ENDPOINTS is forbidden in production.',
+        );
+      }
+      allowCustomEndpoint = true;
+    } else if (allowCustomRaw !== 'false') {
+      throw new QuotaCustodyUnavailableError(
+        'SPECTRO_QUOTA_ALLOW_CUSTOM_ENDPOINTS must be true or false.',
+      );
+    }
+  }
+
   const region = env.SPECTRO_QUOTA_KMS_REGION?.trim();
   if (!region || !AWS_REGION_PATTERN.test(region)) {
     throw new QuotaCustodyUnavailableError(
@@ -478,7 +786,7 @@ export function resolveManagedQuotaCustodyConfigFromEnv(
       'Managed quota custody requires SPECTRO_QUOTA_KMS_KEYS_JSON.',
     );
   }
-  const keyVersions = parseKmsKeysJson(keysJson);
+  const keyVersions = parseKmsKeysJson(keysJson, region);
   if (!keyVersions.some((entry) => entry.version === currentVersion)) {
     throw new QuotaCustodyUnavailableError(
       'SPECTRO_QUOTA_KMS_KEYS_JSON must include the current digest key version.',
@@ -488,7 +796,12 @@ export function resolveManagedQuotaCustodyConfigFromEnv(
   const kmsEndpointRaw = env.SPECTRO_QUOTA_KMS_ENDPOINT?.trim();
   const kmsEndpoint =
     kmsEndpointRaw && kmsEndpointRaw.length > 0
-      ? validateEndpoint(kmsEndpointRaw, 'SPECTRO_QUOTA_KMS_ENDPOINT', isProduction).toString()
+      ? validateEndpoint(
+          kmsEndpointRaw,
+          'kms',
+          'SPECTRO_QUOTA_KMS_ENDPOINT',
+          allowCustomEndpoint,
+        ).toString()
       : undefined;
 
   const s3Bucket = env.SPECTRO_QUOTA_S3_BUCKET?.trim();
@@ -509,7 +822,12 @@ export function resolveManagedQuotaCustodyConfigFromEnv(
   const s3EndpointRaw = env.SPECTRO_QUOTA_S3_ENDPOINT?.trim();
   const s3Endpoint =
     s3EndpointRaw && s3EndpointRaw.length > 0
-      ? validateEndpoint(s3EndpointRaw, 'SPECTRO_QUOTA_S3_ENDPOINT', isProduction).toString()
+      ? validateEndpoint(
+          s3EndpointRaw,
+          's3',
+          'SPECTRO_QUOTA_S3_ENDPOINT',
+          allowCustomEndpoint,
+        ).toString()
       : undefined;
 
   const s3PrefixRaw = env.SPECTRO_QUOTA_S3_PREFIX;
@@ -569,6 +887,23 @@ export function resolveManagedQuotaCustodyConfigFromEnv(
         )
       : DEFAULT_TIMEOUT_MS;
 
+  const maxConcurrencyRaw = env.SPECTRO_QUOTA_KMS_MAX_CONCURRENCY?.trim();
+  const maxConcurrentKmsCalls =
+    maxConcurrencyRaw && maxConcurrencyRaw.length > 0
+      ? parsePositiveIntegerEnv(
+          maxConcurrencyRaw,
+          'SPECTRO_QUOTA_KMS_MAX_CONCURRENCY',
+          MIN_CONCURRENT_KMS_CALLS,
+          MAX_CONCURRENT_KMS_CALLS,
+        )
+      : DEFAULT_MAX_CONCURRENT_KMS_CALLS;
+
+  const maxQueueRaw = env.SPECTRO_QUOTA_KMS_MAX_QUEUE?.trim();
+  const maxQueuedKmsCalls =
+    maxQueueRaw && maxQueueRaw.length > 0
+      ? parsePositiveIntegerEnv(maxQueueRaw, 'SPECTRO_QUOTA_KMS_MAX_QUEUE', 0, MAX_QUEUED_KMS_CALLS)
+      : DEFAULT_MAX_QUEUED_KMS_CALLS;
+
   return {
     region,
     credentials: {
@@ -590,16 +925,43 @@ export function resolveManagedQuotaCustodyConfigFromEnv(
       allowMissingFloorForUnprovisionedScope: false,
     },
     timeoutMs,
+    allowCustomEndpoint,
+    maxConcurrentKmsCalls,
+    maxQueuedKmsCalls,
   };
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  mapper: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results: R[] = Array.from({ length: items.length });
+  let nextIndex = 0;
+  const workerCount = Math.min(items.length, Math.max(1, limit));
+  const workers = Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const current = nextIndex;
+      if (current >= items.length) return;
+      nextIndex += 1;
+      // oxlint-disable-next-line no-await-in-loop -- bounded worker pool pulls items sequentially per slot.
+      results[current] = await mapper(items[current]!);
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }
 
 /**
  * AWS KMS + S3 Object Lock adapter for ADR-067 quota custody.
  *
  * Uses Node's built-in `node:crypto` SigV4 signing and `fetch` with bounded
- * timeouts to avoid pulling AWS SDK dependencies into the repository. Every
- * error path fails closed and never exposes AWS credentials, Authorization
- * headers, or raw payloads.
+ * timeouts, `redirect: 'error'`, strictly bounded streaming response reads,
+ * bounded KMS concurrency, immutable KMS key bindings, and cross-version S3
+ * Object Lock floor monotonicity across processes and restarts. Every error
+ * path fails closed and never exposes AWS credentials, Authorization headers,
+ * or raw payloads.
  */
 export class AwsManagedQuotaCustody
   implements QuotaCustodyPort, QuotaDigestKeyCustody, QuotaExternalPolicyCustody
@@ -621,6 +983,7 @@ export class AwsManagedQuotaCustody
   readonly #timeoutMs: number;
   readonly #now: () => Date;
   readonly #fetchImpl: typeof fetch;
+  readonly #kmsSemaphore: AsyncSemaphore;
   readonly #verifiedVersions = new Set<number>();
   readonly #inFlightVerifications = new Map<number, Promise<void>>();
   readonly #observedFloors = new Map<string, number>();
@@ -653,13 +1016,10 @@ export class AwsManagedQuotaCustody
       if (this.#keyVersions.has(entry.version)) {
         throw new QuotaCustodyUnavailableError('Duplicate managed quota digest key version.');
       }
-      if (
-        typeof entry.kmsKeyId !== 'string' ||
-        entry.kmsKeyId.trim().length < 1 ||
-        entry.kmsKeyId.length > MAX_KMS_KEY_ID_LENGTH
-      ) {
+      if (typeof entry.kmsKeyId !== 'string') {
         throw new QuotaCustodyUnavailableError('Managed quota custody KMS key ID is invalid.');
       }
+      const parsedKey = parseImmutableKmsKey(entry.kmsKeyId, config.region);
       if (
         typeof entry.knownAnswerMacHex !== 'string' ||
         !DIGEST_HEX_PATTERN.test(entry.knownAnswerMacHex)
@@ -670,7 +1030,12 @@ export class AwsManagedQuotaCustody
       }
       this.#keyVersions.set(entry.version, {
         version: entry.version,
-        kmsKeyId: entry.kmsKeyId.trim(),
+        kmsKeyId: parsedKey.kmsKeyId,
+        ...(parsedKey.kmsKeyArnRegion === undefined
+          ? {}
+          : { kmsKeyArnRegion: parsedKey.kmsKeyArnRegion }),
+        rawKeyUuid: parsedKey.rawKeyUuid,
+        isArn: parsedKey.isArn,
         knownAnswerMacHex: entry.knownAnswerMacHex,
       });
     }
@@ -697,12 +1062,36 @@ export class AwsManagedQuotaCustody
     ) {
       throw new QuotaCustodyUnavailableError('Managed quota custody timeout is out of bounds.');
     }
+    const maxConcurrentKmsCalls = config.maxConcurrentKmsCalls ?? DEFAULT_MAX_CONCURRENT_KMS_CALLS;
+    if (
+      !Number.isSafeInteger(maxConcurrentKmsCalls) ||
+      maxConcurrentKmsCalls < MIN_CONCURRENT_KMS_CALLS ||
+      maxConcurrentKmsCalls > MAX_CONCURRENT_KMS_CALLS
+    ) {
+      throw new QuotaCustodyUnavailableError(
+        'Managed quota custody KMS concurrency bound is invalid.',
+      );
+    }
+    const maxQueuedKmsCalls = config.maxQueuedKmsCalls ?? DEFAULT_MAX_QUEUED_KMS_CALLS;
+    if (
+      !Number.isSafeInteger(maxQueuedKmsCalls) ||
+      maxQueuedKmsCalls < 0 ||
+      maxQueuedKmsCalls > MAX_QUEUED_KMS_CALLS
+    ) {
+      throw new QuotaCustodyUnavailableError('Managed quota custody KMS queue bound is invalid.');
+    }
 
+    const allowCustomEndpoint = config.allowCustomEndpoint ?? false;
     const kmsEndpointRaw = config.kmsEndpoint ?? `https://kms.${config.region}.amazonaws.com`;
     const s3EndpointRaw = config.s3.endpoint ?? `https://s3.${s3Region}.amazonaws.com`;
 
     this.#region = config.region;
-    this.#kmsEndpoint = validateEndpoint(kmsEndpointRaw, 'KMS endpoint', false);
+    this.#kmsEndpoint = validateEndpoint(
+      kmsEndpointRaw,
+      'kms',
+      'KMS endpoint',
+      allowCustomEndpoint,
+    );
     this.#credentials = {
       accessKeyId: config.credentials.accessKeyId.trim(),
       secretAccessKey: config.credentials.secretAccessKey.trim(),
@@ -713,7 +1102,7 @@ export class AwsManagedQuotaCustody
     this.#currentVersion = config.currentVersion;
     this.#s3Bucket = config.s3.bucket;
     this.#s3Region = s3Region;
-    this.#s3Endpoint = validateEndpoint(s3EndpointRaw, 'S3 endpoint', false);
+    this.#s3Endpoint = validateEndpoint(s3EndpointRaw, 's3', 'S3 endpoint', allowCustomEndpoint);
     this.#s3Prefix = s3Prefix;
     this.#s3ForcePathStyle = config.s3.forcePathStyle ?? config.s3.endpoint !== undefined;
     this.#requiredObjectLockMode = config.s3.requiredObjectLockMode ?? 'COMPLIANCE';
@@ -723,6 +1112,7 @@ export class AwsManagedQuotaCustody
     this.#timeoutMs = timeoutMs;
     this.#now = config.now ?? (() => new Date());
     this.#fetchImpl = config.fetchImpl ?? fetch;
+    this.#kmsSemaphore = new AsyncSemaphore(maxConcurrentKmsCalls, maxQueuedKmsCalls);
   }
 
   get digestKeys(): QuotaDigestKeyCustody {
@@ -743,37 +1133,40 @@ export class AwsManagedQuotaCustody
   }
 
   async #kmsRequest(target: string, body: Record<string, unknown>): Promise<Response> {
-    const serialized = JSON.stringify(body);
-    const payloadBytes = Buffer.from(serialized, 'utf8');
-    const url = new URL(this.#kmsEndpoint.toString());
-    if (url.pathname === '') url.pathname = '/';
-    const canonicalUri = url.pathname;
-    const headers = signAwsV4Request({
-      service: 'kms',
-      region: this.#region,
-      method: 'POST',
-      url,
-      canonicalUri,
-      canonicalQueryString: '',
-      headers: {
-        'content-type': 'application/x-amz-json-1.1',
-        'x-amz-target': target,
-      },
-      payloadHash: sha256Hex(payloadBytes),
-      credentials: this.#credentials,
-      date: this.#now(),
-    });
-
-    try {
-      return await this.#fetchImpl(url.toString(), {
+    return this.#kmsSemaphore.run(this.#timeoutMs, async () => {
+      const serialized = JSON.stringify(body);
+      const payloadBytes = Buffer.from(serialized, 'utf8');
+      const url = new URL(this.#kmsEndpoint.toString());
+      if (url.pathname === '') url.pathname = '/';
+      const canonicalUri = url.pathname;
+      const headers = signAwsV4Request({
+        service: 'kms',
+        region: this.#region,
         method: 'POST',
-        headers,
-        body: payloadBytes,
-        signal: AbortSignal.timeout(this.#timeoutMs),
+        url,
+        canonicalUri,
+        canonicalQueryString: '',
+        headers: {
+          'content-type': 'application/x-amz-json-1.1',
+          'x-amz-target': target,
+        },
+        payloadHash: sha256Hex(payloadBytes),
+        credentials: this.#credentials,
+        date: this.#now(),
       });
-    } catch {
-      throw new QuotaCustodyUnavailableError('AWS KMS custody request failed or timed out.');
-    }
+
+      try {
+        return await this.#fetchImpl(url.toString(), {
+          method: 'POST',
+          headers,
+          body: payloadBytes,
+          redirect: 'error',
+          signal: AbortSignal.timeout(this.#timeoutMs),
+        });
+      } catch {
+        throw new QuotaCustodyUnavailableError('AWS KMS custody request failed or timed out.');
+      }
+    });
   }
 
   async #s3Get(
@@ -824,6 +1217,7 @@ export class AwsManagedQuotaCustody
       return await this.#fetchImpl(url.toString(), {
         method: 'GET',
         headers,
+        redirect: 'error',
         signal: AbortSignal.timeout(this.#timeoutMs),
       });
     } catch {
@@ -892,6 +1286,7 @@ export class AwsManagedQuotaCustody
     ) {
       throw new QuotaCustodyUnavailableError('AWS KMS VerifyMac returned an invalid payload.');
     }
+    assertReturnedKmsKeyMatches(config, this.#region, parsed.KeyId);
     return parsed.MacValid;
   }
 
@@ -936,6 +1331,7 @@ export class AwsManagedQuotaCustody
   async verifyObjectLockBucket(): Promise<void> {
     const response = await this.#s3Get(undefined, { 'object-lock': '' });
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       throw new QuotaCustodyUnavailableError(
         `AWS S3 Object Lock configuration check failed with status ${String(response.status)}.`,
       );
@@ -967,6 +1363,7 @@ export class AwsManagedQuotaCustody
       Message: message.toString('base64'),
     });
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       throw new QuotaCustodyUnavailableError(
         `AWS KMS GenerateMac failed with status ${String(response.status)}.`,
       );
@@ -989,6 +1386,7 @@ export class AwsManagedQuotaCustody
     ) {
       throw new QuotaCustodyUnavailableError('AWS KMS GenerateMac returned an invalid payload.');
     }
+    assertReturnedKmsKeyMatches(config, this.#region, parsed.KeyId);
     const decoded = decodeBase64Exact(parsed.Mac, MAC_BYTE_LENGTH);
     if (decoded === undefined) {
       throw new QuotaCustodyUnavailableError('AWS KMS GenerateMac returned an invalid MAC length.');
@@ -1002,11 +1400,16 @@ export class AwsManagedQuotaCustody
     return this.#rawVerifyMac(config, bytes, digestHex);
   }
 
-  #assertObjectLockHeaders(headers: Headers): void {
+  #assertObjectLockHeaders(headers: Headers, expectedVersionId?: string): void {
     const versionId = headers.get('x-amz-version-id')?.trim();
     if (!versionId) {
       throw new QuotaCustodyUnavailableError(
         'Quota policy protection object is missing its S3 version ID.',
+      );
+    }
+    if (expectedVersionId !== undefined && versionId !== expectedVersionId) {
+      throw new QuotaCustodyUnavailableError(
+        'Quota policy protection object version ID did not match the requested version.',
       );
     }
 
@@ -1122,29 +1525,83 @@ export class AwsManagedQuotaCustody
     };
   }
 
-  async #readPolicyProtection(
-    scope: QuotaScopeReference,
-  ): Promise<QuotaPolicyProtectionRecord | undefined> {
-    validateScope(scope);
-    const scopeKey = quotaScopeKey(scope);
-    const objectKey = `${this.#s3Prefix}scopes/${sha256Hex(scopeKey)}/policy-protection.json`;
-    const response = await this.#s3Get(objectKey);
+  async #listObjectVersions(objectKey: string): Promise<{
+    readonly versions: readonly ListedObjectVersion[];
+    readonly hasLatestDeleteMarker: boolean;
+  }> {
+    const versions: ListedObjectVersion[] = [];
+    let hasLatestDeleteMarker = false;
+    let keyMarker: string | undefined;
+    let versionIdMarker: string | undefined;
 
-    if (response.status === 404) {
-      if (this.#observedFloors.has(scopeKey) || !this.#allowMissingFloorForUnprovisionedScope) {
+    for (let pageIndex = 0; pageIndex < MAX_LIST_VERSION_PAGES; pageIndex += 1) {
+      const query: Record<string, string> = {
+        versions: '',
+        prefix: objectKey,
+        'max-keys': '100',
+        ...(keyMarker === undefined ? {} : { 'key-marker': keyMarker }),
+        ...(versionIdMarker === undefined ? {} : { 'version-id-marker': versionIdMarker }),
+      };
+      // oxlint-disable-next-line no-await-in-loop -- paginated S3 ListObjectVersions reads sequentially.
+      const response = await this.#s3Get(undefined, query);
+      if (!response.ok) {
+        // oxlint-disable-next-line no-await-in-loop -- release response body before failing closed.
+        await response.body?.cancel().catch(() => undefined);
         throw new QuotaCustodyUnavailableError(
-          'Quota policy protection record is missing from S3 Object Lock custody.',
+          `AWS S3 ListObjectVersions failed with status ${String(response.status)}.`,
         );
       }
-      return undefined;
+      // oxlint-disable-next-line no-await-in-loop -- bounded streaming read per pagination page.
+      const bodyBuffer = await readBoundedBytes(
+        response,
+        MAX_LIST_VERSIONS_BYTES,
+        'AWS S3 ListObjectVersions response exceeded the maximum size.',
+      );
+      const page = parseListObjectVersionsXml(bodyBuffer.toString('utf8'), objectKey);
+      if (page.deleteMarkers.some((marker) => marker.isLatest)) {
+        hasLatestDeleteMarker = true;
+      }
+      versions.push(...page.versions);
+      if (versions.length > MAX_INSPECTED_VERSIONS) {
+        throw new QuotaCustodyUnavailableError(
+          'Quota policy protection object exceeds the maximum inspectable version count.',
+        );
+      }
+      if (!page.isTruncated) {
+        return { versions, hasLatestDeleteMarker };
+      }
+      keyMarker = page.nextKeyMarker;
+      versionIdMarker = page.nextVersionIdMarker;
     }
+
+    throw new QuotaCustodyUnavailableError(
+      'Quota policy protection object listing exceeded the pagination bound.',
+    );
+  }
+
+  async #readPolicyVersion(
+    objectKey: string,
+    version: ListedObjectVersion,
+    scope: QuotaScopeReference,
+  ): Promise<QuotaPolicyProtectionRecord | undefined> {
+    const response = await this.#s3Get(objectKey, { versionId: version.versionId });
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       throw new QuotaCustodyUnavailableError(
-        `AWS S3 policy protection read failed with status ${String(response.status)}.`,
+        `AWS S3 policy protection version read failed with status ${String(response.status)}.`,
       );
     }
 
-    this.#assertObjectLockHeaders(response.headers);
+    try {
+      this.#assertObjectLockHeaders(response.headers, version.versionId);
+    } catch (error) {
+      await response.body?.cancel().catch(() => undefined);
+      if (version.isLatest) {
+        throw error;
+      }
+      return undefined;
+    }
+
     const bodyBuffer = await readBoundedBytes(
       response,
       MAX_POLICY_OBJECT_BYTES,
@@ -1166,15 +1623,69 @@ export class AwsManagedQuotaCustody
         'Quota policy protection record failed AWS KMS MAC verification.',
       );
     }
+    return record;
+  }
+
+  async #readPolicyProtection(
+    scope: QuotaScopeReference,
+  ): Promise<QuotaPolicyProtectionRecord | undefined> {
+    validateScope(scope);
+    const scopeKey = quotaScopeKey(scope);
+    const objectKey = `${this.#s3Prefix}scopes/${sha256Hex(scopeKey)}/policy-protection.json`;
+
+    const { versions, hasLatestDeleteMarker } = await this.#listObjectVersions(objectKey);
+    if (hasLatestDeleteMarker) {
+      throw new QuotaCustodyUnavailableError(
+        'Quota policy protection object is hidden by an S3 delete marker.',
+      );
+    }
+    if (versions.length === 0) {
+      if (this.#observedFloors.has(scopeKey) || !this.#allowMissingFloorForUnprovisionedScope) {
+        throw new QuotaCustodyUnavailableError(
+          'Quota policy protection record is missing from S3 Object Lock custody.',
+        );
+      }
+      return undefined;
+    }
+
+    const results = await mapWithConcurrency(
+      versions,
+      MAX_CONCURRENT_S3_VERSION_READS,
+      async (version) => ({
+        isLatest: version.isLatest,
+        record: await this.#readPolicyVersion(objectKey, version, scope),
+      }),
+    );
+
+    let best:
+      | { readonly isLatest: boolean; readonly record: QuotaPolicyProtectionRecord }
+      | undefined;
+    for (const entry of results) {
+      if (entry.record === undefined) continue;
+      if (
+        best === undefined ||
+        entry.record.minimumTrustedPolicyRevision > best.record.minimumTrustedPolicyRevision ||
+        (entry.record.minimumTrustedPolicyRevision === best.record.minimumTrustedPolicyRevision &&
+          entry.isLatest)
+      ) {
+        best = { isLatest: entry.isLatest, record: entry.record };
+      }
+    }
+
+    if (best === undefined) {
+      throw new QuotaCustodyUnavailableError(
+        'Quota policy protection object has no valid Object Lock protected version.',
+      );
+    }
 
     const previousFloor = this.#observedFloors.get(scopeKey);
-    if (previousFloor !== undefined && record.minimumTrustedPolicyRevision < previousFloor) {
+    if (previousFloor !== undefined && best.record.minimumTrustedPolicyRevision < previousFloor) {
       throw new QuotaCustodyUnavailableError(
         'Quota policy protection revision floor regressed below an observed value.',
       );
     }
-    this.#observedFloors.set(scopeKey, record.minimumTrustedPolicyRevision);
-    return record;
+    this.#observedFloors.set(scopeKey, best.record.minimumTrustedPolicyRevision);
+    return best.record;
   }
 
   async readMinimumTrustedPolicyRevision(scope: QuotaScopeReference): Promise<number> {

@@ -773,4 +773,77 @@ describe('createIngestApp optional quotaAdmission wiring', () => {
     expect(joinedLogs).not.toContain(rawKey);
     expect(joinedLogs).not.toContain('fenced_unit_test');
   });
+
+  it('enforces live policy floor, current_digest_version matching, and managed custody requirements (P1-1, P2-7)', async () => {
+    const publish = vi.fn<FencedAdmissionPublisher['publish']>(async () => ({
+      stream: 'SPECTRO_ADMITTED',
+      sequence: 1,
+      duplicate: false,
+    }));
+    const reserve = vi.fn<QuotaAdmissionPort['reserve']>(async () => ({
+      status: 'off' as const,
+    }));
+
+    expect(
+      () =>
+        new FencedQuotaAdmissionCoordinator({
+          custody: {
+            target: 'aws-kms+object-lock-s3',
+            currentVersion: async () => 1,
+            availableVersions: async () => [1],
+            computeMac: async () => 'a'.repeat(64),
+            verifyMac: async () => true,
+          },
+          quotaAdmission: { reserve, finishAttempt: vi.fn<QuotaAdmissionPort['finishAttempt']>() },
+          publisher: { publish },
+        }),
+    ).toThrow(/external policyProtection and getPolicyMetadata/u);
+
+    let dbRevision = 3;
+    let dbDigestVersion = 1;
+    let s3Floor = 5;
+    let s3Throw = false;
+    const coordinator = new FencedQuotaAdmissionCoordinator({
+      custody,
+      policyFloorCacheTtlMs: 0,
+      policyProtection: {
+        target: 'aws-kms+object-lock-s3',
+        readMinimumTrustedPolicyRevision: async () => {
+          if (s3Throw) throw new Error('s3 outage');
+          return s3Floor;
+        },
+        readCheckpointDigest: async () => undefined,
+      },
+      quotaAdmission: {
+        getPolicyMetadata: async () => ({
+          status: 'ok',
+          projectId: 'prj_checkout',
+          switchMode: 'enforce',
+          policyMode: 'enforce',
+          effectiveMode: 'enforce',
+          policyRevision: dbRevision,
+          currentDigestVersion: dbDigestVersion,
+        }),
+        reserve,
+        finishAttempt: vi.fn<QuotaAdmissionPort['finishAttempt']>(),
+      },
+      publisher: { publish },
+    });
+
+    await expect(coordinator.admit(requestInput())).resolves.toEqual({
+      status: 'quota_unavailable',
+    });
+    s3Throw = true;
+    dbRevision = 5;
+    await expect(coordinator.admit(requestInput())).resolves.toEqual({
+      status: 'quota_unavailable',
+    });
+    s3Throw = false;
+    dbDigestVersion = 2;
+    await expect(coordinator.admit(requestInput())).resolves.toEqual({
+      status: 'key_unavailable',
+    });
+    dbDigestVersion = 1;
+    await expect(coordinator.admit(requestInput())).resolves.toMatchObject({ status: 'accepted' });
+  });
 });

@@ -1,12 +1,17 @@
 import {
+  QUOTA_CUSTODY_TARGETS,
   QuotaCustodyUnavailableError,
   encodeEventDigestBytes,
+  quotaScopeKey,
+  type QuotaCustodyPort,
   type QuotaDigestKeyCustody,
+  type QuotaExternalPolicyCustody,
 } from '@spectro/pipeline';
 import type { SpectroEvent } from '@spectro/protocol';
 import type { Sql, TransactionSql } from 'postgres';
 
 const MAX_EVENT_ADMISSION_BATCH = 100;
+const DEFAULT_POLICY_FLOOR_CACHE_TTL_MS = 5_000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const DIGEST_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 
@@ -20,6 +25,8 @@ export type EventAdmissionVerificationErrorCode =
   | 'key_unavailable'
   | 'invalid_response'
   | 'scope_mismatch'
+  | 'stale_policy_floor'
+  | 'policy_floor_unavailable'
   | 'verification_unavailable';
 
 export class EventAdmissionVerificationError extends Error {
@@ -68,6 +75,150 @@ export interface VerifiedEventAdmission {
 
 export interface EventAdmissionPort {
   resolveAndVerify(events: readonly SpectroEvent[]): Promise<readonly VerifiedEventAdmission[]>;
+  verifyPolicyFloor?(events: readonly SpectroEvent[]): Promise<void>;
+}
+
+export interface PostgresEventAdmissionRepositoryOptions {
+  readonly policyProtection?: QuotaExternalPolicyCustody;
+  readonly policyFloorCacheTtlMs?: number;
+  readonly monotonicNow?: () => number;
+}
+
+interface CachedFloorEntry {
+  readonly floor: number;
+  readonly expiresAtMs: number;
+}
+
+function isQuotaCustodyPort(
+  custody: QuotaDigestKeyCustody | QuotaCustodyPort,
+): custody is QuotaCustodyPort {
+  return 'digestKeys' in custody && 'policyProtection' in custody;
+}
+
+interface PolicyMetadataRow {
+  readonly status: 'ok' | 'off' | 'quota_unavailable';
+  readonly policyRevision: number | null;
+}
+
+function parsePolicyMetadataRow(raw: unknown): PolicyMetadataRow {
+  if (!isRecord(raw)) {
+    throw new EventAdmissionVerificationError(
+      'invalid_response',
+      'Policy metadata lookup returned a non-object result.',
+    );
+  }
+  if (raw.status === 'quota_unavailable') {
+    return { status: 'quota_unavailable', policyRevision: null };
+  }
+  if (raw.status === 'off') {
+    return { status: 'off', policyRevision: null };
+  }
+  if (raw.status === 'ok') {
+    return {
+      status: 'ok',
+      policyRevision: requirePositiveInteger(raw, 'policy_revision'),
+    };
+  }
+  throw new EventAdmissionVerificationError(
+    'invalid_response',
+    'Policy metadata lookup returned an unknown status.',
+  );
+}
+
+/**
+ * Verifies at startup that the connected PostgreSQL session actually holds
+ * only the least-privilege `spectro_quota_processor` execution surface (never
+ * superuser, `spectro_quota_owner` membership, `quota.admit`,
+ * `quota.operator_release`, or direct table writes).
+ */
+export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise<void> {
+  const [roleRow] = await sql<
+    {
+      readonly is_super: boolean;
+      readonly owner_member: boolean;
+      readonly owner_usage: boolean;
+      readonly owner_set: boolean;
+      readonly has_quota_usage: boolean;
+    }[]
+  >`
+    SELECT
+      r.rolsuper AS is_super,
+      pg_has_role(current_user, 'spectro_quota_owner', 'MEMBER') AS owner_member,
+      pg_has_role(current_user, 'spectro_quota_owner', 'USAGE') AS owner_usage,
+      pg_has_role(current_user, 'spectro_quota_owner', 'SET') AS owner_set,
+      has_schema_privilege(current_user, 'quota', 'USAGE') AS has_quota_usage
+    FROM pg_roles AS r
+    WHERE r.rolname = current_user
+  `;
+  if (roleRow === undefined) {
+    throw new Error('Could not verify event-admission processor database privileges.');
+  }
+  if (roleRow.is_super || roleRow.owner_member || roleRow.owner_usage || roleRow.owner_set) {
+    throw new Error(
+      'Event-admission processor database role must not be a superuser or hold spectro_quota_owner membership.',
+    );
+  }
+  if (!roleRow.has_quota_usage) {
+    throw new Error(
+      'Event-admission processor database role is missing required EXECUTE privileges on read-only admission functions.',
+    );
+  }
+
+  const [row] = await sql<
+    {
+      readonly can_resolve: boolean;
+      readonly can_metadata: boolean;
+      readonly can_admit: boolean;
+      readonly can_operator_release: boolean;
+      readonly can_insert_reservations: boolean;
+      readonly can_update_reservations: boolean;
+      readonly can_delete_reservations: boolean;
+    }[]
+  >`
+    SELECT
+      has_function_privilege(
+        current_user,
+        'quota.resolve_event_admissions(jsonb)',
+        'EXECUTE'
+      ) AS can_resolve,
+      has_function_privilege(
+        current_user,
+        'quota.get_policy_metadata(text)',
+        'EXECUTE'
+      ) AS can_metadata,
+      has_function_privilege(
+        current_user,
+        'quota.admit(text, text, text, text, bigint, jsonb, jsonb, jsonb, integer)',
+        'EXECUTE'
+      ) AS can_admit,
+      has_function_privilege(
+        current_user,
+        'quota.operator_release(bigint, text, text, text, jsonb)',
+        'EXECUTE'
+      ) AS can_operator_release,
+      has_table_privilege(current_user, 'quota.admission_reservations', 'INSERT') AS can_insert_reservations,
+      has_table_privilege(current_user, 'quota.admission_reservations', 'UPDATE') AS can_update_reservations,
+      has_table_privilege(current_user, 'quota.admission_reservations', 'DELETE') AS can_delete_reservations
+  `;
+  if (row === undefined) {
+    throw new Error('Could not verify event-admission processor database privileges.');
+  }
+  if (!row.can_resolve || !row.can_metadata) {
+    throw new Error(
+      'Event-admission processor database role is missing required EXECUTE privileges on read-only admission functions.',
+    );
+  }
+  if (
+    row.can_admit ||
+    row.can_operator_release ||
+    row.can_insert_reservations ||
+    row.can_update_reservations ||
+    row.can_delete_reservations
+  ) {
+    throw new Error(
+      'Event-admission processor database role holds forbidden admission mutation or operator_release privileges.',
+    );
+  }
 }
 
 const VALID_STATES = new Set<string>(['pending', 'uncertain', 'confirmed', 'released']);
@@ -220,16 +371,141 @@ export function parseEventAdmissionResolutionResult(raw: unknown): readonly Even
 
 /**
  * Least-privilege read-only processor repository for
- * `quota.resolve_event_admissions`. Construct with the `spectro_quota_processor`
- * role; it never writes to PostgreSQL and never exposes key material or payloads.
+ * `quota.resolve_event_admissions` and `quota.get_policy_metadata`. Construct
+ * it with a dedicated `LOGIN` user inheriting `spectro_quota_processor`; it
+ * never writes to PostgreSQL and never exposes key material or payloads.
  */
 export class PostgresEventAdmissionRepository implements EventAdmissionPort {
   readonly #sql: Sql | TransactionSql;
   readonly #custody: QuotaDigestKeyCustody;
+  readonly #policyProtection: QuotaExternalPolicyCustody | undefined;
+  readonly #policyFloorCacheTtlMs: number;
+  readonly #monotonicNow: () => number;
+  readonly #policyFloorCache = new Map<string, CachedFloorEntry>();
 
-  constructor(sql: Sql | TransactionSql, custody: QuotaDigestKeyCustody) {
+  constructor(
+    sql: Sql | TransactionSql,
+    custody: QuotaDigestKeyCustody | QuotaCustodyPort,
+    options: PostgresEventAdmissionRepositoryOptions = {},
+  ) {
+    const digestKeys = isQuotaCustodyPort(custody) ? custody.digestKeys : custody;
+    const policyProtection =
+      options.policyProtection ??
+      (isQuotaCustodyPort(custody) ? custody.policyProtection : undefined);
+    if (custody.target === QUOTA_CUSTODY_TARGETS.managed && policyProtection === undefined) {
+      throw new Error('Managed quota custody requires external policyProtection verification.');
+    }
+    const cacheTtlMs = options.policyFloorCacheTtlMs ?? DEFAULT_POLICY_FLOOR_CACHE_TTL_MS;
+    if (!Number.isSafeInteger(cacheTtlMs) || cacheTtlMs < 0 || cacheTtlMs > 60_000) {
+      throw new Error('Policy floor cache TTL must be between 0 and 60000 ms.');
+    }
     this.#sql = sql;
-    this.#custody = custody;
+    this.#custody = digestKeys;
+    this.#policyProtection = policyProtection;
+    this.#policyFloorCacheTtlMs = cacheTtlMs;
+    this.#monotonicNow = options.monotonicNow ?? (() => performance.now());
+  }
+
+  async #readExternalPolicyFloor(
+    projectId: string,
+    environment: string,
+    forceRefresh: boolean,
+  ): Promise<number> {
+    if (this.#policyProtection === undefined) return 0;
+    const cacheKey = quotaScopeKey({ projectId, environment });
+    const nowMs = this.#monotonicNow();
+    if (!forceRefresh && this.#policyFloorCacheTtlMs > 0) {
+      const cached = this.#policyFloorCache.get(cacheKey);
+      if (cached !== undefined && cached.expiresAtMs > nowMs) {
+        return cached.floor;
+      }
+    }
+    const floor = await this.#policyProtection.readMinimumTrustedPolicyRevision({
+      projectId,
+      environment,
+    });
+    if (!Number.isSafeInteger(floor) || floor < 0) {
+      throw new EventAdmissionVerificationError(
+        'policy_floor_unavailable',
+        'Trusted policy revision floor is invalid.',
+      );
+    }
+    if (this.#policyFloorCacheTtlMs > 0) {
+      this.#policyFloorCache.set(cacheKey, {
+        floor,
+        expiresAtMs: nowMs + this.#policyFloorCacheTtlMs,
+      });
+    }
+    return floor;
+  }
+
+  async verifyPolicyFloor(events: readonly SpectroEvent[]): Promise<void> {
+    if (this.#policyProtection === undefined || events.length === 0) {
+      return;
+    }
+    const seenScopes = new Map<
+      string,
+      { readonly projectId: string; readonly environment: string }
+    >();
+    for (const event of events) {
+      const projectId = event.context.project.id;
+      const environment = event.context.environment;
+      const key = quotaScopeKey({ projectId, environment });
+      if (!seenScopes.has(key)) {
+        seenScopes.set(key, { projectId, environment });
+      }
+    }
+
+    for (const scope of seenScopes.values()) {
+      let rawMetadata: unknown;
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- validate each distinct scope sequentially and fail fast.
+        const [row] = await this.#sql<{ readonly result: unknown }[]>`
+          SELECT quota.get_policy_metadata(${scope.projectId}::text) AS result
+        `;
+        rawMetadata = row?.result;
+      } catch {
+        throw new EventAdmissionLookupUnavailableError(
+          'Event admission policy metadata lookup is temporarily unavailable.',
+        );
+      }
+      const metadata = parsePolicyMetadataRow(rawMetadata);
+      if (metadata.status === 'quota_unavailable') {
+        throw new EventAdmissionVerificationError(
+          'policy_floor_unavailable',
+          'Project admission policy metadata is unavailable.',
+        );
+      }
+
+      let floor: number;
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- check external S3 Object Lock floor per distinct scope.
+        floor = await this.#readExternalPolicyFloor(
+          scope.projectId,
+          scope.environment,
+          metadata.policyRevision === null,
+        );
+        if (metadata.policyRevision !== null && metadata.policyRevision < floor) {
+          // oxlint-disable-next-line no-await-in-loop -- revalidate fresh against external custody on stale mismatch.
+          floor = await this.#readExternalPolicyFloor(scope.projectId, scope.environment, true);
+        }
+      } catch (error) {
+        if (error instanceof EventAdmissionVerificationError) {
+          throw error;
+        }
+        throw new EventAdmissionVerificationError(
+          'policy_floor_unavailable',
+          'Externally protected policy revision floor is unavailable.',
+        );
+      }
+
+      if (floor > 0 && (metadata.policyRevision === null || metadata.policyRevision < floor)) {
+        throw new EventAdmissionVerificationError(
+          'stale_policy_floor',
+          'Project admission policy revision is below the externally protected trusted floor.',
+        );
+      }
+    }
   }
 
   async resolveAndVerify(
@@ -244,6 +520,7 @@ export class PostgresEventAdmissionRepository implements EventAdmissionPort {
         'Event admission verification batch exceeds the protocol bound.',
       );
     }
+    await this.verifyPolicyFloor(events);
 
     const keys: { project_id: string; environment: string; event_id: string }[] = [];
     const requestedKeys = new Set<string>();
