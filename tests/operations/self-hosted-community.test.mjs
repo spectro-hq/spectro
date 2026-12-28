@@ -505,7 +505,7 @@ test('self-hosted backup script is executable, parses, rejects in-repo outputs, 
 test('operator guide documents the quiesced capture, drill readiness, and required OIDC method', () => {
   const guide = readFileSync(join(root, 'docs/operations/SELF_HOSTED_COMMUNITY.md'), 'utf8');
   assert.match(guide, /POSTGRES_DB=drill/);
-  assert.match(guide, /pg_isready/);
+  assert.match(guide, /pg_isready -h 127\.0\.0\.1 -U drill_admin -d drill/);
   assert.match(guide, /--multiquery/);
   assert.match(guide, /\/var\/backups\/spectro\/artifacts-data\.tar\.gz/);
   assert.match(guide, /client_secret_post` is required/);
@@ -523,6 +523,9 @@ test('self-hosted smoke script parses, isolates itself, and scopes teardown to i
   const smoke = readFileSync(smokeScript, 'utf8');
   assert.match(smoke, /spectro-self-hosted-smoke-/);
   assert.match(smoke, /NODE_EXTRA_CA_CERTS/);
+  assert.match(smoke, /hasValidPostedClientSecret/);
+  assert.doesNotMatch(smoke, /Basic\\\\s\+/);
+  assert.match(smoke, /mock OIDC must reject Basic-only token auth/);
   assert.match(smoke, /config', '--quiet'/);
   assert.match(smoke, /\.well-known\/openid-configuration/);
   assert.match(smoke, /__Host-spectro-session/);
@@ -552,7 +555,7 @@ test('self-hosted smoke script parses, isolates itself, and scopes teardown to i
 
   // The mock provider validates the client secret and PKCE S256, and the
   // login assertion resolves the relative Location against the Console origin.
-  assert.match(smoke, /submittedClientSecret/);
+  assert.match(smoke, /hasValidPostedClientSecret/);
   assert.match(smoke, /clientSecret/);
   assert.match(smoke, /codeChallenge/);
   assert.match(smoke, /new URL\(response\.headers\.location \?\? '', CONSOLE_ORIGIN\)/);

@@ -291,16 +291,9 @@ function readBody(request) {
   });
 }
 
-function submittedClientSecret(request, body) {
-  const posted = body.get('client_secret');
-  if (posted !== null) return posted;
-  const authorization = request.headers.authorization ?? '';
-  const basicMatch = /^Basic\\s+(.+)$/i.exec(authorization);
-  if (basicMatch !== null) {
-    const decoded = Buffer.from(basicMatch[1], 'base64').toString('utf8');
-    if (decoded.startsWith(clientId + ':')) return decoded.slice(clientId.length + 1);
-  }
-  return null;
+function hasValidPostedClientSecret(request, body) {
+  if (request.headers.authorization !== undefined) return false;
+  return body.get('client_secret') === clientSecret;
 }
 
 const server = createServer({ key: tlsKey, cert: tlsCert }, async (request, response) => {
@@ -344,7 +337,7 @@ const server = createServer({ key: tlsKey, cert: tlsCert }, async (request, resp
     }
     if (url.pathname === '/token' && request.method === 'POST') {
       const body = new URLSearchParams(await readBody(request));
-      if (body.get('client_id') !== clientId || submittedClientSecret(request, body) !== clientSecret) {
+      if (body.get('client_id') !== clientId || !hasValidPostedClientSecret(request, body)) {
         return sendJson(response, 401, { error: 'invalid_client' });
       }
       const code = body.get('code');
@@ -930,6 +923,27 @@ async function main() {
 
     await verifyMigrationsLedger();
     await verifyLeastPrivilege();
+
+    // Negative probe: Basic-only token authentication must be rejected so the
+    // smoke mock faithfully enforces the required client_secret_post contract.
+    const basicOnlyProbe = await httpsRequest({
+      port: oidcPort,
+      servername: 'oidc-mock',
+      method: 'POST',
+      path: '/token',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        authorization: `Basic ${Buffer.from(`${SMOKE_OIDC_CLIENT_ID}:${SMOKE_OIDC_CLIENT_SECRET}`).toString('base64')}`,
+      },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: SMOKE_OIDC_CLIENT_ID,
+        code: 'probe',
+        code_verifier: 'probe',
+      }).toString(),
+    });
+    assert.equal(basicOnlyProbe.status, 401, 'mock OIDC must reject Basic-only token auth');
+    assert.equal(JSON.parse(basicOnlyProbe.body).error, 'invalid_client');
 
     log('running the OIDC Authorization Code + PKCE login');
     const session = await completeOidcLogin();

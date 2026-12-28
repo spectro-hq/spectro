@@ -171,10 +171,18 @@ Encrypt any copy that leaves the host (age/gpg or host-level encrypted storage);
    docker run --rm -d --name drill-ch -e CLICKHOUSE_DB=drill -e CLICKHOUSE_USER=drill_admin -e CLICKHOUSE_PASSWORD=drill -v drill-ch:/var/lib/clickhouse clickhouse/clickhouse-server:26.3.33.24-alpine
    ```
 
-   Wait for the drill Postgres to accept connections before restoring (fresh volumes initialize asynchronously):
+   Wait for the drill Postgres TCP server to accept connections before restoring (matching the Compose healthcheck and avoiding the temporary socket-only init server, with a bounded 30-second timeout):
 
    ```sh
-   until docker exec drill-pg pg_isready -U drill_admin -d drill >/dev/null 2>&1; do sleep 1; done
+   ready=false
+   for _ in $(seq 1 30); do
+     if docker exec drill-pg pg_isready -h 127.0.0.1 -U drill_admin -d drill >/dev/null 2>&1; then
+       ready=true
+       break
+     fi
+     sleep 1
+   done
+   test "$ready" = true
    ```
 
 4. Restore PostgreSQL in dependency order: apply the globals (roles) first, then create the database, then restore the dump into it:
