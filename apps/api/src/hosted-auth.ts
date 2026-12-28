@@ -268,7 +268,7 @@ export async function requireConsoleSession(
 function redirectToLoginFailure(
   reply: FastifyReply,
   publicOrigin: string,
-  returnPath: '/app' | '/app/invite',
+  returnPath: '/app' | '/app/invite' | '/app/onboarding',
 ): FastifyReply {
   const destination = new URL(returnPath, publicOrigin);
   destination.searchParams.set('auth_error', 'login_failed');
@@ -280,7 +280,7 @@ function failLogin(
   options: HostedAuthOptions,
   reason: HostedAuthFailureReason,
   details?: HostedAuthFailureDetails,
-  returnPath: '/app' | '/app/invite' = '/app',
+  returnPath: '/app' | '/app/invite' | '/app/onboarding' = '/app',
 ): FastifyReply {
   try {
     options.onLoginFailure?.(reason, details);
@@ -340,7 +340,7 @@ export function registerHostedAuth(app: FastifyInstance, options: HostedAuthOpti
     reply.header('cache-control', 'no-store');
     const continuation = z
       .object({
-        returnTo: z.enum(['/app', '/app/invite']).optional(),
+        returnTo: z.enum(['/app', '/app/invite', '/app/onboarding']).optional(),
         prompt: z.literal('login').optional(),
       })
       .strict()
@@ -385,7 +385,7 @@ export function registerHostedAuth(app: FastifyInstance, options: HostedAuthOpti
       return failLogin(reply, options, 'callback_state_invalid');
     }
     let failureReason: HostedAuthFailureReason = 'login_attempt_store_failed';
-    let returnPath: '/app' | '/app/invite' = '/app';
+    let returnPath: '/app' | '/app/invite' | '/app/onboarding' = '/app';
     try {
       const attempt = await options.controlPlane.consumeLoginAttempt(parsed.data.state);
       if (attempt === undefined) return failLogin(reply, options, 'login_attempt_unavailable');

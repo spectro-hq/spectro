@@ -8,6 +8,8 @@ import { createClient } from '@clickhouse/client';
 import postgres from 'postgres';
 
 import { createApiApp } from './app.js';
+import { resolveSelfServeConfig } from './self-serve.js';
+import { PostgresSelfServeStore } from './postgres-self-serve.js';
 import { createLocalProjectAuthorizer } from './auth.js';
 import { ManagedOidcProvider, type HostedAuthOptions } from './hosted-auth.js';
 import { PostgresAuthControlPlane } from './postgres-auth-control-plane.js';
@@ -156,7 +158,11 @@ const hostedAuth: HostedAuthOptions | undefined =
         }),
         controlPlane,
       };
+const selfServeConfig = resolveSelfServeConfig(process.env);
 const app = createApiApp({
+  ...(controlPlaneSql && hostedAuth
+    ? { selfServe: { config: selfServeConfig, store: new PostgresSelfServeStore(controlPlaneSql) } }
+    : {}),
   ...(controlPlaneSql === undefined
     ? {}
     : {

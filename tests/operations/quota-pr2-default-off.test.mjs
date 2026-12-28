@@ -114,7 +114,7 @@ test('quota PR 2 runtime source never activates shadow, enforcement, expiry, del
   assert.ok(migrationNames.includes('013_quota_fenced_publish.sql'));
   assert.ok(migrationNames.includes('014_quota_usage_read.sql'));
   assert.ok(migrationNames.includes('015_quota_policy_metadata.sql'));
-  assert.equal(migrationNames.at(-1), '016_retention_logical_expiry.sql');
+  assert.equal(migrationNames.at(-1), '017_self_serve_onboarding.sql');
 });
 
 test('quota PR 2 custody encodes the managed target without cloud access or activation', () => {

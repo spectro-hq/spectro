@@ -1,11 +1,15 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import markup from '../../index.html?raw';
 import { createIllustrativePage } from '../illustrative-events.js';
 import { enhanceLanding } from './enhance.js';
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', async () => Response.json({ mode: 'off' }));
+});
 
 afterEach(() => {
   document.body.replaceChildren();

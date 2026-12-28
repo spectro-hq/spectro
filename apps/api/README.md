@@ -137,7 +137,7 @@ Lists accept `limit=1..100` and an ID cursor, returning an optional `nextCursor`
 Member email is directory/profile data, not an account identifier for merging.
 When SMTP is configured, the shared `EmailDeliveryPort` sends the one-time invitation link after creation. The response retains the manual link and reports `emailDelivery: sent | failed | not_configured`; failures never accept the invitation or mutate membership. Plaintext invitation tokens are not persisted or logged.
 
-Login accepts only `returnTo=/` or `/invite`; the path is bound to OIDC state.
+Login binds the allowlisted `returnTo` path to OIDC state. Valid paths are `/app` (default), `/app/invite` and `/app/onboarding`.
 Optional `prompt=login` supports reauthentication without accepting arbitrary
 provider parameters. See [membership acceptance](../../docs/operations/organization-membership.md).
 
@@ -225,7 +225,7 @@ Migration `012_quota_admission.sql` lands the bounded, additive ADR-067 PR 2 quo
 
 - `spectro_quota_owner` owns the `quota` schema and functions. It only has column-level `SELECT` on `project_write_keys (id, project_id, environment, revoked_at)` and has no Console, membership, artifact, alert, or general table access. Schema migrations run under the dedicated `spectro_migrator` login account (which holds `CREATE` on the database and `SET ROLE` on `spectro_quota_owner`), never under runtime `spectro_api` or `spectro_ingest` credentials. Existing PR 2 volumes must run `infra/staging/postgres-quota-preflight.sh` as the PostgreSQL admin role before applying migration 013 so `spectro_quota_reconciler` and `spectro_migrator` exist and persistent `spectro_quota_owner` membership is revoked from `spectro_api`.
 - `spectro_quota_reserver` has `USAGE` on `quota` and `EXECUTE` on `quota.admit(...)` only; it has no table privileges and no access to Console secrets or `project_write_keys`. `PUBLIC` execute is revoked on every quota function and the internal helpers.
-- `spectro_quota_processor` has `USAGE` on `quota` and read-only `EXECUTE` on `quota.resolve_event_admissions(jsonb)` only; `spectro_quota_reconciler` has `USAGE` on `quota` and `EXECUTE` on `quota.list_unresolved_reservations(integer, bigint, boolean, integer)`, `quota.unresolved_reservation_metrics()`, and `quota.reconcile_ack(...)` only; `spectro_quota_reader` has `USAGE` on `quota` and read-only `EXECUTE` on `quota.get_project_usage(text)` only (inherited by `spectro_api` with `INHERIT TRUE, SET FALSE` and zero direct `quota.*` table privileges).
+- `spectro_quota_processor` has `USAGE` on `quota` and read-only `EXECUTE` on `quota.resolve_event_admissions(jsonb)` only; `spectro_quota_reconciler` has `USAGE` on `quota` and `EXECUTE` on `quota.list_unresolved_reservations(integer, bigint, boolean, integer)`, `quota.unresolved_reservation_metrics()`, and `quota.reconcile_ack(...)` only; `spectro_quota_reader` has `USAGE` on `quota` and read-only `EXECUTE` on `quota.get_project_usage(text)`, `quota.get_retention_state()` and `quota.get_self_serve_mode()` (inherited by `spectro_api` with `INHERIT TRUE, SET FALSE` and zero direct `quota.*` table privileges).
 
 Migration `013_quota_fenced_publish.sql` extends this default-off foundation for ADR-067 PR 3 with fenced publish ownership (`quota.admission_attempts`, lease columns on `quota.admission_reservations`, `quota.reconciliation_events`), `quota.finish_attempt(...)`, bounded `quota.list_unresolved_reservations(...)`, optional `quota.unresolved_reservation_metrics()`, `quota.reconcile_ack(...)`, owner-only `quota.operator_release(...)`, and read-only `quota.resolve_event_admissions(...)`, plus the dedicated `spectro_quota_reconciler` NOLOGIN role. Every live switch remains strictly `off`, `quota.operator_release` is not granted to any runtime role, and C1–C4 remain open.
 
@@ -248,3 +248,15 @@ pnpm --filter @spectro/api migrate
 SPECTRO_INTEGRATION=1 pnpm --filter @spectro/integration-tests exec vitest run quota-admission.integration.test.ts
 pnpm test:ops
 ```
+
+### OIDC onboarding (ADR-067 PR 9, default off)
+
+Migration `017_self_serve_onboarding.sql` adds completed attempts, extends the login and audit checks, and grants only `spectro_quota_reader` access to the read-only switch function `quota.get_self_serve_mode()` outside its owner. It leaves all activation switches unchanged. **Gate C4 remains open.** Public activation needs separate owner approval after capacity, quota enforcement, recovery, retention and real OIDC browser acceptance. Project admission policies remain operator-managed. Under enforcement, a new project needs an approved policy before ingestion and usage become available.
+
+`SPECTRO_SELF_SERVE_MODE` defaults to `off`, which skips the database lookup. With hosted auth enabled, `waitlist` or `oidc` takes effect only when `quota.service_switches.self_serve_mode` matches exactly. A mismatch, missing row or lookup error yields `off`. Waitlist mode requires a credential-free HTTPS `SPECTRO_WAITLIST_URL`. The landing page reads `GET /v1/public/onboarding-config` without credentials and keeps its static fallback on failure.
+
+`POST /v1/onboarding/bootstrap` requires OIDC mode, a live Console session, same-origin CSRF, a verified email, and a 16–128 character `Idempotency-Key` using letters, digits or `._:-`. Supply `organizationName`, `projectName`, `environment` and optional `allowedOrigins` under the same rules as browser keys. A 201 returns the scoped key once and the configured ingestion endpoint. Reuse the same request key after an ambiguous response. A 200 replay returns metadata only. Attempts store a SHA-256 request-key digest and a 30-day expiry marker. No cleanup job is enabled.
+
+The candidate onboarding profile permits one automatically created organization per user and caps projects, environments per project and active keys per scope at 3, 3 and 5. Each bootstrap creates one of each in a new organization. These checks apply to bootstrap only. Five completed attempts per user in 24 hours and 30 requests per source per hour are the candidate limits. The bounded per-process limiter uses HMAC-SHA256 derived from the CSRF secret over the direct peer address. It ignores forwarded headers. Behind a proxy, peers can share a budget. Validate the trusted proxy boundary and aggregate abuse controls before activation.
+
+`GET /v1/onboarding/status?projectId=…&environment=…` requires a Console session and current `project:read` access. It reports the latest visible event in the past 31 days. A successful key creation or ingestion acknowledgement alone cannot establish visibility. Both onboarding routes reject machine credentials and return non-cacheable responses.
