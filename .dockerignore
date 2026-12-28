@@ -8,3 +8,10 @@
 **/coverage
 **/*.log
 **/._*
+**/backups
+**/artifacts-data.tar.gz
+**/postgres.dump
+**/postgres-globals.sql
+**/events.native
+**/clickhouse-schema.sql
+**/SHA256SUMS

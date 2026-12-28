@@ -71,6 +71,8 @@ Status: accepted unless marked proposed or open. A proposed technical revision b
 | ADR-065 | Proposed pending independent APPROVE, accepted/effective on merge: bounded trusted-allowlist React component summaries without fingerprint changes.    |
 | ADR-066 | Proposed pending independent APPROVE, accepted/effective on merge: bounded fail-open runtime/boundary coordination preserving global errors.           |
 | ADR-067 | Proposed architecture; 2026-12-22 owner approval limited to 100,000 events/250 MiB offline synthetic evaluation and a 30-day retention model.          |
+| ADR-068 | Proposed — awaiting human maintainer written legal approval (do NOT add root LICENSE before sign-off): platform license resolution for ADR-025.        |
+| ADR-069 | Proposed — ready for owner activation alongside ADR-068: single-host self-hosted community profile derived from ADR-054.                               |
 
 Detailed records:
 
@@ -108,6 +110,8 @@ Detailed records:
 - [ADR-065 (proposed pending independent APPROVE, accepted/effective on merge): Bounded React component summaries in error events](./ADR-065_REACT_COMPONENT_STACK.md)
 - [ADR-066 (proposed pending independent APPROVE, accepted/effective on merge): Browser error-boundary deduplication](./ADR-066_BROWSER_ERROR_BOUNDARY_DEDUPLICATION.md)
 - [ADR-067 (proposed architecture; only offline synthetic evaluation parameters approved): Project admission quotas and evidence-gated ClickHouse retention](./ADR-067_PROJECT_QUOTAS_AND_CLICKHOUSE_TTL.md)
+- [ADR-068 (proposed — awaiting human maintainer written legal approval): Platform license resolution](./ADR-068_PLATFORM_LICENSE_RESOLUTION.md)
+- [ADR-069 (proposed — ready for owner activation alongside ADR-068): Single-host self-hosted community profile](./ADR-069_SINGLE_HOST_SELF_HOSTED_COMMUNITY_PROFILE.md)
 
 ## Change rule
 
