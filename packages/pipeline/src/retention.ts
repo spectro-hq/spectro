@@ -479,37 +479,69 @@ function assertClickHouseIdentifier(value: string, label: string): void {
  */
 export const CLICKHOUSE_MAX_DATETIME_MS = 4_294_967_295_000;
 
+/** Matches the processor/operator clock-skew bound (0..60000 ms). */
+export const MAX_PHYSICAL_TTL_CLOCK_SKEW_BUFFER_MS = 60_000;
+
+export interface PhysicalTtlExpressionOptions {
+  /**
+   * Extra millisecond buffer added to the physical TTL deadline to absorb the
+   * permitted ClickHouse-vs-PostgreSQL clock skew. With `skew = maxClockSkewMs`,
+   * ClickHouse eligibility (`floor(chNow/1000) >= ceil((anchor + R + skew)/1000)`)
+   * implies `chNow >= anchor + R + skew`, so the trusted PostgreSQL clock
+   * satisfies `pgNow >= chNow - skew >= anchor + R` — i.e. logical expiry at the
+   * trusted clock — across the ENTIRE permitted skew window. Defaults to `0`
+   * for pure-parity callers.
+   */
+  readonly clockSkewBufferMs?: number;
+}
+
 /**
  * Builds the complete ClickHouse row-TTL clause for physical deletion:
  * `<expr> DELETE WHERE <deadline guard>`.
  *
  * ClickHouse `TTL ... DELETE` requires a second-precision `DateTime`
- * expression, so the immutable millisecond deadline
- * (`admitted_at_ms > 0 ? admitted_at_ms : legacyCutoverMs` + interval) is
- * rounded up to the next whole second with overflow-free `UInt128` arithmetic
- * and clamped to `CLICKHOUSE_MAX_DATETIME_SECONDS`.
+ * expression, so the buffered millisecond deadline
+ * (`admitted_at_ms > 0 ? admitted_at_ms : legacyCutoverMs` + interval +
+ * clockSkewBufferMs) is rounded up to the next whole second with overflow-free
+ * `UInt128` arithmetic and clamped to `CLICKHOUSE_MAX_DATETIME_SECONDS`.
  *
  * The conditional `DELETE WHERE` guard additionally excludes every row whose
- * deadline exceeds `CLICKHOUSE_MAX_DATETIME_MS` (the last representable
- * DateTime second): such rows can never become logically expired at any time
- * ClickHouse can express, so the clamped ceiling must never be allowed to
- * delete them early. Together with rounding up, this guarantees that physical
- * eligibility always implies `isLogicallyExpired` — even for extreme UInt64
- * millisecond values, which cannot overflow UInt128 addition.
+ * buffered deadline exceeds `CLICKHOUSE_MAX_DATETIME_MS` (the last
+ * representable DateTime second): such rows can never become logically
+ * expired at any time ClickHouse can express, so the clamped ceiling must
+ * never be allowed to delete them early. Together with rounding up and the
+ * skew buffer, physical eligibility always implies `isLogicallyExpired` at
+ * the trusted clock — even for extreme UInt64 millisecond values, which
+ * cannot overflow UInt128 addition.
  */
-export function buildClickHousePhysicalTtlExpression(policy: ActiveRetentionPolicy): string {
+export function buildClickHousePhysicalTtlExpression(
+  policy: ActiveRetentionPolicy,
+  options: PhysicalTtlExpressionOptions = {},
+): string {
   assertPositiveSafeInteger(policy.retentionIntervalMs, 'retentionIntervalMs');
   assertPositiveSafeInteger(policy.legacyCutoverMs, 'legacyCutoverMs');
+  const clockSkewBufferMs = options.clockSkewBufferMs ?? 0;
+  if (
+    !Number.isSafeInteger(clockSkewBufferMs) ||
+    clockSkewBufferMs < 0 ||
+    clockSkewBufferMs > MAX_PHYSICAL_TTL_CLOCK_SKEW_BUFFER_MS
+  ) {
+    throw new RetentionPolicyError(
+      'invalid_policy',
+      `clockSkewBufferMs must be an integer between 0 and ${MAX_PHYSICAL_TTL_CLOCK_SKEW_BUFFER_MS}.`,
+    );
+  }
   const anchorMs = `if(admitted_at_ms > 0, admitted_at_ms, ${String(policy.legacyCutoverMs)})`;
   const intervalMs = String(policy.retentionIntervalMs);
+  const skewMs = String(clockSkewBufferMs);
   const ceilSeconds = [
     'toDateTime(toUInt32(least(',
     'intDiv(',
-    `toUInt128(${anchorMs}) + toUInt128(${intervalMs}) + toUInt128(999), toUInt128(1000)`,
+    `toUInt128(${anchorMs}) + toUInt128(${intervalMs}) + toUInt128(${skewMs}) + toUInt128(999), toUInt128(1000)`,
     '), toUInt128(4294967295))), ',
     "'UTC')",
   ].join('');
-  return `${ceilSeconds} DELETE WHERE (toUInt128(${anchorMs}) + toUInt128(${intervalMs})) <= toUInt128(4294967295000)`;
+  return `${ceilSeconds} DELETE WHERE (toUInt128(${anchorMs}) + toUInt128(${intervalMs}) + toUInt128(${skewMs})) <= toUInt128(4294967295000)`;
 }
 
 export interface ClickHouseTtlTableTarget {
@@ -531,12 +563,15 @@ export function buildClickHouseModifyTtlSql(input: {
   readonly database?: string;
   readonly table?: string;
   readonly policy: ActiveRetentionPolicy;
+  readonly clockSkewBufferMs?: number;
 }): string {
   const database = input.database ?? 'spectro';
   const table = input.table ?? 'events_v1';
   assertClickHouseIdentifier(database, 'database');
   assertClickHouseIdentifier(table, 'table');
-  return `ALTER TABLE ${database}.${table} MODIFY TTL ${buildClickHousePhysicalTtlExpression(input.policy)} SETTINGS materialize_ttl_after_modify = 0`;
+  const expressionOptions =
+    input.clockSkewBufferMs === undefined ? {} : { clockSkewBufferMs: input.clockSkewBufferMs };
+  return `ALTER TABLE ${database}.${table} MODIFY TTL ${buildClickHousePhysicalTtlExpression(input.policy, expressionOptions)} SETTINGS materialize_ttl_after_modify = 0`;
 }
 
 /**
@@ -567,6 +602,37 @@ const RESERVATION_STATE_SET = new Set<string>(RESERVATION_STATES);
 
 /** UTC period start in ISO 8601 millisecond form, e.g. `2026-12-29T07:00:00.000Z`. */
 const MANIFEST_PERIOD_START_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+
+/**
+ * Rejects syntactically valid but nonexistent calendar dates (2026-13-01,
+ * 2026-02-30) by round-tripping through `Date.UTC` and comparing every
+ * component — not just the regex format.
+ */
+function isValidUtcPeriodStart(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{3})Z$/u.exec(value);
+  if (match === null) return false;
+  const [, year, month, day, hour, minute, second, millisecond] = match;
+  const parsed = new Date(
+    Date.UTC(
+      Number(year),
+      Number(month) - 1,
+      Number(day),
+      Number(hour),
+      Number(minute),
+      Number(second),
+      Number(millisecond),
+    ),
+  );
+  return (
+    parsed.getUTCFullYear() === Number(year) &&
+    parsed.getUTCMonth() === Number(month) - 1 &&
+    parsed.getUTCDate() === Number(day) &&
+    parsed.getUTCHours() === Number(hour) &&
+    parsed.getUTCMinutes() === Number(minute) &&
+    parsed.getUTCSeconds() === Number(second) &&
+    parsed.getUTCMilliseconds() === Number(millisecond)
+  );
+}
 
 export interface RetentionCheckpointReservationCount {
   readonly periodStart: string;
@@ -743,9 +809,10 @@ function isForbiddenManifestKeyName(key: string): boolean {
 
 // Value patterns that would leak raw SDK keys (embedded or standalone),
 // PEM private keys, AWS access key IDs, credential-bearing URLs, or
-// secret-carrying query parameters even under a benign field name.
+// secret-carrying query parameters (case-insensitive) even under a benign
+// field name.
 const FORBIDDEN_MANIFEST_VALUE_PATTERN =
-  /spk_[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\/\/[^/\s:@]+:[^/\s@]+@|[?&](password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|cookie)=[^&\s]+/u;
+  /spk_[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\/\/[^/\s:@]+:[^/\s@]+@|[?&](password|passwd|secret|token|access_token|sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credential|authorization|cookie)=[^&\s]+/iu;
 
 function manifestError(message: string): RetentionPolicyError {
   return new RetentionPolicyError('invalid_manifest', message);
@@ -837,9 +904,13 @@ function parseManifestReservationRows(
       throw manifestError(`${entryPath}.state must be one of ${RESERVATION_STATES.join(', ')}.`);
     }
     const periodStart = entry.periodStart;
-    if (typeof periodStart !== 'string' || !MANIFEST_PERIOD_START_PATTERN.test(periodStart)) {
+    if (
+      typeof periodStart !== 'string' ||
+      !MANIFEST_PERIOD_START_PATTERN.test(periodStart) ||
+      !isValidUtcPeriodStart(periodStart)
+    ) {
       throw manifestError(
-        `${entryPath}.periodStart must be an ISO 8601 UTC period start like 2026-12-29T07:00:00.000Z.`,
+        `${entryPath}.periodStart must be a real ISO 8601 UTC calendar date like 2026-12-29T07:00:00.000Z.`,
       );
     }
     return {
@@ -873,7 +944,13 @@ function parseManifestImageVersions(raw: unknown, path: string): Record<string, 
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
       throw manifestError(`${path} contains the forbidden key "${key}".`);
     }
-    if (isForbiddenManifestKeyName(key) || key.length > 128) {
+    // Dynamic keys (service names) are scanned for embedded secret material
+    // exactly like string values.
+    if (
+      isForbiddenManifestKeyName(key) ||
+      FORBIDDEN_MANIFEST_VALUE_PATTERN.test(key) ||
+      key.length > 128
+    ) {
       throw manifestError(`${path} contains an invalid key name.`);
     }
     result[key] = assertManifestReference(raw[key], `${path}.${key}`, 512);
@@ -1302,10 +1379,12 @@ export function assertRetentionCheckpointReadyForRecovery(
   if (manifest.retention.mode !== 'off' && !manifest.retention.coverageVerified) {
     throw manifestError('Recovery requires verified coverage while retention is active.');
   }
-  if (
-    manifest.eventIndex.coverageAttested &&
-    manifest.eventIndex.replaySourcesCovered.length === 0
-  ) {
+  // Coverage attestation is required for recovery readiness regardless of
+  // mode: an unattested checkpoint cannot establish the replay-source floor.
+  if (!manifest.eventIndex.coverageAttested) {
+    throw manifestError('Recovery requires attested event-index and replay coverage.');
+  }
+  if (manifest.eventIndex.replaySourcesCovered.length === 0) {
     throw manifestError('Recovery requires at least one attested replay source.');
   }
   for (const version of manifest.custody.digestKeyVersions) {

@@ -94,6 +94,16 @@ test('quota PR 8 CLI refuses option-shaped confirmations, duplicate flags, and c
       argv: [physicalTtlCli, '--apply', '--confirm-owner-c4-approval', '-ref123'],
       expect: /non-option value|must match/u,
     },
+    {
+      label: 'SDK-key-shaped approval reference',
+      argv: [physicalTtlCli, '--apply', '--confirm-owner-c4-approval', 'spk_test1234567890'],
+      expect: /secret-shaped material/u,
+    },
+    {
+      label: 'AWS-key-shaped remove reason',
+      argv: [physicalTtlCli, '--remove', '--confirm-remove', 'AKIAIOSFODNN7EXAMPLE'],
+      expect: /secret-shaped material/u,
+    },
   ];
   for (const c of cases) {
     const result = spawnSync(process.execPath, c.argv, { encoding: 'utf8' });
@@ -125,6 +135,11 @@ test('quota PR 8 keeps zero AWS SDK coupling and zero forced-materialization sta
   assert.match(retentionSource, /materialize_ttl_after_modify\s*=\s*0/u);
   assert.match(cliSource, /materialize_ttl_after_modify\s*=\s*0/u);
   assert.match(cliSource, /materialize_ttl_after_modify: 0/u);
+  // The physical TTL deadline is buffered by the permitted clock skew and
+  // the CLI passes it through to the reviewed SQL on plan and apply.
+  assert.match(cliSource, /clockSkewBufferMs:\s*maxClockSkewMs/u);
+  assert.match(cliSource, /clock skew buffer ms:/u);
+  assert.match(retentionSource, /clockSkewBufferMs/u);
 });
 
 test('quota PR 8 tooling is never wired into migrations, deploy, or staging compose', () => {

@@ -457,23 +457,37 @@ const CLICKHOUSE_MAX_DATETIME_MS_BIGINT = BigInt(CLICKHOUSE_MAX_DATETIME_MS);
  * representable DateTime second, and excluded entirely (conditional
  * `DELETE WHERE` guard) when the deadline lies beyond the DateTime horizon.
  */
-function physicalTtlCeilSeconds(admittedAtMs: number, policy: ActiveRetentionPolicy): number {
-  const numerator = physicalTtlDeadlineBigInt(admittedAtMs, policy) + 999n;
+function physicalTtlCeilSeconds(
+  admittedAtMs: number,
+  policy: ActiveRetentionPolicy,
+  clockSkewBufferMs = 0,
+): number {
+  const numerator =
+    physicalTtlDeadlineBigInt(admittedAtMs, policy) + BigInt(clockSkewBufferMs) + 999n;
   const ceil = numerator / 1000n;
   const clamped = ceil > 4294967295n ? 4294967295n : ceil;
   return Number(clamped);
 }
 
-/** ClickHouse compares `now()` in whole DateTime seconds against the TTL. */
+/**
+ * ClickHouse compares its own wall clock (`chNowMs`) in whole DateTime
+ * seconds against the buffered TTL.
+ */
 function isPhysicallyEligible(
   admittedAtMs: number,
   policy: ActiveRetentionPolicy,
-  nowMs: number,
+  chNowMs: number,
+  clockSkewBufferMs = 0,
 ): boolean {
-  if (physicalTtlDeadlineBigInt(admittedAtMs, policy) > CLICKHOUSE_MAX_DATETIME_MS_BIGINT) {
+  if (
+    physicalTtlDeadlineBigInt(admittedAtMs, policy) + BigInt(clockSkewBufferMs) >
+    CLICKHOUSE_MAX_DATETIME_MS_BIGINT
+  ) {
     return false;
   }
-  return Math.floor(nowMs / 1000) >= physicalTtlCeilSeconds(admittedAtMs, policy);
+  return (
+    Math.floor(chNowMs / 1000) >= physicalTtlCeilSeconds(admittedAtMs, policy, clockSkewBufferMs)
+  );
 }
 
 function makeManifestInput(
@@ -545,7 +559,7 @@ describe('ClickHouse physical TTL expression and DDL builders', () => {
         legacyCutoverMs: CUTOVER,
       }),
     ).toBe(
-      `toDateTime(toUInt32(least(intDiv(toUInt128(if(admitted_at_ms > 0, admitted_at_ms, ${CUTOVER})) + toUInt128(1000) + toUInt128(999), toUInt128(1000)), toUInt128(4294967295))), 'UTC') DELETE WHERE (toUInt128(if(admitted_at_ms > 0, admitted_at_ms, ${CUTOVER})) + toUInt128(1000)) <= toUInt128(4294967295000)`,
+      `toDateTime(toUInt32(least(intDiv(toUInt128(if(admitted_at_ms > 0, admitted_at_ms, ${CUTOVER})) + toUInt128(1000) + toUInt128(0) + toUInt128(999), toUInt128(1000)), toUInt128(4294967295))), 'UTC') DELETE WHERE (toUInt128(if(admitted_at_ms > 0, admitted_at_ms, ${CUTOVER})) + toUInt128(1000) + toUInt128(0)) <= toUInt128(4294967295000)`,
     );
   });
 
@@ -575,6 +589,64 @@ describe('ClickHouse physical TTL expression and DDL builders', () => {
     expect(isLogicallyExpired(500, policy, 1_001)).toBe(true);
     expect(isPhysicallyEligible(500, policy, 2_000)).toBe(true);
     expect(isLogicallyExpired(500, policy, 2_000)).toBe(true);
+  });
+
+  it('buffers permitted ClickHouse clock skew so physical deletion never precedes logical expiry', () => {
+    // Exact integer-second deadline at 1000ms; the ClickHouse clock runs
+    // 3000ms ahead of the trusted PostgreSQL clock (within a 5000ms skew).
+    const policy = { retentionIntervalMs: 500, legacyCutoverMs: CUTOVER }; // anchor 500, D = 1000
+    const skew = 5_000;
+    // One millisecond before the deadline (pgNow = 999): without a buffer
+    // ClickHouse would already be eligible at chNow = 3999 (floor(3) >= ceil(1))
+    // — a premature deletion, because the trusted clock is NOT expired.
+    expect(isPhysicallyEligible(500, policy, 3_999)).toBe(true);
+    expect(isLogicallyExpired(500, policy, 3_999 - 3_000)).toBe(false);
+    // With the buffer, ClickHouse is NOT eligible until pgNow >= D.
+    expect(isPhysicallyEligible(500, policy, 3_999, skew)).toBe(false);
+    // At pgNow = 6000 (chNow = 9000): logically expired AND physically eligible.
+    expect(isLogicallyExpired(500, policy, 6_000)).toBe(true);
+    expect(isPhysicallyEligible(500, policy, 9_000, skew)).toBe(true);
+
+    // Universal implication across the permitted skew window: eligibility at
+    // the ClickHouse clock implies logical expiry at the trusted clock.
+    const policies: readonly ActiveRetentionPolicy[] = [
+      { retentionIntervalMs: 1, legacyCutoverMs: CUTOVER },
+      { retentionIntervalMs: 500, legacyCutoverMs: CUTOVER },
+      { retentionIntervalMs: INTERVAL, legacyCutoverMs: CUTOVER },
+      { retentionIntervalMs: 501, legacyCutoverMs: 500 },
+    ];
+    for (const gridPolicy of policies) {
+      for (const admitted of [0, 1, 500, CUTOVER, CUTOVER + 500]) {
+        for (const pgNow of [0, 500, 1_000, CUTOVER, CUTOVER + INTERVAL]) {
+          const chNow = pgNow + 3_000;
+          const eligible = isPhysicallyEligible(admitted, gridPolicy, chNow, skew);
+          const expired = isLogicallyExpired(admitted, gridPolicy, pgNow);
+          expect(!eligible || expired).toBe(true);
+        }
+      }
+    }
+
+    // The buffered guard excludes rows whose buffered deadline exceeds the
+    // DateTime horizon, and the emitted SQL carries the buffer in both the
+    // ceiling and the guard.
+    const extreme = { retentionIntervalMs: 1, legacyCutoverMs: CUTOVER };
+    expect(
+      isPhysicallyEligible(CLICKHOUSE_MAX_DATETIME_MS, extreme, CLICKHOUSE_MAX_DATETIME_MS, 1),
+    ).toBe(false);
+    const sql = buildClickHousePhysicalTtlExpression(policy, { clockSkewBufferMs: skew });
+    expect(sql).toContain('+ toUInt128(5000) + toUInt128(999)');
+    expect(sql).toContain('+ toUInt128(500) + toUInt128(5000)) <= toUInt128(4294967295000)');
+
+    // Invalid buffers are rejected.
+    expect(() => buildClickHousePhysicalTtlExpression(policy, { clockSkewBufferMs: -1 })).toThrow(
+      RetentionPolicyError,
+    );
+    expect(() =>
+      buildClickHousePhysicalTtlExpression(policy, { clockSkewBufferMs: 60_001 }),
+    ).toThrow(RetentionPolicyError);
+    expect(() => buildClickHousePhysicalTtlExpression(policy, { clockSkewBufferMs: 1.5 })).toThrow(
+      RetentionPolicyError,
+    );
   });
 
   it('maintains physicalEligible => isLogicallyExpired across boundary grids', () => {
@@ -656,7 +728,7 @@ describe('ClickHouse physical TTL expression and DDL builders', () => {
       legacyCutoverMs: Number.MAX_SAFE_INTEGER,
     });
     expect(sql).toContain('DELETE WHERE (toUInt128(if(admitted_at_ms > 0, admitted_at_ms, ');
-    expect(sql).toContain(') + toUInt128(1)) <= toUInt128(4294967295000)');
+    expect(sql).toContain(') + toUInt128(1) + toUInt128(0)) <= toUInt128(4294967295000)');
     expect(sql).toContain('least(');
     expect(sql).toContain('toUInt128(4294967295)');
   });
@@ -696,6 +768,9 @@ describe('ClickHouse physical TTL expression and DDL builders', () => {
     expect(buildClickHouseRemoveTtlSql()).toBe('ALTER TABLE spectro.events_v1 REMOVE TTL');
     expect(buildClickHouseRemoveTtlSql({ database: 'analytics', table: 'events_pr8' })).toBe(
       'ALTER TABLE analytics.events_pr8 REMOVE TTL',
+    );
+    expect(buildClickHouseModifyTtlSql({ policy, clockSkewBufferMs: 5_000 })).toBe(
+      `ALTER TABLE spectro.events_v1 MODIFY TTL ${buildClickHousePhysicalTtlExpression(policy, { clockSkewBufferMs: 5_000 })} SETTINGS materialize_ttl_after_modify = 0`,
     );
     for (const sql of [
       buildClickHouseModifyTtlSql({ policy }),
@@ -842,6 +917,41 @@ describe('retention checkpoint manifest (Section 11.2)', () => {
         imageVersions: { ...valid.imageVersions, tokenizer: 'sha256:ok' },
       }),
     ).toMatchObject({ imageVersions: { tokenizer: 'sha256:ok' } });
+    // Dynamic keys (service names) are scanned for embedded secret material.
+    expect(() =>
+      parseRetentionCheckpointManifest({
+        ...valid,
+        imageVersions: { ...valid.imageVersions, spk_pr8leak00000000000000000000: 'sha256:x' },
+      }),
+    ).toThrow(/invalid key name/u);
+    // Secret-carrying query parameters are rejected case-insensitively.
+    expect(() =>
+      parseRetentionCheckpointManifest({
+        ...valid,
+        custody: {
+          ...valid.custody,
+          externalFloorRef: 'https://example.test/floor.json?access_token=example',
+        },
+      }),
+    ).toThrow(/forbidden secret material/u);
+    expect(() =>
+      parseRetentionCheckpointManifest({
+        ...valid,
+        custody: {
+          ...valid.custody,
+          externalFloorRef: 'https://example.test/floor.json?X-Amz-Signature=example',
+        },
+      }),
+    ).toThrow(/forbidden secret material/u);
+    expect(() =>
+      parseRetentionCheckpointManifest({
+        ...valid,
+        custody: {
+          ...valid.custody,
+          externalFloorRef: 'https://example.test/floor.json?x-amz-credential=example',
+        },
+      }),
+    ).toThrow(/forbidden secret material/u);
     expect(() =>
       parseRetentionCheckpointManifest({
         ...valid,
@@ -976,7 +1086,32 @@ describe('retention checkpoint manifest (Section 11.2)', () => {
           ],
         },
       }),
-    ).toThrow(/ISO 8601 UTC period start/u);
+    ).toThrow(/real ISO 8601 UTC calendar date/u);
+    // Syntactically valid but nonexistent calendar dates are rejected too.
+    for (const badPeriod of ['2026-13-01T00:00:00.000Z', '2026-02-30T00:00:00.000Z']) {
+      expect(() =>
+        parseRetentionCheckpointManifest({
+          ...valid,
+          quota: {
+            ...valid.quota,
+            reservationsByStateAndPeriod: [
+              { periodStart: badPeriod, state: 'confirmed', count: 1 },
+            ],
+          },
+        }),
+      ).toThrow(/real ISO 8601 UTC calendar date/u);
+    }
+    expect(() =>
+      parseRetentionCheckpointManifest({
+        ...valid,
+        quota: {
+          ...valid.quota,
+          reservationsByStateAndPeriod: [
+            { periodStart: '2026-02-28T00:00:00.000Z', state: 'confirmed', count: 1 },
+          ],
+        },
+      }),
+    ).not.toThrow();
     expect(() =>
       parseRetentionCheckpointManifest({
         ...valid,
@@ -1057,6 +1192,21 @@ describe('retention checkpoint manifest (Section 11.2)', () => {
         eventIndex: { ...ready.eventIndex, replaySourcesCovered: [] },
       }),
     ).toThrow(/attested replay source/u);
+    // coverageAttested = false fails recovery readiness unconditionally, even
+    // when retention is off.
+    expect(() =>
+      assertRetentionCheckpointReadyForRecovery({
+        ...ready,
+        eventIndex: { ...ready.eventIndex, coverageAttested: false, replaySourcesCovered: [] },
+      }),
+    ).toThrow(/attested event-index/u);
+    expect(() =>
+      assertRetentionCheckpointReadyForRecovery({
+        ...ready,
+        retention: { ...ready.retention, mode: 'off' },
+        eventIndex: { ...ready.eventIndex, coverageAttested: false, replaySourcesCovered: [] },
+      }),
+    ).toThrow(/attested event-index/u);
     expect(() =>
       assertRetentionCheckpointReadyForRecovery({
         ...ready,

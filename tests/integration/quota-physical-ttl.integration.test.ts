@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -555,20 +555,6 @@ async function ttlClausePresent(table: string): Promise<boolean> {
   return /\bTTL\b/u.test(rows[0]?.create_table_query ?? '');
 }
 
-async function activeMutationCount(table: string): Promise<number> {
-  const ref = splitTableRef(table);
-  const res = await clickhouse.query({
-    query: `
-      SELECT countIf(NOT is_done) AS count FROM system.mutations
-      WHERE database = {database:String} AND table = {tableName:String}
-    `,
-    query_params: { database: ref.database, tableName: ref.table },
-    format: 'JSONEachRow',
-  });
-  const rows = (await res.json()) as { count: string }[];
-  return Number(rows[0]?.count ?? 0);
-}
-
 async function partSnapshot(
   table: string,
 ): Promise<{ readonly parts: number; readonly bytes: number }> {
@@ -594,18 +580,38 @@ function splitTableRef(table: string): { readonly database: string; readonly tab
   return { database, table: tableName };
 }
 
+async function mutationIds(table: string): Promise<string[]> {
+  const ref = splitTableRef(table);
+  const res = await clickhouse.query({
+    query: `
+      SELECT mutation_id FROM system.mutations
+      WHERE database = {database:String} AND table = {tableName:String}
+    `,
+    query_params: { database: ref.database, tableName: ref.table },
+    format: 'JSONEachRow',
+  });
+  const rows = (await res.json()) as { mutation_id: string }[];
+  return rows.map((row) => row.mutation_id);
+}
+
 async function applyModifyTtl(
   table: string,
   policy: { readonly retentionIntervalMs: number; readonly legacyCutoverMs: number },
 ): Promise<void> {
   const ref = splitTableRef(table);
+  // Capture the exact mutation IDs that already exist so a fast-completed
+  // implicit materialization mutation (is_done = 1) is detected too, not
+  // just still-running ones.
+  const beforeIds = await mutationIds(table);
   await clickhouse.command({
     query: buildClickHouseModifyTtlSql({ database: ref.database, table: ref.table, policy }),
   });
   // The emitted SETTINGS clause (plus the operator CLI's HTTP parameter)
   // disables the implicit materialization mutation ClickHouse 26.3.33.24
-  // schedules on MODIFY TTL by default.
-  expect(await activeMutationCount(table)).toBe(0);
+  // schedules on MODIFY TTL by default: NO new mutation ID may appear,
+  // whether already finished or still active.
+  const afterIds = await mutationIds(table);
+  expect(afterIds.filter((id) => !beforeIds.includes(id))).toEqual([]);
 }
 
 async function applyRemoveTtl(table: string): Promise<void> {
@@ -705,6 +711,20 @@ async function backdateAdmission(eventId: string, firstAdmissionMs: number): Pro
     SET first_admission_ms = ${firstAdmissionMs}
     WHERE project_id = ${projectId} AND environment = ${environment} AND event_id = ${eventId}
   `;
+}
+
+/** True only for explicit not-found conditions on already-removed resources. */
+function isNotFoundCleanupError(error: unknown): boolean {
+  if (error instanceof Error && 'code' in error) {
+    const code = (error as { readonly code?: string }).code;
+    if (code === '42704' || code === '3D000') return true; // Postgres undefined object/database
+  }
+  if (error instanceof Error && 'api_error' in error) {
+    const apiError = (error as { readonly api_error?: { readonly err_code?: number } }).api_error;
+    if (apiError?.err_code === 10059) return true; // JetStream stream not found
+    if (apiError?.err_code === 10014) return true; // JetStream consumer not found
+  }
+  return false;
 }
 
 async function setTombstone(eventId: string, tombstoneMs: number): Promise<void> {
@@ -835,38 +855,58 @@ suite(
 
     afterAll(async () => {
       // Independent cleanup stages: each runs even when an earlier one fails,
-      // and every collected failure is rethrown at the end.
+      // and every collected failure is rethrown at the end. Only explicit
+      // not-found conditions (resource already gone) are ignored.
       const cleanupErrors: string[] = [];
       const attempt = async (label: string, run: () => Promise<void>) => {
         try {
           await run();
         } catch (error) {
-          cleanupErrors.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+          if (!isNotFoundCleanupError(error)) {
+            cleanupErrors.push(
+              `${label}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
         }
       };
 
       await attempt('jetstream streams and connection', async () => {
         for (const stream of CREATED_STREAMS) {
           // oxlint-disable-next-line no-await-in-loop -- clean up disposable streams sequentially.
-          await deleteJetStreamStream(nats, stream).catch(() => undefined);
+          await deleteJetStreamStream(nats, stream);
         }
         await nats?.close();
       });
 
-      await attempt('clickhouse disposable tables', async () => {
+      // Each disposable ClickHouse table gets its own independent cleanup so
+      // a failure dropping the first never skips the second.
+      await attempt(`clickhouse table ${TTL_TABLE}`, async () => {
         await clickhouse.command({ query: `DROP TABLE IF EXISTS ${TTL_TABLE} SYNC` });
+      });
+      await attempt(`clickhouse table ${RESTORE_TABLE}`, async () => {
         await clickhouse.command({ query: `DROP TABLE IF EXISTS ${RESTORE_TABLE} SYNC` });
       });
 
       await attempt('disposable postgres pools', async () => {
-        await Promise.allSettled([readerSql?.end(), processorSql?.end(), reserverSql?.end()]);
-        await sql?.end();
+        const settled = await Promise.allSettled([
+          readerSql?.end(),
+          processorSql?.end(),
+          reserverSql?.end(),
+          sql?.end(),
+        ]);
+        for (const result of settled) {
+          if (result.status === 'rejected') {
+            cleanupErrors.push(
+              `pool close: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
+            );
+          }
+        }
       });
 
       await attempt('disposable login roles', async () => {
         for (const loginRole of [readerRole, processorRole, reserverRole]) {
           // oxlint-disable-next-line no-await-in-loop -- drop isolated login roles after closing pools.
-          await adminSql.unsafe(`DROP ROLE IF EXISTS ${loginRole}`).catch(() => undefined);
+          await adminSql.unsafe(`DROP ROLE IF EXISTS ${loginRole}`);
         }
       });
 
@@ -1309,12 +1349,28 @@ suite(
         'queued', now() - interval '1 minute'
       )
     `;
-      const usageBefore = await sql<{ readonly count: number }[]>`
+      const [usageBefore] = await sql<{ readonly count: number }[]>`
       SELECT count(*)::int AS count FROM quota.project_usage_periods WHERE project_id = ${projectId}
     `;
-      const linksBefore = await sql<{ readonly count: number }[]>`
+      const [linksBefore] = await sql<{ readonly count: number }[]>`
       SELECT count(*)::int AS count FROM quota.event_admission_links WHERE project_id = ${projectId}
     `;
+      const eventLinksBefore = await sql<{ readonly event_id: string; readonly state: string }[]>`
+      SELECT event_id, state FROM quota.event_admission_links
+      WHERE project_id = ${projectId} AND event_id = ${liveError.id}
+      ORDER BY event_id, state
+    `;
+      const usageValuesBefore = await sql<
+        {
+          readonly period_start: Date;
+          readonly reserved_events: string;
+          readonly reserved_bytes: string;
+        }[]
+      >`
+      SELECT period_start, reserved_events::text AS reserved_events, reserved_bytes::text AS reserved_bytes
+      FROM quota.project_usage_periods WHERE project_id = ${projectId} ORDER BY period_start
+    `;
+      expect(eventLinksBefore.length).toBeGreaterThanOrEqual(1);
 
       // Physically delete the EXACT SAME error event's ClickHouse row: backdate
       // its stored admitted_at_ms via a bounded mutation, then let the TTL
@@ -1346,14 +1402,31 @@ suite(
       WHERE project_id = ${projectId} AND environment = ${environment} AND event_id = ${liveError.id}
     `;
       expect(liveIndex?.count).toBe(1);
-      const usageAfter = await sql<{ readonly count: number }[]>`
+      const [usageAfter] = await sql<{ readonly count: number }[]>`
       SELECT count(*)::int AS count FROM quota.project_usage_periods WHERE project_id = ${projectId}
     `;
       expect(usageAfter?.count).toBe(usageBefore?.count);
-      const linksAfter = await sql<{ readonly count: number }[]>`
+      const [linksAfter] = await sql<{ readonly count: number }[]>`
       SELECT count(*)::int AS count FROM quota.event_admission_links WHERE project_id = ${projectId}
     `;
       expect(linksAfter?.count).toBe(linksBefore?.count);
+      const eventLinksAfter = await sql<{ readonly event_id: string; readonly state: string }[]>`
+      SELECT event_id, state FROM quota.event_admission_links
+      WHERE project_id = ${projectId} AND event_id = ${liveError.id}
+      ORDER BY event_id, state
+    `;
+      expect(eventLinksAfter).toEqual(eventLinksBefore);
+      const usageValuesAfter = await sql<
+        {
+          readonly period_start: Date;
+          readonly reserved_events: string;
+          readonly reserved_bytes: string;
+        }[]
+      >`
+      SELECT period_start, reserved_events::text AS reserved_events, reserved_bytes::text AS reserved_bytes
+      FROM quota.project_usage_periods WHERE project_id = ${projectId} ORDER BY period_start
+    `;
+      expect(usageValuesAfter).toEqual(usageValuesBefore);
 
       // AlertDeliveryWorker keeps working after physical deletion.
       let emailSendCount = 0;
@@ -1500,7 +1573,7 @@ suite(
       }
 
       // Reservation snapshot AFTER the cohort fixture reservation.
-      const reservationCountBefore = await sql<{ readonly count: number }[]>`
+      const [reservationCountBefore] = await sql<{ readonly count: number }[]>`
       SELECT count(*)::int AS count FROM quota.admission_reservations WHERE project_id = ${projectId}
     `;
       const uncertainBefore = await sql<
@@ -1514,9 +1587,17 @@ suite(
       FROM quota.admission_reservations WHERE cycle_id = ${uncertainReserved.cycleId}
     `;
 
-      // 5. Build the Section 11.2 checkpoint manifest from ACTUAL queried
-      // store values (local-drill labels stand in for image/source/custody
-      // descriptors that only exist in a real managed deployment).
+      // 5. Publish the cohort envelope FIRST so the checkpoint captures a
+      // NON-EMPTY broker, then build the Section 11.2 checkpoint manifest
+      // from ACTUAL queried store values (local-drill labels stand in for
+      // image/source/custody descriptors that only exist in a real managed
+      // deployment).
+      await rSink.append(cohortEnvelope, {
+        msgId: cohortSubId,
+        submissionId: cohortSubId,
+        admittedAt: dbNowMs,
+      });
+      expect(await waitForStreamMessages(nats, restoreStream, 1)).toBe(1);
       const [identityCounts] = await sql<{ readonly identities: number; readonly links: number }[]>`
       SELECT
         (SELECT count(*)::int FROM quota.event_admission_index) AS identities,
@@ -1529,7 +1610,7 @@ suite(
       const reservationPeriods = await sql<
         { readonly period_start: string; readonly state: string; readonly count: number }[]
       >`
-      SELECT to_char(date_trunc('hour', created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS period_start,
+      SELECT to_char(period_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS period_start,
              state, count(*)::int AS count
       FROM quota.admission_reservations
       GROUP BY 1, 2
@@ -1540,6 +1621,12 @@ suite(
       >`
       SELECT quota.get_policy_metadata(${projectId}) AS metadata
     `;
+      const [migrationCounts] = await sql<{ readonly postgres: number }[]>`
+      SELECT count(*)::int AS postgres FROM control_plane_migrations
+    `;
+      const clickHouseMigrationCount = readdirSync(
+        join(REPO_ROOT, 'infra', 'docker', 'clickhouse', 'migrations'),
+      ).filter((name) => name.endsWith('.sql')).length;
       const streamSummary = await readJetStreamStreamSummary(nats, restoreStream);
       const consumerSummary = await readJetStreamConsumerSummary(
         nats,
@@ -1551,14 +1638,22 @@ suite(
         intervalMs: INTERVAL_MS,
         cutoverMs: restoreCutoverMs,
       });
-      const rawRestoreCount = (await partSnapshot(RESTORE_TABLE)).parts > 0 ? 3 : 0; // cohort (2) + control (1) already asserted above
+      const rawCountRes = await clickhouse.query({
+        query: `SELECT count() AS count FROM ${RESTORE_TABLE}`,
+        format: 'JSONEachRow',
+      });
+      const rawCountRows = (await rawCountRes.json()) as { count: string }[];
+      const rawRestoreCount = Number(rawCountRows[0]?.count ?? 0);
       const restoreParts = await partSnapshot(RESTORE_TABLE);
 
       const manifestInput = {
         createdAtMs: dbNowMs,
         sourceRevision: 'feat/quota-pr8-physical-ttl-c3-and-erasure',
         imageVersions: { api: 'disposable-local-drill', processor: 'disposable-local-drill' },
-        migrationVersions: { postgres: 16, clickHouse: 7 },
+        migrationVersions: {
+          postgres: migrationCounts?.postgres ?? 0,
+          clickHouse: clickHouseMigrationCount,
+        },
         quota: {
           policyRevision: quotaPolicyRow?.metadata.policy_revision ?? 0,
           reservationsByStateAndPeriod: reservationPeriods.map((row) => ({
@@ -1615,8 +1710,15 @@ suite(
       expect(validateRetentionCheckpointManifest(builtManifest)).toEqual(builtManifest);
       expect(builtManifest.schemaVersion).toBe(1);
       expect(builtManifest.clickhouse.physicalRawCount).toBe(rawRestoreCount);
+      expect(builtManifest.clickhouse.physicalRawCount).toBeGreaterThan(0);
       expect(builtManifest.jetstream.streamStoredMessages).toBe(streamSummary.messages);
       expect(builtManifest.jetstream.streamLastSequence).toBe(streamSummary.lastSequence);
+      // The checkpoint captured a non-empty broker backlog BEFORE replay.
+      expect(builtManifest.jetstream.streamStoredMessages).toBeGreaterThan(0);
+      expect(builtManifest.jetstream.streamLastSequence).toBeGreaterThanOrEqual(1);
+      expect(builtManifest.jetstream.consumerPending).toBeGreaterThan(0);
+      expect(builtManifest.migrationVersions.postgres).toBe(migrationCounts?.postgres);
+      expect(builtManifest.migrationVersions.postgres).toBeGreaterThan(0);
       expect(() =>
         buildRetentionCheckpointManifest({
           ...manifestInput,
@@ -1676,13 +1778,9 @@ suite(
         }),
       ).toBe(1);
 
-      // 7. Non-empty JetStream replay converges without resurrection: the
-      // restored cohort is skipped, ACKed, and never reinserted.
-      await rSink.append(cohortEnvelope, {
-        msgId: cohortSubId,
-        submissionId: cohortSubId,
-        admittedAt: dbNowMs,
-      });
+      // 7. Replay the already-published cohort envelope: it converges
+      // without resurrection — the restored cohort is skipped, ACKed, and
+      // never reinserted.
       const restoreRetention = new PostgresProcessorRetentionPolicyRepository(processorSql);
       const restoreProcessor = await buildProcessorFor(RESTORE_TABLE, dbNowMs, restoreRetention);
       expect(
@@ -1706,7 +1804,7 @@ suite(
 
       // Pending/uncertain reservations survive without auto-release, with
       // their held event/byte counts intact.
-      const reservationCountAfter = await sql<{ readonly count: number }[]>`
+      const [reservationCountAfter] = await sql<{ readonly count: number }[]>`
       SELECT count(*)::int AS count FROM quota.admission_reservations WHERE project_id = ${projectId}
     `;
       expect(reservationCountAfter?.count).toBe(reservationCountBefore?.count);

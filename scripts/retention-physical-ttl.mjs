@@ -10,7 +10,10 @@
  * deletion happens only during normal ClickHouse merges, with the implicit
  * materialization mutation explicitly disabled (materialize_ttl_after_modify
  * is sent as both a trailing SETTINGS clause on the reviewed SQL and an HTTP
- * query parameter).
+ * query parameter). The physical TTL deadline is additionally buffered by
+ * SPECTRO_RETENTION_MAX_CLOCK_SKEW_MS so a permitted fast ClickHouse clock
+ * can never physically delete before the trusted PostgreSQL logical
+ * deadline.
  *
  * The CLI imports the compiled @spectro/pipeline distribution directly
  * (packages/pipeline/dist/index.js), so build it first:
@@ -40,6 +43,10 @@ const CLICKHOUSE_IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/u;
 // can never be (or contain) a CLI flag, and stay strictly bounded.
 const OWNER_C4_APPROVAL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{3,127}$/u;
 const REMOVE_REASON_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{3,255}$/u;
+// Confirmation references must never carry secret-shaped material (SDK keys,
+// PEM blocks, AWS access key IDs) even though they are validated text.
+const FORBIDDEN_CONFIRMATION_PATTERN =
+  /spk_[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b/iu;
 const DEFAULT_CLICKHOUSE_URL = 'http://localhost:8123';
 const DEFAULT_MAX_CLOCK_SKEW_MS = 5_000;
 
@@ -162,6 +169,9 @@ function validateArgs(args) {
         '--confirm-owner-c4-approval must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{3,127}$.',
       );
     }
+    if (FORBIDDEN_CONFIRMATION_PATTERN.test(args.confirmOwnerC4Approval)) {
+      throw usageError('--confirm-owner-c4-approval must not carry secret-shaped material.');
+    }
   } else if (args.confirmOwnerC4Approval !== undefined) {
     throw usageError('--confirm-owner-c4-approval is only valid with --apply.');
   }
@@ -173,6 +183,9 @@ function validateArgs(args) {
     }
     if (!REMOVE_REASON_PATTERN.test(args.confirmRemove)) {
       throw usageError('--confirm-remove must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{3,255}$.');
+    }
+    if (FORBIDDEN_CONFIRMATION_PATTERN.test(args.confirmRemove)) {
+      throw usageError('--confirm-remove must not carry secret-shaped material.');
     }
   } else if (args.confirmRemove !== undefined) {
     throw usageError('--confirm-remove is only valid with --remove.');
@@ -377,10 +390,14 @@ async function runPlan(args) {
     retentionIntervalMs: state.retentionIntervalMs,
     legacyCutoverMs: state.legacyCutoverMs,
   };
+  // The physical TTL deadline is buffered by the full permitted clock-skew
+  // bound so a fast ClickHouse clock can never delete before the trusted
+  // PostgreSQL logical deadline.
   const modifySql = pipeline.buildClickHouseModifyTtlSql({
     database: args.database,
     table: args.table,
     policy,
+    clockSkewBufferMs: maxClockSkewMs,
   });
   console.log(`retention mode: ${state.mode}`);
   console.log(`coverage verified: ${state.coverageVerified}`);
@@ -388,6 +405,7 @@ async function runPlan(args) {
   console.log(`retention interval ms: ${state.retentionIntervalMs}`);
   console.log(`legacy cutover ms: ${state.legacyCutoverMs}`);
   console.log(`trusted now ms: ${trustedNowMs}`);
+  console.log(`clock skew buffer ms: ${maxClockSkewMs}`);
   console.log('materialize_ttl_after_modify: 0 (implicit TTL materialization disabled)');
   if ((process.env.SPECTRO_CLICKHOUSE_URL?.trim() ?? '') !== '') {
     const { url, username, password } = clickHouseCredentials();
@@ -411,10 +429,14 @@ async function runApply(args) {
     retentionIntervalMs: state.retentionIntervalMs,
     legacyCutoverMs: state.legacyCutoverMs,
   };
+  // The physical TTL deadline is buffered by the full permitted clock-skew
+  // bound so a fast ClickHouse clock can never delete before the trusted
+  // PostgreSQL logical deadline.
   const modifySql = pipeline.buildClickHouseModifyTtlSql({
     database: args.database,
     table: args.table,
     policy,
+    clockSkewBufferMs: maxClockSkewMs,
   });
   const { url, username, password } = clickHouseCredentials();
   const { nowMs } = await readValidatedClickHouseNowMs(
@@ -425,6 +447,7 @@ async function runApply(args) {
     maxClockSkewMs,
   );
   console.log(`clickhouse clock: ${nowMs} (skew within ${maxClockSkewMs} ms)`);
+  console.log(`clock skew buffer ms: ${maxClockSkewMs}`);
   // The reviewed SQL carries SETTINGS materialize_ttl_after_modify = 0; the
   // HTTP request repeats it as a query parameter so no implicit
   // TTL-materialization mutation is scheduled either way.

@@ -144,10 +144,15 @@ Rules:
   `SPECTRO_RETENTION_MAX_CLOCK_SKEW_MS` and refuses to proceed on
   excessive skew. Positive ClickHouse skew is the dangerous direction: a
   fast ClickHouse clock can evaluate TTL merges up to the permitted skew
-  earlier than the trusted clock, and the runbook's strict
-  no-early-deletion guarantee assumes ongoing clock monitoring keeps
-  ClickHouse within the approved bound. Alerting on NTP/skew drift is
-  mandatory for the lifetime of any active physical TTL.
+  earlier than the trusted clock. The physical TTL deadline is therefore
+  **buffered by the full permitted skew bound**
+  (`clockSkewBufferMs = SPECTRO_RETENTION_MAX_CLOCK_SKEW_MS`, printed by
+  `--plan` and `--apply`): ClickHouse eligibility at its possibly-fast
+  clock still implies logical expiry at the trusted PostgreSQL clock, so
+  no early deletion is possible across the entire permitted skew window.
+  Alerting on NTP/skew drift is mandatory for the lifetime of any active
+  physical TTL, and lowering the buffer requires the same Gate C4 review
+  as the original activation.
 - **Deletion is irreversible.** `REMOVE TTL` only stops future deletion;
   previously reclaimed rows cannot be restored by removing the TTL clause.
   The CLI prints this warning to stderr before `--remove` executes.
