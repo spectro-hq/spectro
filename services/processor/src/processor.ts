@@ -1,3 +1,10 @@
+import {
+  DEFAULT_RETENTION_MAX_CLOCK_SKEW_MS,
+  RetentionPolicyError,
+  isLogicallyExpired,
+  resolveTrustedProcessorNowMs,
+  type RetentionPolicyPort,
+} from '@spectro/pipeline';
 import type { Envelope, SpectroEvent } from '@spectro/protocol';
 
 import { EventAdmissionVerificationError, type EventAdmissionPort } from './event-admission.js';
@@ -42,6 +49,7 @@ export interface ProcessEnvelopeOptions {
 
 export interface ProcessEnvelopeResult {
   processed: number;
+  expiredSkipped?: number;
 }
 
 export type ProcessorClock = () => number;
@@ -94,6 +102,8 @@ export class EventProcessor {
   readonly #symbolication: SymbolicationService | undefined;
   readonly #observer: ProcessedEventObserver | undefined;
   readonly #eventAdmission: EventAdmissionPort | undefined;
+  readonly #retentionPolicy: RetentionPolicyPort | undefined;
+  readonly #maxClockSkewMs: number;
 
   constructor(
     writer: ProcessedEventWriter,
@@ -101,12 +111,19 @@ export class EventProcessor {
     symbolication?: SymbolicationService,
     observer?: ProcessedEventObserver,
     eventAdmission?: EventAdmissionPort,
+    retentionPolicy?: RetentionPolicyPort,
+    maxClockSkewMs: number = DEFAULT_RETENTION_MAX_CLOCK_SKEW_MS,
   ) {
+    if (!Number.isSafeInteger(maxClockSkewMs) || maxClockSkewMs < 0 || maxClockSkewMs > 60_000) {
+      throw new Error('Retention maxClockSkewMs must be an integer between 0 and 60000.');
+    }
     this.#writer = writer;
     this.#clock = clock;
     this.#symbolication = symbolication;
     this.#observer = observer;
     this.#eventAdmission = eventAdmission;
+    this.#retentionPolicy = retentionPolicy;
+    this.#maxClockSkewMs = maxClockSkewMs;
   }
 
   async process(
@@ -119,7 +136,21 @@ export class EventProcessor {
         'Fenced submission deliveries require EventAdmissionPort verification.',
       );
     }
+    const retentionState =
+      this.#retentionPolicy === undefined
+        ? undefined
+        : await this.#retentionPolicy.getRetentionState({ clock: this.#clock });
     const rawEvents = envelope.items.map((item) => item.payload);
+    const processedAt = retentionState?.observedHostNowMs ?? this.#clock();
+    const isRetentionActive = retentionState !== undefined && retentionState.mode !== 'off';
+    const trustedNowMs = isRetentionActive
+      ? resolveTrustedProcessorNowMs({
+          hostNowMs: processedAt,
+          trustedDbNowMs: retentionState.serverNowMs,
+          recoveryFloorMs: retentionState.recoveryFloorMs,
+          maxClockSkewMs: this.#maxClockSkewMs,
+        })
+      : undefined;
     let verifiedAdmissions: Awaited<ReturnType<EventAdmissionPort['resolveAndVerify']>> | undefined;
     if (options.submissionId !== undefined) {
       // Fenced deliveries ALWAYS require full EventAdmissionPort verification.
@@ -137,11 +168,43 @@ export class EventProcessor {
       );
     }
 
-    const processedAt = this.#clock();
-    const events: ProcessedEvent[] = [];
+    if (!isRetentionActive || trustedNowMs === undefined) {
+      const events: ProcessedEvent[] = [];
+      for (let index = 0; index < rawEvents.length; index += 1) {
+        const event = rawEvents[index]!;
+        let admittedAt = options.admittedAt;
+        if (verifiedAdmissions !== undefined) {
+          const verified = verifiedAdmissions[index]!;
+          if (
+            verified.projectId !== event.context.project.id ||
+            verified.environment !== event.context.environment ||
+            verified.eventId !== event.id
+          ) {
+            throw new EventAdmissionVerificationError(
+              'scope_mismatch',
+              'Verified event admission record does not match the envelope event.',
+            );
+          }
+          admittedAt = verified.firstAdmissionMs;
+        }
+        events.push(
+          // oxlint-disable-next-line no-await-in-loop -- freeze error symbolication decisions deterministically before ClickHouse append.
+          await processEvent(event, envelope.sentAt, admittedAt, processedAt, this.#symbolication),
+        );
+      }
+      await this.#writer.append(events);
+      await this.#observer?.observeAll(events);
+      return { processed: events.length };
+    }
+
+    // Pass 1: validate every event's admission timestamp and filter logically
+    // expired events BEFORE any symbolication, ClickHouse append, or ADR-062
+    // observation side effects can occur.
+    const unexpired: { readonly event: SpectroEvent; readonly admittedAt: number }[] = [];
+    let expiredSkipped = 0;
     for (let index = 0; index < rawEvents.length; index += 1) {
       const event = rawEvents[index]!;
-      let admittedAt = options.admittedAt;
+      let admittedAt: number;
       if (verifiedAdmissions !== undefined) {
         const verified = verifiedAdmissions[index]!;
         if (
@@ -154,15 +217,68 @@ export class EventProcessor {
             'Verified event admission record does not match the envelope event.',
           );
         }
+        // Distinguish verified backfilled legacy-zero (confirmed index record
+        // anchored at legacyCutoverMs) from missing/negative/non-confirmed
+        // admission metadata.
+        if (
+          !Number.isSafeInteger(verified.firstAdmissionMs) ||
+          verified.firstAdmissionMs < 0 ||
+          (verified.firstAdmissionMs === 0 && verified.state !== 'confirmed')
+        ) {
+          throw new RetentionPolicyError(
+            'missing_admission_metadata',
+            'Fenced event admission record is missing a valid first-admission timestamp.',
+          );
+        }
         admittedAt = verified.firstAdmissionMs;
+      } else {
+        if (
+          options.admittedAt === undefined ||
+          !Number.isSafeInteger(options.admittedAt) ||
+          options.admittedAt < 0
+        ) {
+          throw new RetentionPolicyError(
+            'missing_admission_metadata',
+            'Non-fenced event is missing admission metadata while retention is active.',
+          );
+        }
+        if (options.admittedAt >= retentionState.legacyCutoverMs) {
+          throw new EventAdmissionVerificationError(
+            'verification_unavailable',
+            'Post-cutover non-fenced deliveries require EventAdmissionPort verification while logical retention is active.',
+          );
+        }
+        // Preserve explicit pre-upgrade legacy zero (or pre-cutover time) verbatim.
+        admittedAt = options.admittedAt;
       }
+      if (isLogicallyExpired(admittedAt, retentionState, trustedNowMs)) {
+        expiredSkipped += 1;
+        continue;
+      }
+      unexpired.push({ event, admittedAt });
+    }
+
+    // Pass 2: process, persist, and observe only unexpired events.
+    const events: ProcessedEvent[] = [];
+    for (const item of unexpired) {
       events.push(
         // oxlint-disable-next-line no-await-in-loop -- freeze error symbolication decisions deterministically before ClickHouse append.
-        await processEvent(event, envelope.sentAt, admittedAt, processedAt, this.#symbolication),
+        await processEvent(
+          item.event,
+          envelope.sentAt,
+          item.admittedAt,
+          processedAt,
+          this.#symbolication,
+        ),
       );
     }
-    await this.#writer.append(events);
-    await this.#observer?.observeAll(events);
-    return { processed: events.length };
+    if (events.length > 0) {
+      await this.#writer.append(events);
+      await this.#observer?.observeAll(events);
+    }
+    return {
+      processed: events.length,
+      ...(expiredSkipped > 0 ? { expiredSkipped } : {}),
+    };
   }
 }

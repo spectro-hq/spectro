@@ -7,5 +7,6 @@ export * from './fingerprint.js';
 export * from './orchestration.js';
 export * from './processor.js';
 export * from './regression.js';
+export * from './retention.js';
 export * from './symbolication.js';
 export * from './worker.js';

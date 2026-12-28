@@ -8,11 +8,13 @@ import {
   type ReleaseQueryStore,
 } from './releases.js';
 import {
+  appendClickHouseLogicalExpiryClause,
   baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
   nonNegativeSafeIntegerSchema,
   paginateClickHouseRows,
   type ClickHouseJsonEachRowClient,
+  type ClickHouseRetentionOptions,
 } from './clickhouse-shared.js';
 
 const rowSchema = z.object({
@@ -45,21 +47,42 @@ function toRelease(row: z.infer<typeof rowSchema>): ReleaseHealth {
 
 export class ClickHouseReleaseQueryStore implements ReleaseQueryStore {
   readonly #client: ClickHouseReleaseQueryClient;
+  readonly #retention: ClickHouseRetentionOptions | undefined;
 
-  constructor(client: ClickHouseReleaseQueryClient) {
+  constructor(client: ClickHouseReleaseQueryClient, retention?: ClickHouseRetentionOptions) {
     this.#client = client;
+    this.#retention = retention;
   }
 
   async list(query: ReleaseListQuery): Promise<ReleaseListPage> {
+    const conditions = [
+      'project_id = {projectId:String}',
+      'environment = {environment:String}',
+      'timestamp_ms >= {fromMs:UInt64}',
+      'timestamp_ms <= {toMs:UInt64}',
+      "release_version != ''",
+    ];
     const parameters = baseClickHouseParams(query);
+    const expiryActive = await appendClickHouseLogicalExpiryClause(
+      conditions,
+      parameters,
+      this.#retention,
+    );
     const cursorClause = query.cursor
-      ? `HAVING last_seen_ms < {cursorLastSeen:UInt64}
+      ? expiryActive
+        ? 'HAVING release_version < {cursorRelease:String}'
+        : `HAVING last_seen_ms < {cursorLastSeen:UInt64}
           OR (last_seen_ms = {cursorLastSeen:UInt64} AND release_version < {cursorRelease:String})`
       : '';
     if (query.cursor) {
-      parameters.cursorLastSeen = String(query.cursor.lastSeen);
+      if (!expiryActive) {
+        parameters.cursorLastSeen = String(query.cursor.lastSeen);
+      }
       parameters.cursorRelease = query.cursor.release;
     }
+    const orderByClause = expiryActive
+      ? 'ORDER BY release_version DESC'
+      : 'ORDER BY last_seen_ms DESC, release_version DESC';
     const result = await this.#client.query({
       query: `
         SELECT
@@ -73,14 +96,10 @@ export class ClickHouseReleaseQueryStore implements ReleaseQueryStore {
           max(timestamp_ms) AS last_seen_ms,
           argMax(toString(event_id), tuple(timestamp_ms, event_id)) AS latest_event_id
         FROM ${CLICKHOUSE_EVENTS_TABLE} FINAL
-        WHERE project_id = {projectId:String}
-          AND environment = {environment:String}
-          AND timestamp_ms >= {fromMs:UInt64}
-          AND timestamp_ms <= {toMs:UInt64}
-          AND release_version != ''
+        WHERE ${conditions.join('\n          AND ')}
         GROUP BY release_version
         ${cursorClause}
-        ORDER BY last_seen_ms DESC, release_version DESC
+        ${orderByClause}
         LIMIT {rowLimit:UInt16}
       `,
       query_params: parameters,

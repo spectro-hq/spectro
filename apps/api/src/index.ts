@@ -33,4 +33,5 @@ export * from './query-filters.js';
 export * from './postgres-release-artifacts.js';
 export * from './release-artifacts.js';
 export * from './releases.js';
+export * from './retention.js';
 export * from './timeseries.js';

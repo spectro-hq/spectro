@@ -13,6 +13,7 @@ import {
   type SymbolicatedStackFrame,
 } from './events.js';
 import {
+  appendClickHouseLogicalExpiryClause,
   appendDimensionFilterClauses,
   appendSubstringSearchClause,
   baseClickHouseParams,
@@ -22,6 +23,7 @@ import {
   resolveClickHouseExecutionGuards,
   type ClickHouseExecutionGuards,
   type ClickHouseJsonEachRowClient,
+  type ClickHouseRetentionOptions,
 } from './clickhouse-shared.js';
 
 const symbolicationStatusSchema = z.enum([
@@ -183,7 +185,7 @@ export function parseStoredEventItems(value: unknown): EventListItem[] {
 }
 
 function filterClause(query: EventListQuery): {
-  readonly sql: string;
+  readonly conditions: string[];
   readonly parameters: Record<string, unknown>;
 } {
   const conditions = [
@@ -233,20 +235,31 @@ function filterClause(query: EventListQuery): {
     parameters.cursorEventId = query.cursor.eventId;
   }
 
-  return { sql: conditions.join('\n          AND '), parameters };
+  return { conditions, parameters };
 }
 
 export class ClickHouseEventQueryStore implements EventQueryStore {
   readonly #client: ClickHouseQueryClient;
   readonly #guards: ClickHouseExecutionGuards;
+  readonly #retention: ClickHouseRetentionOptions | undefined;
 
-  constructor(client: ClickHouseQueryClient, guards: Partial<ClickHouseExecutionGuards> = {}) {
+  constructor(
+    client: ClickHouseQueryClient,
+    guards: Partial<ClickHouseExecutionGuards> = {},
+    retention?: ClickHouseRetentionOptions,
+  ) {
     this.#client = client;
     this.#guards = resolveClickHouseExecutionGuards(guards);
+    this.#retention = retention;
   }
 
   async list(query: EventListQuery): Promise<EventListPage> {
     const filter = filterClause(query);
+    await appendClickHouseLogicalExpiryClause(
+      filter.conditions,
+      filter.parameters,
+      this.#retention,
+    );
     const result = await this.#client.query({
       query: `
         SELECT
@@ -269,7 +282,7 @@ export class ClickHouseEventQueryStore implements EventQueryStore {
           context_json,
           payload_json
         FROM ${CLICKHOUSE_EVENTS_TABLE} FINAL
-        WHERE ${filter.sql}
+        WHERE ${filter.conditions.join('\n          AND ')}
         ORDER BY timestamp_ms DESC, event_id DESC
         LIMIT {rowLimit:UInt16}
         ${clickHouseExecutionSettingsClause(this.#guards)}

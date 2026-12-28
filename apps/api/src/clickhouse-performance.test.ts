@@ -71,6 +71,7 @@ describe('ClickHousePerformanceQueryStore', () => {
     expect(decodePerformanceCursor(result.nextCursor ?? '')).toEqual({
       lastSeen: 190,
       metric: 'lcp',
+      unit: 'ms',
       pagePath: '/checkout',
     });
     expect(captured?.query).toContain("event_type = 'performance'");

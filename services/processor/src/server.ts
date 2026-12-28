@@ -16,6 +16,7 @@ import { ClickHouseProcessedEventWriter } from './clickhouse.js';
 import {
   resolveProcessorAlertingConfig,
   resolveProcessorEventAdmissionConfig,
+  resolveProcessorRetentionConfig,
   resolveProcessorSymbolicationConfig,
 } from './config.js';
 import { AlertDeliveryWorker } from './alert-worker.js';
@@ -26,6 +27,11 @@ import {
 import { EventProcessor } from './processor.js';
 import { runProcessorServiceLoops } from './orchestration.js';
 import { PostgresIssueOccurrenceObserver } from './regression.js';
+import {
+  PostgresProcessorRetentionPolicyRepository,
+  verifyProcessorRetentionClockSkew,
+  verifyProcessorRetentionPrivileges,
+} from './retention.js';
 import { PostgresSymbolicationStore, SymbolicationService } from './symbolication.js';
 import { ProcessorWorker } from './worker.js';
 
@@ -38,6 +44,7 @@ const natsServers = process.env.SPECTRO_NATS_URL ?? 'nats://localhost:4222';
 const symbolicationConfig = resolveProcessorSymbolicationConfig(process.env);
 const alertingConfig = resolveProcessorAlertingConfig(process.env);
 const eventAdmissionConfig = resolveProcessorEventAdmissionConfig(process.env);
+const retentionConfig = resolveProcessorRetentionConfig(process.env);
 const clickhouse = createClient({
   url: process.env.SPECTRO_CLICKHOUSE_URL ?? 'http://localhost:8123',
   username: process.env.SPECTRO_CLICKHOUSE_USER ?? 'spectro',
@@ -47,8 +54,12 @@ const clickhouse = createClient({
 const postgresUrl = symbolicationConfig.enabled
   ? symbolicationConfig.postgresUrl
   : process.env.SPECTRO_POSTGRES_URL;
+const needsControlPlaneSql =
+  symbolicationConfig.enabled ||
+  alertingConfig.enabled ||
+  (retentionConfig.enabled && !eventAdmissionConfig.enabled);
 const controlPlaneSql =
-  (symbolicationConfig.enabled || alertingConfig.enabled) && postgresUrl !== undefined
+  needsControlPlaneSql && postgresUrl !== undefined
     ? postgres(postgresUrl, { max: 10 })
     : undefined;
 if ((symbolicationConfig.enabled || alertingConfig.enabled) && controlPlaneSql === undefined) {
@@ -77,21 +88,6 @@ const occurrenceObserver =
   alertingConfig.projectionEnabled && controlPlaneSql !== undefined
     ? new PostgresIssueOccurrenceObserver(controlPlaneSql, alertingConfig.allowedClientClockSkewMs)
     : undefined;
-const alertWorker =
-  alertingConfig.deliveryEnabled &&
-  controlPlaneSql !== undefined &&
-  alertSecrets !== undefined &&
-  publicOrigin !== undefined
-    ? new AlertDeliveryWorker({
-        sql: controlPlaneSql,
-        clickhouse,
-        gateway: new NotificationDeliveryGateway({
-          publicOrigin,
-          ...(emailDelivery === undefined ? {} : { email: emailDelivery }),
-        }),
-        secrets: alertSecrets,
-      })
-    : undefined;
 
 let eventAdmissionSql: ReturnType<typeof postgres> | undefined;
 let connection: NatsConnection | undefined;
@@ -100,7 +96,9 @@ let drained = false;
 try {
   const managedCustody = eventAdmissionConfig.enabled
     ? createManagedQuotaCustody(eventAdmissionConfig.custodyConfig)
-    : undefined;
+    : retentionConfig.enabled
+      ? createManagedQuotaCustody(retentionConfig.custodyConfig)
+      : undefined;
   if (managedCustody !== undefined) {
     await managedCustody.verifyStartup();
   }
@@ -113,6 +111,65 @@ try {
   const eventAdmission =
     eventAdmissionSql !== undefined && managedCustody !== undefined
       ? new PostgresEventAdmissionRepository(eventAdmissionSql, managedCustody)
+      : undefined;
+  const retentionPolicyOptions =
+    managedCustody === undefined ? {} : { policyProtection: managedCustody.policyProtection };
+  const processorRetentionSql = eventAdmissionSql ?? controlPlaneSql;
+  if (retentionConfig.enabled && processorRetentionSql === undefined) {
+    throw new Error(
+      'SPECTRO_RETENTION_MODE=enabled requires SPECTRO_EVENT_ADMISSION_POSTGRES_URL or SPECTRO_POSTGRES_URL.',
+    );
+  }
+  if (
+    retentionConfig.enabled &&
+    processorRetentionSql !== undefined &&
+    eventAdmissionSql === undefined
+  ) {
+    await verifyProcessorRetentionPrivileges(processorRetentionSql);
+  }
+  if (
+    retentionConfig.enabled &&
+    controlPlaneSql !== undefined &&
+    controlPlaneSql !== processorRetentionSql
+  ) {
+    await verifyProcessorRetentionPrivileges(controlPlaneSql);
+  }
+  const processorRetentionPolicy =
+    retentionConfig.enabled && processorRetentionSql !== undefined
+      ? new PostgresProcessorRetentionPolicyRepository(
+          processorRetentionSql,
+          retentionPolicyOptions,
+        )
+      : undefined;
+  const alertRetentionPolicy =
+    retentionConfig.enabled && controlPlaneSql !== undefined
+      ? new PostgresProcessorRetentionPolicyRepository(controlPlaneSql, retentionPolicyOptions)
+      : undefined;
+  if (retentionConfig.enabled && processorRetentionPolicy !== undefined) {
+    await verifyProcessorRetentionClockSkew(processorRetentionPolicy, {
+      maxClockSkewMs: retentionConfig.maxClockSkewMs,
+    });
+  }
+  const alertWorker =
+    alertingConfig.deliveryEnabled &&
+    controlPlaneSql !== undefined &&
+    alertSecrets !== undefined &&
+    publicOrigin !== undefined
+      ? new AlertDeliveryWorker({
+          sql: controlPlaneSql,
+          clickhouse,
+          gateway: new NotificationDeliveryGateway({
+            publicOrigin,
+            ...(emailDelivery === undefined ? {} : { email: emailDelivery }),
+          }),
+          secrets: alertSecrets,
+          ...(alertRetentionPolicy === undefined
+            ? {}
+            : {
+                retentionPolicy: alertRetentionPolicy,
+                maxClockSkewMs: retentionConfig.enabled ? retentionConfig.maxClockSkewMs : 5_000,
+              }),
+        })
       : undefined;
 
   connection = await connect({
@@ -131,6 +188,8 @@ try {
     symbolication,
     occurrenceObserver,
     eventAdmission,
+    processorRetentionPolicy,
+    retentionConfig.enabled ? retentionConfig.maxClockSkewMs : undefined,
   );
   const worker = new ProcessorWorker(source, processor, 1_000, (notice) => {
     process.stderr.write(

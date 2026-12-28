@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { eventListQuerySchema, type EventListItem } from './events.js';
+import { decodeBase64UrlCursor } from './query-shared.js';
 
 export const LIVE_WINDOW_MS = 5 * 60_000;
 export const LIVE_OVERLAP_MS = 60_000;
@@ -93,8 +94,10 @@ export function resolveLiveQuery(projectId: string, input: unknown, now: number)
   if (!parsed.cursor) return query;
   if (parsed.from === undefined || parsed.to === undefined)
     throw new Error('Cursor needs a window');
-  const cursor = cursorSchema.parse(
-    JSON.parse(Buffer.from(parsed.cursor, 'base64url').toString('utf8')),
+  const cursor = decodeBase64UrlCursor(
+    parsed.cursor,
+    cursorSchema,
+    () => new Error('Invalid live cursor'),
   );
   if (cursor.scope !== scope(query) || cursor.processedAt < from || cursor.processedAt > to) {
     throw new Error('Cursor scope mismatch');

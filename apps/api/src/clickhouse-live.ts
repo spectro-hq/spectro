@@ -1,9 +1,17 @@
 import { parseStoredEventItems } from './clickhouse-events.js';
-import { CLICKHOUSE_EVENTS_TABLE, type ClickHouseJsonEachRowClient } from './clickhouse-shared.js';
+import {
+  appendClickHouseLogicalExpiryClause,
+  CLICKHOUSE_EVENTS_TABLE,
+  type ClickHouseJsonEachRowClient,
+  type ClickHouseRetentionOptions,
+} from './clickhouse-shared.js';
 import { liveCursor, type LiveEventStore, type LivePage, type LiveQuery } from './live-events.js';
 
 export class ClickHouseLiveEventStore implements LiveEventStore {
-  constructor(private readonly client: ClickHouseJsonEachRowClient) {}
+  constructor(
+    private readonly client: ClickHouseJsonEachRowClient,
+    private readonly retention?: ClickHouseRetentionOptions,
+  ) {}
 
   async list(query: LiveQuery): Promise<Omit<LivePage, 'observedAt'>> {
     const conditions = [
@@ -33,6 +41,7 @@ export class ClickHouseLiveEventStore implements LiveEventStore {
       parameters.processed = String(query.cursor.processedAt);
       parameters.id = query.cursor.eventId;
     }
+    await appendClickHouseLogicalExpiryClause(conditions, parameters, this.retention);
     const result = await this.client.query({
       query: `SELECT event_id, event_version, event_type, event_name, timestamp_ms,
         envelope_sent_at_ms, admitted_at_ms, processed_at_ms, processing_version, project_id,

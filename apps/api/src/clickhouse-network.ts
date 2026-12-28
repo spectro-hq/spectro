@@ -9,6 +9,7 @@ import {
   type NetworkQueryStore,
 } from './network.js';
 import {
+  appendClickHouseLogicalExpiryClause,
   appendDimensionFilterClauses,
   baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
@@ -19,6 +20,7 @@ import {
   resolveClickHouseExecutionGuards,
   type ClickHouseExecutionGuards,
   type ClickHouseJsonEachRowClient,
+  type ClickHouseRetentionOptions,
 } from './clickhouse-shared.js';
 
 const rowSchema = z.object({
@@ -74,13 +76,16 @@ function toGroup(row: z.infer<typeof rowSchema>): NetworkGroup {
 export class ClickHouseNetworkQueryStore implements NetworkQueryStore {
   readonly #client: ClickHouseNetworkQueryClient;
   readonly #guards: ClickHouseExecutionGuards;
+  readonly #retention: ClickHouseRetentionOptions | undefined;
 
   constructor(
     client: ClickHouseNetworkQueryClient,
     guards: Partial<ClickHouseExecutionGuards> = {},
+    retention?: ClickHouseRetentionOptions,
   ) {
     this.#client = client;
     this.#guards = resolveClickHouseExecutionGuards(guards);
+    this.#retention = retention;
   }
 
   async list(query: NetworkListQuery): Promise<NetworkListPage> {
@@ -113,17 +118,29 @@ export class ClickHouseNetworkQueryStore implements NetworkQueryStore {
       parameters.releaseVersion = query.release;
     }
     appendDimensionFilterClauses(conditions, parameters, query);
+    const expiryActive = await appendClickHouseLogicalExpiryClause(
+      conditions,
+      parameters,
+      this.#retention,
+    );
     const cursorClause = query.cursor
-      ? `HAVING tuple(last_seen_ms, initiator, method, request_url, page_path)
+      ? expiryActive
+        ? 'HAVING tuple(initiator, method, request_url, page_path) < tuple({cursorInitiator:String}, {cursorMethod:String}, {cursorUrl:String}, {cursorPagePath:String})'
+        : `HAVING tuple(last_seen_ms, initiator, method, request_url, page_path)
           < tuple({cursorLastSeen:UInt64}, {cursorInitiator:String}, {cursorMethod:String}, {cursorUrl:String}, {cursorPagePath:String})`
       : '';
     if (query.cursor) {
-      parameters.cursorLastSeen = String(query.cursor.lastSeen);
+      if (!expiryActive) {
+        parameters.cursorLastSeen = String(query.cursor.lastSeen);
+      }
       parameters.cursorInitiator = query.cursor.initiator;
       parameters.cursorMethod = query.cursor.method;
       parameters.cursorUrl = query.cursor.url;
       parameters.cursorPagePath = query.cursor.pagePath;
     }
+    const orderByClause = expiryActive
+      ? 'ORDER BY initiator DESC, method DESC, request_url DESC, page_path DESC'
+      : 'ORDER BY last_seen_ms DESC, initiator DESC, method DESC, request_url DESC, page_path DESC';
     const result = await this.#client.query({
       query: `
         SELECT
@@ -151,7 +168,7 @@ export class ClickHouseNetworkQueryStore implements NetworkQueryStore {
         WHERE ${conditions.join('\n          AND ')}
         GROUP BY initiator, method, request_url, page_path
         ${cursorClause}
-        ORDER BY last_seen_ms DESC, initiator DESC, method DESC, request_url DESC, page_path DESC
+        ${orderByClause}
         LIMIT {rowLimit:UInt16}
         ${clickHouseExecutionSettingsClause(this.#guards)}
       `,

@@ -402,6 +402,30 @@ async function verifyPrivilegeIsolation(
       previous_periods_pending_count: 0,
     });
 
+    // Verify spectro_api can read default-off retention state via inherited
+    // spectro_quota_reader without direct access to quota.retention_state.
+    const [apiRetentionRow] = await apiSql<{ readonly state: unknown }[]>`
+      SELECT quota.get_retention_state() AS state
+    `;
+    expect(apiRetentionRow?.state).toMatchObject({
+      status: 'ok',
+      policy_revision: 1,
+      switch_mode: 'off',
+      state_mode: 'off',
+      mode: 'off',
+      recovery_floor_ms: 0,
+      coverage_verified: false,
+    });
+    const retentionServerNow = (apiRetentionRow?.state as Record<string, unknown> | undefined)
+      ?.server_now_ms;
+    expect(typeof retentionServerNow).toBe('number');
+    expect(Number.isSafeInteger(retentionServerNow) && (retentionServerNow as number) > 0).toBe(
+      true,
+    );
+    await expect(apiSql.unsafe('SELECT count(*) FROM quota.retention_state')).rejects.toThrow(
+      /permission denied/i,
+    );
+
     // Verify spectro_api cannot assume quota owner or reader, invoke non-reader quota functions,
     // read quota tables, create/alter objects in public, or read/modify the migration ledger.
     await expect(
@@ -511,6 +535,12 @@ async function verifyPrivilegeIsolation(
     await expect(
       ingestSql.unsafe("SELECT quota.get_policy_metadata('prj_priv_drill')"),
     ).rejects.toThrow(/permission denied/i);
+    await expect(ingestSql.unsafe('SELECT quota.get_retention_state()')).rejects.toThrow(
+      /permission denied/i,
+    );
+    await expect(ingestSql.unsafe('SELECT count(*) FROM quota.retention_state')).rejects.toThrow(
+      /permission denied/i,
+    );
     await expect(
       ingestSql.unsafe('SELECT count(*) FROM quota.admission_reservations'),
     ).rejects.toThrow(/permission denied/i);
@@ -731,6 +761,7 @@ suite('staging PostgreSQL upgrade and runtime privilege isolation (P1-5 & P1-6)'
       expect(verified.recordedMigrations).toContain('013_quota_fenced_publish.sql');
       expect(verified.recordedMigrations).toContain('014_quota_usage_read.sql');
       expect(verified.recordedMigrations).toContain('015_quota_policy_metadata.sql');
+      expect(verified.recordedMigrations).toContain('016_retention_logical_expiry.sql');
     } finally {
       await adminSql.end({ timeout: 2 });
       await removeContainer(container.name);

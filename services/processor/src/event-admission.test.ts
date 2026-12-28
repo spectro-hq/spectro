@@ -377,13 +377,21 @@ describe('PostgresEventAdmissionRepository', () => {
       has_quota_usage: true,
       can_resolve: true,
       can_metadata: true,
+      can_retention_state: true,
       can_execute_non_allowlisted_quota_function: false,
       has_quota_create: false,
-      quota_table_count: 8,
+      quota_table_count: 9,
       can_write_any_quota_table: false,
     };
     const validPrivSql = (async () => [baseValidRow]) as unknown as Sql;
     await expect(verifyEventAdmissionProcessorPrivileges(validPrivSql)).resolves.toBeUndefined();
+
+    const missingRetentionSql = (async () => [
+      { ...baseValidRow, can_retention_state: false },
+    ]) as unknown as Sql;
+    await expect(verifyEventAdmissionProcessorPrivileges(missingRetentionSql)).rejects.toThrow(
+      /missing required EXECUTE privileges/u,
+    );
 
     for (const override of [
       { can_execute_non_allowlisted_quota_function: true },

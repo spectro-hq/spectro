@@ -1,14 +1,19 @@
 import { randomBytes, randomInt } from 'node:crypto';
 
 import {
+  DEFAULT_RETENTION_MAX_CLOCK_SKEW_MS,
   alertNotificationSchema,
+  buildClickHouseLogicalExpiryClause,
   deliveryErrorCode,
   isRetryableDeliveryError,
   NotificationDeliveryGateway,
   NotificationSecretBox,
   parseStoredNotificationChannelSecret,
+  resolveTrustedProcessorNowMs,
   thresholdAlertRuleConfigSchema,
   type AlertNotification,
+  type ClickHouseLogicalExpiryClause,
+  type RetentionPolicyPort,
   type ThresholdAlertRuleConfig,
 } from '@spectro/pipeline';
 import type { Sql, TransactionSql } from 'postgres';
@@ -72,11 +77,12 @@ function thresholdEvidencePath(rule: ThresholdRuleRow): string {
   return `/app/?${query.toString()}`;
 }
 
-function metricQuery(config: ThresholdAlertRuleConfig): string {
+function metricQuery(config: ThresholdAlertRuleConfig, expirySql?: string): string {
+  const expiryClause = expirySql === undefined ? '' : ` AND ${expirySql}`;
   const scope = `
     FROM spectro.events_v1 FINAL
     WHERE project_id = {projectId:String} AND environment = {environment:String}
-      AND timestamp_ms >= {startMs:UInt64} AND timestamp_ms < {endMs:UInt64}
+      AND timestamp_ms >= {startMs:UInt64} AND timestamp_ms < {endMs:UInt64}${expiryClause}
   `;
   if (config.metric === 'error_count') {
     return `
@@ -119,6 +125,8 @@ export class AlertDeliveryWorker {
   readonly #leaseMs: number;
   readonly #maxDeliveries: number;
   readonly #maxRules: number;
+  readonly #retentionPolicy: RetentionPolicyPort | undefined;
+  readonly #maxClockSkewMs: number;
 
   constructor(input: {
     readonly sql: Sql;
@@ -129,6 +137,8 @@ export class AlertDeliveryWorker {
     readonly leaseMs?: number;
     readonly maxDeliveries?: number;
     readonly maxRules?: number;
+    readonly retentionPolicy?: RetentionPolicyPort;
+    readonly maxClockSkewMs?: number;
   }) {
     this.#sql = input.sql;
     this.#clickhouse = input.clickhouse;
@@ -138,6 +148,8 @@ export class AlertDeliveryWorker {
     this.#leaseMs = input.leaseMs ?? 60_000;
     this.#maxDeliveries = input.maxDeliveries ?? 20;
     this.#maxRules = input.maxRules ?? 50;
+    this.#retentionPolicy = input.retentionPolicy;
+    this.#maxClockSkewMs = input.maxClockSkewMs ?? DEFAULT_RETENTION_MAX_CLOCK_SKEW_MS;
     this.#owner = `alert_${randomBytes(12).toString('base64url')}`;
     if (
       !Number.isInteger(this.#leaseMs) ||
@@ -148,19 +160,48 @@ export class AlertDeliveryWorker {
       this.#maxDeliveries > 100 ||
       !Number.isInteger(this.#maxRules) ||
       this.#maxRules < 1 ||
-      this.#maxRules > 100
+      this.#maxRules > 100 ||
+      !Number.isSafeInteger(this.#maxClockSkewMs) ||
+      this.#maxClockSkewMs < 0 ||
+      this.#maxClockSkewMs > 60_000
     ) {
       throw new Error('Alert worker bounds are invalid.');
     }
   }
 
+  async #verifyRetentionGate(): Promise<ClickHouseLogicalExpiryClause | undefined> {
+    if (this.#retentionPolicy === undefined) {
+      return undefined;
+    }
+    const state = await this.#retentionPolicy.getRetentionState({ clock: this.#clock });
+    if (state.mode === 'off') {
+      return undefined;
+    }
+    const hostNowMs = state.observedHostNowMs ?? this.#clock();
+    const trustedNowMs = resolveTrustedProcessorNowMs({
+      hostNowMs,
+      trustedDbNowMs: state.serverNowMs,
+      recoveryFloorMs: state.recoveryFloorMs,
+      maxClockSkewMs: this.#maxClockSkewMs,
+    });
+    return buildClickHouseLogicalExpiryClause(state, trustedNowMs);
+  }
+
   async runOnce(): Promise<AlertWorkerRunResult> {
-    const delivery = await this.deliverPending();
+    await this.#verifyRetentionGate();
+    const delivery = await this.#deliverPendingChecked();
     const evaluation = await this.evaluateThresholds();
     return { ...delivery, ...evaluation };
   }
 
   async deliverPending(): Promise<Omit<AlertWorkerRunResult, 'evaluated' | 'evaluationErrors'>> {
+    await this.#verifyRetentionGate();
+    return this.#deliverPendingChecked();
+  }
+
+  async #deliverPendingChecked(): Promise<
+    Omit<AlertWorkerRunResult, 'evaluated' | 'evaluationErrors'>
+  > {
     await this.#sql`
       UPDATE alert_deliveries AS delivery SET state = 'suppressed', updated_at = now(),
         lease_owner = NULL, lease_expires_at = NULL, last_error_code = 'destination_disabled'
@@ -357,6 +398,7 @@ export class AlertDeliveryWorker {
 
   async #evaluateRule(rule: ThresholdRuleRow): Promise<boolean> {
     const config = thresholdAlertRuleConfigSchema.parse(rule.config_json);
+    const expiryClause = await this.#verifyRetentionGate();
     const now = this.#clock();
     const windowEndMs =
       Math.floor(now / (config.cadenceSeconds * 1_000)) * config.cadenceSeconds * 1_000;
@@ -373,12 +415,13 @@ export class AlertDeliveryWorker {
       environment: rule.environment,
       startMs: String(windowStartMs),
       endMs: String(windowEndMs),
+      ...(expiryClause === undefined ? {} : expiryClause.parameters),
     };
     if (config.metric === 'web_vital_poor_ratio') {
       parameters.eventName = `web_vital_${config.webVital ?? ''}`;
     }
     const result = await this.#clickhouse.query({
-      query: metricQuery(config),
+      query: metricQuery(config, expiryClause?.sql),
       query_params: parameters,
       format: 'JSONEachRow',
     });
