@@ -174,9 +174,10 @@ Encrypt any copy that leaves the host (age/gpg or host-level encrypted storage);
    Wait for the drill Postgres TCP server to accept connections before restoring (matching the Compose healthcheck and avoiding the temporary socket-only init server, with a bounded 30-second timeout):
 
    ```sh
+   deadline=$(( $(date +%s) + 30 ))
    ready=false
-   for _ in $(seq 1 30); do
-     if docker exec drill-pg pg_isready -h 127.0.0.1 -U drill_admin -d drill >/dev/null 2>&1; then
+   while [ "$(date +%s)" -lt "$deadline" ]; do
+     if docker exec drill-pg pg_isready -h 127.0.0.1 -t 1 -U drill_admin -d drill >/dev/null 2>&1; then
        ready=true
        break
      fi

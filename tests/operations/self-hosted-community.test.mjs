@@ -505,7 +505,9 @@ test('self-hosted backup script is executable, parses, rejects in-repo outputs, 
 test('operator guide documents the quiesced capture, drill readiness, and required OIDC method', () => {
   const guide = readFileSync(join(root, 'docs/operations/SELF_HOSTED_COMMUNITY.md'), 'utf8');
   assert.match(guide, /POSTGRES_DB=drill/);
-  assert.match(guide, /pg_isready -h 127\.0\.0\.1 -U drill_admin -d drill/);
+  assert.match(guide, /pg_isready -h 127\.0\.0\.1 -t 1 -U drill_admin -d drill/);
+  assert.match(guide, /deadline=\$\(\( \$\(date \+%s\) \+ 30 \)\)/);
+  assert.match(guide, /test "\$ready" = true/);
   assert.match(guide, /--multiquery/);
   assert.match(guide, /\/var\/backups\/spectro\/artifacts-data\.tar\.gz/);
   assert.match(guide, /client_secret_post` is required/);
