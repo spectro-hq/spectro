@@ -118,18 +118,29 @@ export class ClickHouseNetworkQueryStore implements NetworkQueryStore {
       parameters.releaseVersion = query.release;
     }
     appendDimensionFilterClauses(conditions, parameters, query);
-    await appendClickHouseLogicalExpiryClause(conditions, parameters, this.#retention);
+    const expiryActive = await appendClickHouseLogicalExpiryClause(
+      conditions,
+      parameters,
+      this.#retention,
+    );
     const cursorClause = query.cursor
-      ? `HAVING tuple(last_seen_ms, initiator, method, request_url, page_path)
+      ? expiryActive
+        ? 'HAVING tuple(initiator, method, request_url, page_path) < tuple({cursorInitiator:String}, {cursorMethod:String}, {cursorUrl:String}, {cursorPagePath:String})'
+        : `HAVING tuple(last_seen_ms, initiator, method, request_url, page_path)
           < tuple({cursorLastSeen:UInt64}, {cursorInitiator:String}, {cursorMethod:String}, {cursorUrl:String}, {cursorPagePath:String})`
       : '';
     if (query.cursor) {
-      parameters.cursorLastSeen = String(query.cursor.lastSeen);
+      if (!expiryActive) {
+        parameters.cursorLastSeen = String(query.cursor.lastSeen);
+      }
       parameters.cursorInitiator = query.cursor.initiator;
       parameters.cursorMethod = query.cursor.method;
       parameters.cursorUrl = query.cursor.url;
       parameters.cursorPagePath = query.cursor.pagePath;
     }
+    const orderByClause = expiryActive
+      ? 'ORDER BY initiator DESC, method DESC, request_url DESC, page_path DESC'
+      : 'ORDER BY last_seen_ms DESC, initiator DESC, method DESC, request_url DESC, page_path DESC';
     const result = await this.#client.query({
       query: `
         SELECT
@@ -157,7 +168,7 @@ export class ClickHouseNetworkQueryStore implements NetworkQueryStore {
         WHERE ${conditions.join('\n          AND ')}
         GROUP BY initiator, method, request_url, page_path
         ${cursorClause}
-        ORDER BY last_seen_ms DESC, initiator DESC, method DESC, request_url DESC, page_path DESC
+        ${orderByClause}
         LIMIT {rowLimit:UInt16}
         ${clickHouseExecutionSettingsClause(this.#guards)}
       `,

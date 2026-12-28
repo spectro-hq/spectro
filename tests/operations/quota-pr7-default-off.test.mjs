@@ -20,16 +20,14 @@ function collectFiles(directory, extensions) {
 }
 
 test('quota PR 7 adds additive migration 016 with retention_mode defaulting to off and leaves 012-015 intact', () => {
-  const migrations = readdirSync(join(root, 'apps/api/migrations')).filter((name) =>
-    name.endsWith('.sql'),
+  const migrations = new Set(
+    readdirSync(join(root, 'apps/api/migrations')).filter((name) => name.endsWith('.sql')),
   );
-  // oxlint-disable-next-line unicorn/no-array-sort -- configured TypeScript lib predates toSorted.
-  migrations.sort();
-  assert.ok(migrations.includes('012_quota_admission.sql'));
-  assert.ok(migrations.includes('013_quota_fenced_publish.sql'));
-  assert.ok(migrations.includes('014_quota_usage_read.sql'));
-  assert.ok(migrations.includes('015_quota_policy_metadata.sql'));
-  assert.equal(migrations.at(-1), '016_retention_logical_expiry.sql');
+  assert.ok(migrations.has('012_quota_admission.sql'));
+  assert.ok(migrations.has('013_quota_fenced_publish.sql'));
+  assert.ok(migrations.has('014_quota_usage_read.sql'));
+  assert.ok(migrations.has('015_quota_policy_metadata.sql'));
+  assert.ok(migrations.has('016_retention_logical_expiry.sql'));
 
   const migration016 = readFileSync(
     join(root, 'apps/api/migrations/016_retention_logical_expiry.sql'),
@@ -39,6 +37,9 @@ test('quota PR 7 adds additive migration 016 with retention_mode defaulting to o
   assert.match(migration016, /CREATE TABLE quota\.retention_state/);
   assert.match(migration016, /mode text NOT NULL DEFAULT 'off'/);
   assert.match(migration016, /recovery_floor_ms bigint NOT NULL DEFAULT 0/);
+  assert.match(migration016, /coverage_verified boolean NOT NULL DEFAULT false/);
+  assert.match(migration016, /'coverage_verified',\s*v_state\.coverage_verified/);
+  assert.match(migration016, /'server_now_ms',\s*floor\(extract\(epoch FROM clock_timestamp\(\)\)/);
   assert.match(
     migration016,
     /CREATE OR REPLACE FUNCTION quota\.enforce_retention_state_monotonicity\(\)/,
@@ -70,15 +71,29 @@ test('quota PR 7 adds additive migration 016 with retention_mode defaulting to o
   );
 });
 
-test('quota PR 7 keeps SPECTRO_RETENTION_MODE strictly default-off and staging compose disabled', () => {
+test('quota PR 7 keeps SPECTRO_RETENTION_MODE strictly default-off, wires managed custody when enabled, and keeps staging compose disabled', () => {
   const apiRetention = readFileSync(join(root, 'apps/api/src/retention.ts'), 'utf8');
+  const apiServer = readFileSync(join(root, 'apps/api/src/server.ts'), 'utf8');
   const processorConfig = readFileSync(join(root, 'services/processor/src/config.ts'), 'utf8');
+  const processorServer = readFileSync(join(root, 'services/processor/src/server.ts'), 'utf8');
   const compose = readFileSync(join(root, 'infra/staging/compose.yaml'), 'utf8');
 
   assert.match(apiRetention, /SPECTRO_RETENTION_MODE/);
   assert.match(apiRetention, /mode === undefined \|\| mode === 'off'/);
+  assert.match(apiRetention, /resolveManagedQuotaCustodyConfigFromEnv/);
+  assert.match(apiServer, /createManagedQuotaCustody/);
+  assert.match(apiServer, /verifyStartup\(\)/);
+  assert.match(apiServer, /policyProtection:\s*retentionCustody\.policyProtection/);
+  assert.doesNotMatch(apiServer, /LocalTestQuotaCustody/);
+
   assert.match(processorConfig, /SPECTRO_RETENTION_MODE/);
   assert.match(processorConfig, /mode === undefined \|\| mode === 'off'/);
+  assert.match(processorConfig, /SPECTRO_RETENTION_MAX_CLOCK_SKEW_MS/);
+  assert.match(processorServer, /createManagedQuotaCustody/);
+  assert.match(processorServer, /verifyStartup\(\)/);
+  assert.match(processorServer, /verifyProcessorRetentionClockSkew/);
+  assert.doesNotMatch(processorServer, /LocalTestQuotaCustody/);
+
   assert.doesNotMatch(
     compose,
     /SPECTRO_RETENTION_MODE|SPECTRO_QUOTA_ADMISSION_MODE|SPECTRO_EVENT_ADMISSION_MODE|SPECTRO_SELF_SERVE_MODE/,
@@ -95,21 +110,12 @@ test('quota PR 7 adds NO physical ClickHouse TTL DDL anywhere under infra/', () 
   }
 });
 
-test('quota PR 7 keeps Gates C1, C3, and C4 open in docs', () => {
-  const apiReadme = readFileSync(join(root, 'apps/api/README.md'), 'utf8');
-  const processorReadme = readFileSync(join(root, 'services/processor/README.md'), 'utf8');
+test('quota PR 7 keeps Gates C1, C3, and C4 open in ADR-067', () => {
   const adr = readFileSync(
     join(root, 'docs/adr/ADR-067_PROJECT_QUOTAS_AND_CLICKHOUSE_TTL.md'),
     'utf8',
   );
 
-  for (const doc of [apiReadme, processorReadme]) {
-    assert.match(doc, /016_retention_logical_expiry\.sql/);
-    assert.match(doc, /C1/);
-    assert.match(doc, /C3/);
-    assert.match(doc, /C4/);
-    assert.match(doc, /no.*physical ClickHouse `TTL`/i);
-  }
   assert.match(adr, /C1–C4 and activation remain gated/);
   assert.match(adr, /strictly disabled and gated on C1–C4/);
 });

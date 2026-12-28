@@ -414,7 +414,14 @@ async function verifyPrivilegeIsolation(
       state_mode: 'off',
       mode: 'off',
       recovery_floor_ms: 0,
+      coverage_verified: false,
     });
+    const retentionServerNow = (apiRetentionRow?.state as Record<string, unknown> | undefined)
+      ?.server_now_ms;
+    expect(typeof retentionServerNow).toBe('number');
+    expect(Number.isSafeInteger(retentionServerNow) && (retentionServerNow as number) > 0).toBe(
+      true,
+    );
     await expect(apiSql.unsafe('SELECT count(*) FROM quota.retention_state')).rejects.toThrow(
       /permission denied/i,
     );

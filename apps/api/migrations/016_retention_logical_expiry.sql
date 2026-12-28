@@ -42,6 +42,7 @@ CREATE TABLE quota.retention_state (
     CHECK (legacy_cutover_ms IS NULL OR legacy_cutover_ms > 0),
   recovery_floor_ms bigint NOT NULL DEFAULT 0
     CHECK (recovery_floor_ms >= 0),
+  coverage_verified boolean NOT NULL DEFAULT false,
   updated_at timestamptz NOT NULL DEFAULT now(),
   CHECK (
     mode = 'off'
@@ -132,6 +133,8 @@ BEGIN
     'retention_interval_ms', v_state.retention_interval_ms,
     'legacy_cutover_ms', v_state.legacy_cutover_ms,
     'recovery_floor_ms', v_state.recovery_floor_ms,
+    'coverage_verified', v_state.coverage_verified,
+    'server_now_ms', floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
     'updated_at_ms', floor(extract(epoch FROM v_state.updated_at) * 1000)::bigint
   );
 END;

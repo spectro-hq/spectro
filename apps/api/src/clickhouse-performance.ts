@@ -99,17 +99,28 @@ export class ClickHousePerformanceQueryStore implements PerformanceQueryStore {
       parameters.releaseVersion = query.release;
     }
     appendDimensionFilterClauses(conditions, parameters, query);
-    await appendClickHouseLogicalExpiryClause(conditions, parameters, this.#retention);
+    const expiryActive = await appendClickHouseLogicalExpiryClause(
+      conditions,
+      parameters,
+      this.#retention,
+    );
     const cursorClause = query.cursor
-      ? `HAVING last_seen_ms < {cursorLastSeen:UInt64}
+      ? expiryActive
+        ? 'HAVING tuple(metric, page_path) < tuple({cursorMetric:String}, {cursorPagePath:String})'
+        : `HAVING last_seen_ms < {cursorLastSeen:UInt64}
           OR (last_seen_ms = {cursorLastSeen:UInt64} AND metric < {cursorMetric:String})
           OR (last_seen_ms = {cursorLastSeen:UInt64} AND metric = {cursorMetric:String} AND page_path < {cursorPagePath:String})`
       : '';
     if (query.cursor) {
-      parameters.cursorLastSeen = String(query.cursor.lastSeen);
+      if (!expiryActive) {
+        parameters.cursorLastSeen = String(query.cursor.lastSeen);
+      }
       parameters.cursorMetric = query.cursor.metric;
       parameters.cursorPagePath = query.cursor.pagePath;
     }
+    const orderByClause = expiryActive
+      ? 'ORDER BY metric DESC, page_path DESC'
+      : 'ORDER BY last_seen_ms DESC, metric DESC, page_path DESC';
     const result = await this.#client.query({
       query: `
         SELECT
@@ -132,7 +143,7 @@ export class ClickHousePerformanceQueryStore implements PerformanceQueryStore {
         WHERE ${conditions.join('\n          AND ')}
         GROUP BY metric, unit, page_path
         ${cursorClause}
-        ORDER BY last_seen_ms DESC, metric DESC, page_path DESC
+        ${orderByClause}
         LIMIT {rowLimit:UInt16}
         ${clickHouseExecutionSettingsClause(this.#guards)}
       `,

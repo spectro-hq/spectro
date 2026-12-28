@@ -1,5 +1,9 @@
 import { createArtifactBlobStoreFromEnv } from '@spectro/artifacts';
-import { createSmtpEmailDeliveryPortFromEnv, NotificationSecretBox } from '@spectro/pipeline';
+import {
+  createManagedQuotaCustody,
+  createSmtpEmailDeliveryPortFromEnv,
+  NotificationSecretBox,
+} from '@spectro/pipeline';
 import { createClient } from '@clickhouse/client';
 import postgres from 'postgres';
 
@@ -63,13 +67,25 @@ const localRetentionSql =
     ? postgres(retentionConfig.postgresUrl, { max: 4 })
     : undefined;
 const retentionSql = retentionConfig.enabled ? (controlPlaneSql ?? localRetentionSql) : undefined;
-if (retentionSql !== undefined) {
-  await verifyApiRetentionPrivileges(retentionSql);
+let retentionCustody: ReturnType<typeof createManagedQuotaCustody> | undefined;
+if (retentionConfig.enabled && retentionSql !== undefined) {
+  try {
+    retentionCustody = createManagedQuotaCustody(retentionConfig.custodyConfig);
+    await retentionCustody.verifyStartup();
+    await verifyApiRetentionPrivileges(retentionSql);
+  } catch (error) {
+    await Promise.allSettled([localRetentionSql?.end(), controlPlaneSql?.end()]);
+    throw error;
+  }
 }
 const retentionOptions =
-  retentionSql === undefined
+  retentionSql === undefined || retentionCustody === undefined
     ? undefined
-    : { retentionPolicy: new PostgresRetentionPolicyRepository(retentionSql) };
+    : {
+        retentionPolicy: new PostgresRetentionPolicyRepository(retentionSql, {
+          policyProtection: retentionCustody.policyProtection,
+        }),
+      };
 const localProjectUsageStore =
   controlPlaneSql === undefined ? createPostgresProjectUsageStore(process.env) : undefined;
 const projectUsageStore =

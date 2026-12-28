@@ -164,14 +164,73 @@ describe('resolveProcessorEventAdmissionConfig', () => {
 });
 
 describe('resolveProcessorRetentionConfig', () => {
-  it('defaults strictly to off and rejects unsupported values', () => {
+  const validManagedCustodyEnv = {
+    SPECTRO_QUOTA_CUSTODY_PROVIDER: 'aws-kms+object-lock-s3',
+    SPECTRO_QUOTA_KMS_REGION: 'us-east-1',
+    SPECTRO_QUOTA_KMS_CURRENT_VERSION: '1',
+    SPECTRO_QUOTA_KMS_KEYS_JSON: JSON.stringify({
+      1: {
+        kmsKeyId: 'arn:aws:kms:us-east-1:111122223333:key/11111111-1111-1111-1111-111111111111',
+        knownAnswerMacHex: 'a'.repeat(64),
+      },
+    }),
+    SPECTRO_QUOTA_S3_BUCKET: 'spectro-quota-custody-prod',
+    SPECTRO_QUOTA_AWS_ACCESS_KEY_ID: 'AKIAFAKEKEY',
+    SPECTRO_QUOTA_AWS_SECRET_ACCESS_KEY: 'FAKESECRET',
+  };
+
+  it('defaults strictly to off with zero custody config and requires managed custody plus valid clock skew when enabled', () => {
     expect(resolveProcessorRetentionConfig({})).toEqual({ enabled: false });
     expect(resolveProcessorRetentionConfig({ SPECTRO_RETENTION_MODE: 'off' })).toEqual({
       enabled: false,
     });
-    expect(resolveProcessorRetentionConfig({ SPECTRO_RETENTION_MODE: 'enabled' })).toEqual({
-      enabled: true,
+    expect(() => resolveProcessorRetentionConfig({ SPECTRO_RETENTION_MODE: 'enabled' })).toThrow(
+      /SPECTRO_QUOTA_CUSTODY_PROVIDER|SPECTRO_QUOTA_KMS_REGION/u,
+    );
+    expect(() =>
+      resolveProcessorRetentionConfig({
+        SPECTRO_RETENTION_MODE: 'enabled',
+        SPECTRO_QUOTA_CUSTODY_PROVIDER: 'local-test',
+      }),
+    ).toThrow(/aws-kms\+object-lock-s3/u);
+    expect(() =>
+      resolveProcessorRetentionConfig({
+        SPECTRO_RETENTION_MODE: 'enabled',
+        SPECTRO_RETENTION_MAX_CLOCK_SKEW_MS: '60001',
+        ...validManagedCustodyEnv,
+      }),
+    ).toThrow(/between 0 and 60000/u);
+    expect(() =>
+      resolveProcessorRetentionConfig({
+        SPECTRO_RETENTION_MODE: 'enabled',
+        SPECTRO_RETENTION_MAX_CLOCK_SKEW_MS: '5000ms',
+        ...validManagedCustodyEnv,
+      }),
+    ).toThrow(/between 0 and 60000/u);
+    expect(() =>
+      resolveProcessorRetentionConfig({
+        SPECTRO_RETENTION_MODE: 'enabled',
+        SPECTRO_RETENTION_MAX_CLOCK_SKEW_MS: '-1',
+        ...validManagedCustodyEnv,
+      }),
+    ).toThrow(/between 0 and 60000/u);
+
+    const resolvedDefault = resolveProcessorRetentionConfig({
+      SPECTRO_RETENTION_MODE: 'enabled',
+      ...validManagedCustodyEnv,
     });
+    expect(resolvedDefault.enabled).toBe(true);
+    if (!resolvedDefault.enabled) throw new Error('expected enabled config');
+    expect(resolvedDefault.maxClockSkewMs).toBe(5_000);
+    expect(resolvedDefault.custodyConfig.s3.bucket).toBe('spectro-quota-custody-prod');
+
+    const resolvedCustom = resolveProcessorRetentionConfig({
+      SPECTRO_RETENTION_MODE: 'enabled',
+      SPECTRO_RETENTION_MAX_CLOCK_SKEW_MS: '2500',
+      ...validManagedCustodyEnv,
+    });
+    expect(resolvedCustom).toMatchObject({ enabled: true, maxClockSkewMs: 2_500 });
+
     expect(() => resolveProcessorRetentionConfig({ SPECTRO_RETENTION_MODE: 'logical' })).toThrow(
       /off or enabled/u,
     );

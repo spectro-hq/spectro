@@ -3,20 +3,27 @@ import type { QuotaExternalPolicyCustody } from './quota-custody.js';
 export const RETENTION_MODES = ['off', 'logical', 'physical'] as const;
 export type RetentionMode = (typeof RETENTION_MODES)[number];
 
+export const DEFAULT_RETENTION_MAX_CLOCK_SKEW_MS = 5_000;
+
 export const RETENTION_POLICY_CUSTODY_SCOPE = Object.freeze({
   projectId: '__spectro_retention__',
   environment: '__global__',
 } as const);
 
 /**
- * Single authoritative ClickHouse logical-expiry predicate shared by Product API
- * queries, alert threshold queries, and future PR 8 physical TTL parity checks.
- * Anchors strictly to immutable `admitted_at_ms` (or the fixed cutover constant
- * when legacy `admitted_at_ms = 0`), never client `timestamp`, `sentAt`, or
- * mutable `processed_at_ms`.
+ * Single authoritative overflow-free ClickHouse logical-expiry predicate shared
+ * by Product API queries, alert threshold queries, and future PR 8 physical TTL
+ * parity checks. Anchors strictly to immutable `admitted_at_ms` (or the fixed
+ * cutover constant when legacy `admitted_at_ms = 0`), never client `timestamp`,
+ * `sentAt`, or mutable `processed_at_ms`.
+ *
+ * Uses `toUInt128` subtraction (`toUInt128(trustedNow) - toUInt128(interval)`,
+ * yielding signed `Int128`) rather than `anchor + interval` or raw
+ * `UInt64 - UInt64` (which ClickHouse promotes to signed `Int64`) so extreme
+ * `UInt64` values can neither wrap nor sign-flip.
  */
 export const CLICKHOUSE_LOGICAL_EXPIRY_PREDICATE =
-  '(if(admitted_at_ms > 0, admitted_at_ms, {retentionLegacyCutoverMs:UInt64}) + {retentionIntervalMs:UInt64}) > {retentionTrustedNowMs:UInt64}' as const;
+  '({retentionTrustedNowMs:UInt64} < {retentionIntervalMs:UInt64} OR if(admitted_at_ms > 0, admitted_at_ms, {retentionLegacyCutoverMs:UInt64}) > (toUInt128({retentionTrustedNowMs:UInt64}) - toUInt128({retentionIntervalMs:UInt64})))' as const;
 
 export interface ActiveRetentionPolicy {
   readonly retentionIntervalMs: number;
@@ -31,6 +38,8 @@ export interface InactiveRetentionState {
   readonly retentionIntervalMs: number | null;
   readonly legacyCutoverMs: number | null;
   readonly recoveryFloorMs: number;
+  readonly coverageVerified: boolean;
+  readonly serverNowMs: number;
   readonly updatedAtMs: number;
 }
 
@@ -40,6 +49,8 @@ export interface ActiveRetentionState extends ActiveRetentionPolicy {
   readonly stateMode: 'logical' | 'physical';
   readonly policyRevision: number;
   readonly recoveryFloorMs: number;
+  readonly coverageVerified: true;
+  readonly serverNowMs: number;
   readonly updatedAtMs: number;
 }
 
@@ -50,7 +61,9 @@ export type RetentionPolicyErrorCode =
   | 'invalid_timestamp'
   | 'retention_unavailable'
   | 'stale_retention_policy_floor'
-  | 'missing_admission_metadata';
+  | 'missing_admission_metadata'
+  | 'coverage_unverified'
+  | 'clock_skew_exceeded';
 
 export class RetentionPolicyError extends Error {
   readonly code: RetentionPolicyErrorCode;
@@ -78,6 +91,13 @@ export interface ClickHouseLogicalExpiryClause {
 
 export interface CreateRetentionPolicyPortOptions {
   readonly policyProtection?: QuotaExternalPolicyCustody;
+}
+
+export interface TrustedClockCheckInput {
+  readonly hostNowMs: number;
+  readonly trustedDbNowMs: number;
+  readonly recoveryFloorMs: number;
+  readonly maxClockSkewMs?: number;
 }
 
 const RETENTION_MODE_SET = new Set<string>(RETENTION_MODES);
@@ -152,6 +172,17 @@ function parseOptionalPositiveIntegerField(
   return value;
 }
 
+function requireBooleanField(record: Record<string, unknown>, field: string): boolean {
+  const value = record[field];
+  if (typeof value !== 'boolean') {
+    throw new RetentionPolicyError(
+      'retention_unavailable',
+      `Retention state has an invalid ${field} field.`,
+    );
+  }
+  return value;
+}
+
 /**
  * Resolves the immutable retention anchor for an event without mutating stored
  * `admitted_at_ms = 0`. Never accepts client `timestamp`, `sentAt`, or mutable
@@ -189,8 +220,29 @@ export function effectiveTrustedNowMs(serverNowMs: number, recoveryFloorMs: numb
 }
 
 /**
+ * Validates that the processor host clock is not ahead of trusted database time
+ * beyond `maxClockSkewMs` (so a fast host clock cannot prematurely expire and
+ * ACK live events), and returns `max(hostNowMs, trustedDbNowMs, recoveryFloorMs)`.
+ */
+export function resolveTrustedProcessorNowMs(input: TrustedClockCheckInput): number {
+  const maxClockSkewMs = input.maxClockSkewMs ?? DEFAULT_RETENTION_MAX_CLOCK_SKEW_MS;
+  assertNonNegativeSafeInteger(input.hostNowMs, 'hostNowMs');
+  assertNonNegativeSafeInteger(input.trustedDbNowMs, 'trustedDbNowMs');
+  assertNonNegativeSafeInteger(input.recoveryFloorMs, 'recoveryFloorMs');
+  assertNonNegativeSafeInteger(maxClockSkewMs, 'maxClockSkewMs');
+  if (input.hostNowMs - input.trustedDbNowMs > maxClockSkewMs) {
+    throw new RetentionPolicyError(
+      'clock_skew_exceeded',
+      'Processor host clock is ahead of trusted database time beyond the allowed skew.',
+    );
+  }
+  return Math.max(input.hostNowMs, input.trustedDbNowMs, input.recoveryFloorMs);
+}
+
+/**
  * Returns `true` when an event's retention deadline has been reached or
- * passed (`deadline <= trustedNowMs`).
+ * passed using overflow-free subtraction (`trustedNowMs >= interval && anchor <= trustedNowMs - interval`).
+ * Mirrors `CLICKHOUSE_LOGICAL_EXPIRY_PREDICATE` identically across extreme values.
  */
 export function isLogicallyExpired(
   admittedAtMs: number,
@@ -198,7 +250,13 @@ export function isLogicallyExpired(
   trustedNowMs: number,
 ): boolean {
   assertNonNegativeSafeInteger(trustedNowMs, 'trustedNowMs');
-  return retentionDeadlineMs(admittedAtMs, policy) <= trustedNowMs;
+  assertPositiveSafeInteger(policy.retentionIntervalMs, 'retentionIntervalMs');
+  assertPositiveSafeInteger(policy.legacyCutoverMs, 'legacyCutoverMs');
+  const anchor = retentionAnchorMs(admittedAtMs, policy.legacyCutoverMs);
+  if (trustedNowMs < policy.retentionIntervalMs) {
+    return false;
+  }
+  return anchor <= trustedNowMs - policy.retentionIntervalMs;
 }
 
 /**
@@ -216,12 +274,6 @@ export function buildClickHouseLogicalExpiryClause(
   assertPositiveSafeInteger(state.legacyCutoverMs, 'legacyCutoverMs');
   assertPositiveSafeInteger(state.retentionIntervalMs, 'retentionIntervalMs');
   assertNonNegativeSafeInteger(state.recoveryFloorMs, 'recoveryFloorMs');
-  if (!Number.isSafeInteger(state.legacyCutoverMs + state.retentionIntervalMs)) {
-    throw new RetentionPolicyError(
-      'invalid_policy',
-      'Legacy retention deadline overflows safe integer.',
-    );
-  }
   const trustedNowMs = effectiveTrustedNowMs(serverNowMs, state.recoveryFloorMs);
   return {
     sql: CLICKHOUSE_LOGICAL_EXPIRY_PREDICATE,
@@ -253,7 +305,7 @@ export async function resolveClickHouseLogicalExpiryClause(
 /**
  * Strictly parses the JSON payload returned by `quota.get_retention_state()`.
  * Fails closed on unavailable status, missing active fields, inconsistent modes,
- * or safe-integer overflow.
+ * missing `server_now_ms`, or unverified coverage while active.
  */
 export function parseRetentionStateRow(raw: unknown): RetentionState {
   if (!isRecord(raw)) {
@@ -280,6 +332,8 @@ export function parseRetentionStateRow(raw: unknown): RetentionState {
   const stateMode = parseMode(raw.state_mode, 'state_mode');
   const policyRevision = requirePositiveIntegerField(raw, 'policy_revision');
   const recoveryFloorMs = requireNonNegativeIntegerField(raw, 'recovery_floor_ms');
+  const coverageVerified = requireBooleanField(raw, 'coverage_verified');
+  const serverNowMs = requireNonNegativeIntegerField(raw, 'server_now_ms');
   const updatedAtMs = requireNonNegativeIntegerField(raw, 'updated_at_ms');
 
   if (mode === 'off') {
@@ -297,6 +351,8 @@ export function parseRetentionStateRow(raw: unknown): RetentionState {
       retentionIntervalMs: parseOptionalPositiveIntegerField(raw, 'retention_interval_ms'),
       legacyCutoverMs: parseOptionalPositiveIntegerField(raw, 'legacy_cutover_ms'),
       recoveryFloorMs,
+      coverageVerified,
+      serverNowMs,
       updatedAtMs,
     };
   }
@@ -307,14 +363,14 @@ export function parseRetentionStateRow(raw: unknown): RetentionState {
       'Retention policy state is misconfigured while active.',
     );
   }
-  const retentionIntervalMs = requirePositiveIntegerField(raw, 'retention_interval_ms');
-  const legacyCutoverMs = requirePositiveIntegerField(raw, 'legacy_cutover_ms');
-  if (!Number.isSafeInteger(legacyCutoverMs + retentionIntervalMs)) {
+  if (!coverageVerified) {
     throw new RetentionPolicyError(
-      'retention_unavailable',
-      'Legacy retention deadline overflows safe integer.',
+      'coverage_unverified',
+      'Retention event-index and replay coverage is not verified.',
     );
   }
+  const retentionIntervalMs = requirePositiveIntegerField(raw, 'retention_interval_ms');
+  const legacyCutoverMs = requirePositiveIntegerField(raw, 'legacy_cutover_ms');
 
   return {
     mode,
@@ -324,6 +380,8 @@ export function parseRetentionStateRow(raw: unknown): RetentionState {
     retentionIntervalMs,
     legacyCutoverMs,
     recoveryFloorMs,
+    coverageVerified: true,
+    serverNowMs,
     updatedAtMs,
   };
 }

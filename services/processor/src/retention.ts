@@ -1,5 +1,7 @@
 import {
+  DEFAULT_RETENTION_MAX_CLOCK_SKEW_MS,
   createRetentionPolicyPort,
+  resolveTrustedProcessorNowMs,
   type QuotaExternalPolicyCustody,
   type RetentionPolicyPort,
   type RetentionState,
@@ -8,6 +10,11 @@ import type { Sql, TransactionSql } from 'postgres';
 
 export interface PostgresProcessorRetentionPolicyRepositoryOptions {
   readonly policyProtection?: QuotaExternalPolicyCustody;
+}
+
+export interface VerifyProcessorRetentionClockSkewOptions {
+  readonly maxClockSkewMs?: number;
+  readonly clock?: () => number;
 }
 
 /**
@@ -53,4 +60,22 @@ export async function verifyProcessorRetentionPrivileges(sql: Sql): Promise<void
       'Processor database role is missing required EXECUTE privilege on quota.get_retention_state().',
     );
   }
+}
+
+/**
+ * Verifies at startup (before connecting to JetStream) that the processor host
+ * clock is not ahead of trusted PostgreSQL `clock_timestamp()` beyond
+ * `maxClockSkewMs` and that retention policy state/custody floor are readable.
+ */
+export async function verifyProcessorRetentionClockSkew(
+  retentionPolicy: RetentionPolicyPort,
+  options: VerifyProcessorRetentionClockSkewOptions = {},
+): Promise<void> {
+  const state = await retentionPolicy.getRetentionState();
+  resolveTrustedProcessorNowMs({
+    hostNowMs: (options.clock ?? Date.now)(),
+    trustedDbNowMs: state.serverNowMs,
+    recoveryFloorMs: state.recoveryFloorMs,
+    maxClockSkewMs: options.maxClockSkewMs ?? DEFAULT_RETENTION_MAX_CLOCK_SKEW_MS,
+  });
 }

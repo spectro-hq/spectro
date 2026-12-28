@@ -29,6 +29,7 @@ import { runProcessorServiceLoops } from './orchestration.js';
 import { PostgresIssueOccurrenceObserver } from './regression.js';
 import {
   PostgresProcessorRetentionPolicyRepository,
+  verifyProcessorRetentionClockSkew,
   verifyProcessorRetentionPrivileges,
 } from './retention.js';
 import { PostgresSymbolicationStore, SymbolicationService } from './symbolication.js';
@@ -53,8 +54,12 @@ const clickhouse = createClient({
 const postgresUrl = symbolicationConfig.enabled
   ? symbolicationConfig.postgresUrl
   : process.env.SPECTRO_POSTGRES_URL;
+const needsControlPlaneSql =
+  symbolicationConfig.enabled ||
+  alertingConfig.enabled ||
+  (retentionConfig.enabled && !eventAdmissionConfig.enabled);
 const controlPlaneSql =
-  (symbolicationConfig.enabled || alertingConfig.enabled) && postgresUrl !== undefined
+  needsControlPlaneSql && postgresUrl !== undefined
     ? postgres(postgresUrl, { max: 10 })
     : undefined;
 if ((symbolicationConfig.enabled || alertingConfig.enabled) && controlPlaneSql === undefined) {
@@ -91,7 +96,9 @@ let drained = false;
 try {
   const managedCustody = eventAdmissionConfig.enabled
     ? createManagedQuotaCustody(eventAdmissionConfig.custodyConfig)
-    : undefined;
+    : retentionConfig.enabled
+      ? createManagedQuotaCustody(retentionConfig.custodyConfig)
+      : undefined;
   if (managedCustody !== undefined) {
     await managedCustody.verifyStartup();
   }
@@ -138,6 +145,11 @@ try {
     retentionConfig.enabled && controlPlaneSql !== undefined
       ? new PostgresProcessorRetentionPolicyRepository(controlPlaneSql, retentionPolicyOptions)
       : undefined;
+  if (retentionConfig.enabled && processorRetentionPolicy !== undefined) {
+    await verifyProcessorRetentionClockSkew(processorRetentionPolicy, {
+      maxClockSkewMs: retentionConfig.maxClockSkewMs,
+    });
+  }
   const alertWorker =
     alertingConfig.deliveryEnabled &&
     controlPlaneSql !== undefined &&
@@ -172,6 +184,7 @@ try {
     occurrenceObserver,
     eventAdmission,
     processorRetentionPolicy,
+    retentionConfig.enabled ? retentionConfig.maxClockSkewMs : undefined,
   );
   const worker = new ProcessorWorker(source, processor, 1_000, (notice) => {
     process.stderr.write(

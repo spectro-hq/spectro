@@ -63,15 +63,26 @@ export class ClickHouseReleaseQueryStore implements ReleaseQueryStore {
       "release_version != ''",
     ];
     const parameters = baseClickHouseParams(query);
-    await appendClickHouseLogicalExpiryClause(conditions, parameters, this.#retention);
+    const expiryActive = await appendClickHouseLogicalExpiryClause(
+      conditions,
+      parameters,
+      this.#retention,
+    );
     const cursorClause = query.cursor
-      ? `HAVING last_seen_ms < {cursorLastSeen:UInt64}
+      ? expiryActive
+        ? 'HAVING release_version < {cursorRelease:String}'
+        : `HAVING last_seen_ms < {cursorLastSeen:UInt64}
           OR (last_seen_ms = {cursorLastSeen:UInt64} AND release_version < {cursorRelease:String})`
       : '';
     if (query.cursor) {
-      parameters.cursorLastSeen = String(query.cursor.lastSeen);
+      if (!expiryActive) {
+        parameters.cursorLastSeen = String(query.cursor.lastSeen);
+      }
       parameters.cursorRelease = query.cursor.release;
     }
+    const orderByClause = expiryActive
+      ? 'ORDER BY release_version DESC'
+      : 'ORDER BY last_seen_ms DESC, release_version DESC';
     const result = await this.#client.query({
       query: `
         SELECT
@@ -88,7 +99,7 @@ export class ClickHouseReleaseQueryStore implements ReleaseQueryStore {
         WHERE ${conditions.join('\n          AND ')}
         GROUP BY release_version
         ${cursorClause}
-        ORDER BY last_seen_ms DESC, release_version DESC
+        ${orderByClause}
         LIMIT {rowLimit:UInt16}
       `,
       query_params: parameters,

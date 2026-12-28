@@ -1,8 +1,13 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 
 import {
   CLICKHOUSE_LOGICAL_EXPIRY_PREDICATE,
+  RETENTION_POLICY_CUSTODY_SCOPE,
   RetentionPolicyError,
+  createManagedQuotaCustody,
+  encodeQuotaPolicyProtectionPayload,
+  knownAnswerInputForVersion,
+  prepareKmsMacMessage,
   type ActiveRetentionState,
   type InactiveRetentionState,
   type RetentionPolicyPort,
@@ -33,6 +38,24 @@ import {
 
 const CUTOVER = 1_790_000_000_000;
 const INTERVAL = 30 * 24 * 60 * 60 * 1_000;
+const MOCK_KMS_KEY_ID =
+  'arn:aws:kms:us-east-1:111122223333:key/11111111-1111-1111-1111-111111111111';
+const MOCK_KMS_SECRET = Buffer.from('api-retention-mock-kms-key-v1-0123456789');
+const MOCK_KAT_HEX = createHmac('sha256', MOCK_KMS_SECRET)
+  .update(prepareKmsMacMessage(knownAnswerInputForVersion(1)))
+  .digest('hex');
+
+const VALID_MANAGED_CUSTODY_ENV = {
+  SPECTRO_QUOTA_CUSTODY_PROVIDER: 'aws-kms+object-lock-s3',
+  SPECTRO_QUOTA_KMS_REGION: 'us-east-1',
+  SPECTRO_QUOTA_KMS_CURRENT_VERSION: '1',
+  SPECTRO_QUOTA_KMS_KEYS_JSON: JSON.stringify({
+    1: { kmsKeyId: MOCK_KMS_KEY_ID, knownAnswerMacHex: MOCK_KAT_HEX },
+  }),
+  SPECTRO_QUOTA_S3_BUCKET: 'spectro-quota-custody-api-test',
+  SPECTRO_QUOTA_AWS_ACCESS_KEY_ID: 'AKIAFAKEKEY',
+  SPECTRO_QUOTA_AWS_SECRET_ACCESS_KEY: 'FAKESECRET',
+};
 
 const activeState: ActiveRetentionState = {
   mode: 'logical',
@@ -42,6 +65,8 @@ const activeState: ActiveRetentionState = {
   retentionIntervalMs: INTERVAL,
   legacyCutoverMs: CUTOVER,
   recoveryFloorMs: CUTOVER + 50_000,
+  coverageVerified: true,
+  serverNowMs: CUTOVER + 60_000,
   updatedAtMs: CUTOVER,
 };
 
@@ -53,8 +78,99 @@ const offState: InactiveRetentionState = {
   retentionIntervalMs: null,
   legacyCutoverMs: null,
   recoveryFloorMs: 0,
+  coverageVerified: false,
+  serverNowMs: CUTOVER,
   updatedAtMs: CUTOVER,
 };
+
+function createMockCustodyFetch(floorProvider: () => number | 'outage') {
+  return vi.fn<typeof fetch>(async (input, init) => {
+    const urlStr =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(urlStr);
+    const headers = new Headers(init?.headers);
+    const kmsTarget = headers.get('x-amz-target');
+    const bodyText =
+      init?.body instanceof Uint8Array
+        ? Buffer.from(init.body).toString('utf8')
+        : typeof init?.body === 'string'
+          ? init.body
+          : '';
+
+    if (kmsTarget !== null) {
+      const payload = JSON.parse(bodyText) as { Message?: string; Mac?: string; KeyId?: string };
+      const message = Buffer.from(payload.Message ?? '', 'base64');
+      const expected = createHmac('sha256', MOCK_KMS_SECRET).update(message).digest();
+      if (kmsTarget === 'TrentService.GenerateMac') {
+        return new Response(
+          JSON.stringify({
+            KeyId: payload.KeyId,
+            Mac: expected.toString('base64'),
+            MacAlgorithm: 'HMAC_SHA_256',
+          }),
+          { status: 200, headers: { 'content-type': 'application/x-amz-json-1.1' } },
+        );
+      }
+      const provided = Buffer.from(payload.Mac ?? '', 'base64');
+      if (provided.byteLength !== expected.byteLength || !provided.equals(expected)) {
+        return new Response(JSON.stringify({ __type: 'KMSInvalidMacException' }), {
+          status: 400,
+          headers: { 'x-amzn-errortype': 'KMSInvalidMacException' },
+        });
+      }
+      return new Response(
+        JSON.stringify({ KeyId: payload.KeyId, MacAlgorithm: 'HMAC_SHA_256', MacValid: true }),
+        { status: 200, headers: { 'content-type': 'application/x-amz-json-1.1' } },
+      );
+    }
+
+    const floor = floorProvider();
+    if (floor === 'outage') {
+      return new Response('s3 unavailable', { status: 503 });
+    }
+    if (url.searchParams.has('object-lock')) {
+      return new Response(
+        '<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>',
+        { status: 200, headers: { 'content-type': 'application/xml' } },
+      );
+    }
+    if (url.searchParams.has('versions')) {
+      const prefix = url.searchParams.get('prefix') ?? '';
+      return new Response(
+        `<ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>${prefix}</Key><VersionId>ver_1</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`,
+        { status: 200, headers: { 'content-type': 'application/xml' } },
+      );
+    }
+    const payload = encodeQuotaPolicyProtectionPayload({
+      schemaVersion: 1,
+      projectId: RETENTION_POLICY_CUSTODY_SCOPE.projectId,
+      environment: RETENTION_POLICY_CUSTODY_SCOPE.environment,
+      minimumTrustedPolicyRevision: floor,
+    });
+    const mac = createHmac('sha256', MOCK_KMS_SECRET)
+      .update(prepareKmsMacMessage(payload))
+      .digest('hex');
+    return new Response(
+      JSON.stringify({
+        schemaVersion: 1,
+        projectId: RETENTION_POLICY_CUSTODY_SCOPE.projectId,
+        environment: RETENTION_POLICY_CUSTODY_SCOPE.environment,
+        minimumTrustedPolicyRevision: floor,
+        digestKeyVersion: 1,
+        mac,
+      }),
+      {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'x-amz-version-id': 'ver_1',
+          'x-amz-object-lock-mode': 'COMPLIANCE',
+          'x-amz-object-lock-retain-until-date': '2028-01-01T00:00:00.000Z',
+        },
+      },
+    );
+  });
+}
 
 function encodeRaw(value: unknown): string {
   return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
@@ -78,7 +194,7 @@ function captureClient(): {
 }
 
 describe('API retention config and repository', () => {
-  it('defaults SPECTRO_RETENTION_MODE strictly to off and validates enabled config', () => {
+  it('defaults SPECTRO_RETENTION_MODE strictly to off with zero custody config and requires managed custody when enabled', () => {
     expect(resolveApiRetentionConfig({})).toEqual({ enabled: false });
     expect(resolveApiRetentionConfig({ SPECTRO_RETENTION_MODE: 'off' })).toEqual({
       enabled: false,
@@ -89,18 +205,31 @@ describe('API retention config and repository', () => {
     expect(() => resolveApiRetentionConfig({ SPECTRO_RETENTION_MODE: 'enabled' })).toThrow(
       /SPECTRO_POSTGRES_URL/u,
     );
-    expect(
+    expect(() =>
       resolveApiRetentionConfig({
         SPECTRO_RETENTION_MODE: 'enabled',
         SPECTRO_POSTGRES_URL: 'postgres://spectro_api:pw@127.0.0.1:5432/spectro',
       }),
-    ).toEqual({
-      enabled: true,
-      postgresUrl: 'postgres://spectro_api:pw@127.0.0.1:5432/spectro',
+    ).toThrow(/SPECTRO_QUOTA_CUSTODY_PROVIDER|SPECTRO_QUOTA_KMS_REGION/u);
+    expect(() =>
+      resolveApiRetentionConfig({
+        SPECTRO_RETENTION_MODE: 'enabled',
+        SPECTRO_POSTGRES_URL: 'postgres://spectro_api:pw@127.0.0.1:5432/spectro',
+        SPECTRO_QUOTA_CUSTODY_PROVIDER: 'local-test',
+      }),
+    ).toThrow(/aws-kms\+object-lock-s3/u);
+    const resolved = resolveApiRetentionConfig({
+      SPECTRO_RETENTION_MODE: 'enabled',
+      SPECTRO_POSTGRES_URL: 'postgres://spectro_api:pw@127.0.0.1:5432/spectro',
+      ...VALID_MANAGED_CUSTODY_ENV,
     });
+    expect(resolved.enabled).toBe(true);
+    if (!resolved.enabled) throw new Error('expected enabled config');
+    expect(resolved.postgresUrl).toBe('postgres://spectro_api:pw@127.0.0.1:5432/spectro');
+    expect(resolved.custodyConfig.s3.bucket).toBe('spectro-quota-custody-api-test');
   });
 
-  it('reads quota.get_retention_state(), enforces custody floor, and verifies startup privilege', async () => {
+  it('reads quota.get_retention_state(), enforces managed S3 policy floor and coverage_verified, and verifies startup privilege', async () => {
     const rawActive = {
       status: 'ok',
       policy_revision: 2,
@@ -110,28 +239,93 @@ describe('API retention config and repository', () => {
       retention_interval_ms: INTERVAL,
       legacy_cutover_ms: CUTOVER,
       recovery_floor_ms: CUTOVER + 50_000,
+      coverage_verified: true,
+      server_now_ms: CUTOVER + 60_000,
       updated_at_ms: CUTOVER,
     };
     const sql = (async () => [{ state: rawActive }]) as unknown as Sql;
     const repo = new PostgresRetentionPolicyRepository(sql);
     await expect(repo.getRetentionState()).resolves.toEqual(activeState);
 
-    const staleRepo = new PostgresRetentionPolicyRepository(sql, {
-      policyProtection: {
-        target: 'aws-kms+object-lock-s3',
-        readMinimumTrustedPolicyRevision: async () => 5,
-        readCheckpointDigest: async () => undefined,
-      },
+    const unverifiedSql = (async () => [
+      { state: { ...rawActive, coverage_verified: false } },
+    ]) as unknown as Sql;
+    await expect(
+      new PostgresRetentionPolicyRepository(unverifiedSql).getRetentionState(),
+    ).rejects.toMatchObject({ code: 'coverage_unverified' });
+
+    // Real AwsManagedQuotaCustody with mock fetch: stale DB revision, S3 outage, and DB rolled back to off below S3 floor.
+    let floorMode: number | 'outage' = 5;
+    const mockFetch = createMockCustodyFetch(() => floorMode);
+    const managedCustody = createManagedQuotaCustody({
+      region: 'us-east-1',
+      credentials: { accessKeyId: 'AKIAFAKEKEY', secretAccessKey: 'FAKESECRET' },
+      currentVersion: 1,
+      keyVersions: [{ version: 1, kmsKeyId: MOCK_KMS_KEY_ID, knownAnswerMacHex: MOCK_KAT_HEX }],
+      s3: { bucket: 'spectro-quota-custody-api-test' },
+      now: () => new Date('2026-12-28T03:00:00.000Z'),
+      fetchImpl: mockFetch,
     });
-    await expect(staleRepo.getRetentionState()).rejects.toMatchObject({
+    await expect(managedCustody.verifyStartup()).resolves.toBeUndefined();
+
+    const guardedRepo = new PostgresRetentionPolicyRepository(sql, {
+      policyProtection: managedCustody.policyProtection,
+    });
+    const { client, calls } = captureClient();
+    const app = createApiApp({
+      authorizer: { authorize: async () => true },
+      clock: () => CUTOVER + 60_000,
+      eventStore: new ClickHouseEventQueryStore(client, {}, { retentionPolicy: guardedRepo }),
+    });
+    const staleRes = await app.inject({
+      method: 'GET',
+      url: `/v1/projects/prj_test/events?environment=production&from=${String(CUTOVER)}&to=${String(CUTOVER + 1_000)}`,
+      headers: { authorization: 'Bearer local' },
+    });
+    expect(staleRes.statusCode).toBe(503);
+    expect(staleRes.json()).toMatchObject({ error: { code: 'query_unavailable' } });
+
+    floorMode = 'outage';
+    const outageRes = await app.inject({
+      method: 'GET',
+      url: `/v1/projects/prj_test/events?environment=production&from=${String(CUTOVER)}&to=${String(CUTOVER + 1_000)}`,
+      headers: { authorization: 'Bearer local' },
+    });
+    expect(outageRes.statusCode).toBe(503);
+
+    const rolledBackOffSql = (async () => [
+      {
+        state: {
+          status: 'ok',
+          policy_revision: 1,
+          switch_mode: 'off',
+          state_mode: 'off',
+          mode: 'off',
+          retention_interval_ms: null,
+          legacy_cutover_ms: null,
+          recovery_floor_ms: 0,
+          coverage_verified: false,
+          server_now_ms: CUTOVER,
+          updated_at_ms: CUTOVER,
+        },
+      },
+    ]) as unknown as Sql;
+    // Keep S3 floor monotonic while Postgres rolls back to mode = 'off', revision 1.
+    floorMode = 5;
+    const rolledBackRepo = new PostgresRetentionPolicyRepository(rolledBackOffSql, {
+      policyProtection: managedCustody.policyProtection,
+    });
+    await expect(rolledBackRepo.getRetentionState()).rejects.toMatchObject({
       code: 'stale_retention_policy_floor',
     });
+    expect(calls).toHaveLength(0);
+    await app.close();
 
-    const outageSql = (async () => {
+    const dbOutageSql = (async () => {
       throw new Error('db password leaked');
     }) as unknown as Sql;
     await expect(
-      new PostgresRetentionPolicyRepository(outageSql).getRetentionState(),
+      new PostgresRetentionPolicyRepository(dbOutageSql).getRetentionState(),
     ).rejects.toBeInstanceOf(RetentionPolicyError);
 
     const okPrivSql = (async () => [{ can_read_retention: true }]) as unknown as Sql;
@@ -317,9 +511,16 @@ describe('centralized ClickHouse logical expiry across all 7 query stores', () =
     for (const call of calls) {
       expect(call.query).not.toContain('retentionTrustedNowMs');
     }
+    // Off mode preserves last_seen_ms DESC ordering on all 4 aggregate list stores.
+    expect(calls[1]?.query).toContain('ORDER BY last_seen_ms DESC, error_fingerprint DESC');
+    expect(calls[2]?.query).toContain('ORDER BY last_seen_ms DESC, metric DESC, page_path DESC');
+    expect(calls[3]?.query).toContain(
+      'ORDER BY last_seen_ms DESC, initiator DESC, method DESC, request_url DESC, page_path DESC',
+    );
+    expect(calls[4]?.query).toContain('ORDER BY last_seen_ms DESC, release_version DESC');
   });
 
-  it('applies exact parameterized predicate with a fresh trusted clock on every call and all timeseries CTE queries', async () => {
+  it('applies exact parameterized predicate, switches aggregate pagination to invariant group keys, and recomputes fresh clock on every call', async () => {
     let now = CUTOVER + 10_000;
     const getRetentionState = vi.fn<RetentionPolicyPort['getRetentionState']>(
       async () => activeState,
@@ -328,10 +529,28 @@ describe('centralized ClickHouse logical expiry across all 7 query stores', () =
     const { client, calls } = captureClient();
 
     await new ClickHouseEventQueryStore(client, {}, opts).list(base);
-    await new ClickHouseIssueQueryStore(client, {}, opts).list(base);
-    await new ClickHousePerformanceQueryStore(client, {}, opts).list(base);
-    await new ClickHouseNetworkQueryStore(client, {}, opts).list(base);
-    await new ClickHouseReleaseQueryStore(client, opts).list(base);
+    await new ClickHouseIssueQueryStore(client, {}, opts).list({
+      ...base,
+      cursor: { lastSeen: CUTOVER, fingerprint: 'a'.repeat(32) },
+    });
+    await new ClickHousePerformanceQueryStore(client, {}, opts).list({
+      ...base,
+      cursor: { lastSeen: CUTOVER, metric: 'lcp', pagePath: '/' },
+    });
+    await new ClickHouseNetworkQueryStore(client, {}, opts).list({
+      ...base,
+      cursor: {
+        lastSeen: CUTOVER,
+        initiator: 'fetch',
+        method: 'GET',
+        url: 'https://example.test',
+        pagePath: '/',
+      },
+    });
+    await new ClickHouseReleaseQueryStore(client, opts).list({
+      ...base,
+      cursor: { lastSeen: CUTOVER, release: '1.0.0' },
+    });
     await new ClickHouseLiveEventStore(client, opts).list(base);
 
     const ts = new ClickHouseTimeseriesQueryStore(client, {}, opts);
@@ -349,6 +568,27 @@ describe('centralized ClickHouse logical expiry across all 7 query stores', () =
         retentionTrustedNowMs: String(activeState.recoveryFloorMs),
       });
     }
+    // Active retention uses expiry-invariant group-key HAVING/ORDER BY so expiring a
+    // group's newest event between pages cannot duplicate that group on page 2 (P2-6).
+    expect(calls[1]?.query).toContain('HAVING error_fingerprint < {cursorFingerprint:String}');
+    expect(calls[1]?.query).toContain('ORDER BY error_fingerprint DESC');
+    expect(calls[1]?.query_params).not.toHaveProperty('cursorLastSeen');
+    expect(calls[2]?.query).toContain(
+      'HAVING tuple(metric, page_path) < tuple({cursorMetric:String}, {cursorPagePath:String})',
+    );
+    expect(calls[2]?.query).toContain('ORDER BY metric DESC, page_path DESC');
+    expect(calls[2]?.query_params).not.toHaveProperty('cursorLastSeen');
+    expect(calls[3]?.query).toContain(
+      'HAVING tuple(initiator, method, request_url, page_path) < tuple({cursorInitiator:String}, {cursorMethod:String}, {cursorUrl:String}, {cursorPagePath:String})',
+    );
+    expect(calls[3]?.query).toContain(
+      'ORDER BY initiator DESC, method DESC, request_url DESC, page_path DESC',
+    );
+    expect(calls[3]?.query_params).not.toHaveProperty('cursorLastSeen');
+    expect(calls[4]?.query).toContain('HAVING release_version < {cursorRelease:String}');
+    expect(calls[4]?.query).toContain('ORDER BY release_version DESC');
+    expect(calls[4]?.query_params).not.toHaveProperty('cursorLastSeen');
+
     const eventsTimeseriesTotals = calls[6]!;
     const eventsTimeseriesSeries = calls[7]!;
     const eventsTimeseriesDistinct = calls[8]!;

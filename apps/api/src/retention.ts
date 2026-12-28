@@ -1,5 +1,7 @@
 import {
   createRetentionPolicyPort,
+  resolveManagedQuotaCustodyConfigFromEnv,
+  type ManagedQuotaCustodyConfig,
   type QuotaExternalPolicyCustody,
   type RetentionPolicyPort,
   type RetentionState,
@@ -11,6 +13,7 @@ export type ApiRetentionConfig =
   | {
       readonly enabled: true;
       readonly postgresUrl: string;
+      readonly custodyConfig: ManagedQuotaCustodyConfig;
     };
 
 /**
@@ -32,7 +35,8 @@ export function resolveApiRetentionConfig(
   if (!postgresUrl) {
     throw new Error('SPECTRO_RETENTION_MODE=enabled requires SPECTRO_POSTGRES_URL.');
   }
-  return { enabled: true, postgresUrl };
+  const custodyConfig = resolveManagedQuotaCustodyConfigFromEnv(environment);
+  return { enabled: true, postgresUrl, custodyConfig };
 }
 
 export interface PostgresRetentionPolicyRepositoryOptions {

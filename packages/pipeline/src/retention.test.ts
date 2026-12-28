@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   CLICKHOUSE_LOGICAL_EXPIRY_PREDICATE,
+  DEFAULT_RETENTION_MAX_CLOCK_SKEW_MS,
   RETENTION_POLICY_CUSTODY_SCOPE,
   RetentionPolicyError,
   buildClickHouseLogicalExpiryClause,
@@ -10,6 +11,7 @@ import {
   isLogicallyExpired,
   parseRetentionStateRow,
   resolveClickHouseLogicalExpiryClause,
+  resolveTrustedProcessorNowMs,
   retentionAnchorMs,
   retentionDeadlineMs,
   type ActiveRetentionState,
@@ -27,6 +29,8 @@ const activeState: ActiveRetentionState = {
   retentionIntervalMs: INTERVAL,
   legacyCutoverMs: CUTOVER,
   recoveryFloorMs: CUTOVER + 10_000,
+  coverageVerified: true,
+  serverNowMs: CUTOVER + 5_000,
   updatedAtMs: CUTOVER + 5_000,
 };
 
@@ -38,26 +42,30 @@ const offState: InactiveRetentionState = {
   retentionIntervalMs: null,
   legacyCutoverMs: null,
   recoveryFloorMs: 0,
+  coverageVerified: false,
+  serverNowMs: CUTOVER,
   updatedAtMs: CUTOVER,
 };
 
 function evalClickHousePredicate(
-  admittedAtMs: number,
+  admittedAtMs: bigint,
   params: {
     readonly retentionLegacyCutoverMs: string;
     readonly retentionIntervalMs: string;
     readonly retentionTrustedNowMs: string;
   },
 ): boolean {
-  const anchor = admittedAtMs > 0 ? admittedAtMs : Number(params.retentionLegacyCutoverMs);
-  return anchor + Number(params.retentionIntervalMs) > Number(params.retentionTrustedNowMs);
+  const trusted = BigInt(params.retentionTrustedNowMs);
+  const interval = BigInt(params.retentionIntervalMs);
+  const cutover = BigInt(params.retentionLegacyCutoverMs);
+  const anchor = admittedAtMs > 0n ? admittedAtMs : cutover;
+  return trusted < interval || anchor > trusted - interval;
 }
 
 describe('retention pure expiry contract', () => {
   it('anchors strictly to positive admittedAtMs or fixed legacyCutoverMs without mutating zero', () => {
     expect(retentionAnchorMs(0, CUTOVER)).toBe(CUTOVER);
     expect(retentionAnchorMs(CUTOVER + 500, CUTOVER)).toBe(CUTOVER + 500);
-    // Even if admittedAtMs is earlier than cutover, immutable positive admission wins.
     expect(retentionAnchorMs(CUTOVER - 9_999, CUTOVER)).toBe(CUTOVER - 9_999);
     expect(retentionAnchorMs(1, CUTOVER)).toBe(1);
   });
@@ -79,13 +87,90 @@ describe('retention pure expiry contract', () => {
     expect(isLogicallyExpired(0, policy, legacyDeadline + 1)).toBe(true);
   });
 
-  it('computes monotonic trusted now from max(serverNowMs, recoveryFloorMs)', () => {
+  it('uses overflow-free subtraction near MAX_SAFE_INTEGER and when trustedNow < interval', () => {
+    const policy = {
+      retentionIntervalMs: 1_000,
+      legacyCutoverMs: Number.MAX_SAFE_INTEGER - 5,
+    };
+    expect(isLogicallyExpired(Number.MAX_SAFE_INTEGER - 1, policy, Number.MAX_SAFE_INTEGER)).toBe(
+      false,
+    );
+    expect(
+      isLogicallyExpired(Number.MAX_SAFE_INTEGER - 1_000, policy, Number.MAX_SAFE_INTEGER),
+    ).toBe(true);
+    expect(isLogicallyExpired(0, policy, Number.MAX_SAFE_INTEGER)).toBe(false);
+    // trustedNow < interval never expires anything.
+    expect(isLogicallyExpired(1, { retentionIntervalMs: 1_000, legacyCutoverMs: 1 }, 999)).toBe(
+      false,
+    );
+    expect(isLogicallyExpired(1, { retentionIntervalMs: 1_000, legacyCutoverMs: 1 }, 1_000)).toBe(
+      false,
+    );
+    expect(isLogicallyExpired(1, { retentionIntervalMs: 1_000, legacyCutoverMs: 1 }, 1_001)).toBe(
+      true,
+    );
+
+    const highClause = buildClickHouseLogicalExpiryClause(
+      {
+        ...activeState,
+        retentionIntervalMs: 1_000,
+        legacyCutoverMs: Number.MAX_SAFE_INTEGER - 5,
+        recoveryFloorMs: 0,
+      },
+      Number.MAX_SAFE_INTEGER,
+    );
+    expect(highClause?.sql).toBe(CLICKHOUSE_LOGICAL_EXPIRY_PREDICATE);
+    for (const admitted of [
+      0,
+      Number.MAX_SAFE_INTEGER - 1_001,
+      Number.MAX_SAFE_INTEGER - 1_000,
+      Number.MAX_SAFE_INTEGER - 999,
+      Number.MAX_SAFE_INTEGER - 1,
+    ]) {
+      expect(evalClickHousePredicate(BigInt(admitted), highClause!.parameters)).toBe(
+        !isLogicallyExpired(admitted, policy, highClause!.trustedNowMs),
+      );
+    }
+  });
+
+  it('computes monotonic trusted now and validates host clock skew against database time', () => {
     expect(effectiveTrustedNowMs(1_000, 2_000)).toBe(2_000);
     expect(effectiveTrustedNowMs(3_000, 2_000)).toBe(3_000);
     expect(effectiveTrustedNowMs(2_000, 2_000)).toBe(2_000);
+
+    expect(DEFAULT_RETENTION_MAX_CLOCK_SKEW_MS).toBe(5_000);
+    expect(
+      resolveTrustedProcessorNowMs({
+        hostNowMs: CUTOVER + 5_000,
+        trustedDbNowMs: CUTOVER,
+        recoveryFloorMs: 0,
+      }),
+    ).toBe(CUTOVER + 5_000);
+    expect(() =>
+      resolveTrustedProcessorNowMs({
+        hostNowMs: CUTOVER + 5_001,
+        trustedDbNowMs: CUTOVER,
+        recoveryFloorMs: 0,
+      }),
+    ).toThrow(RetentionPolicyError);
+    expect(() =>
+      resolveTrustedProcessorNowMs({
+        hostNowMs: CUTOVER + 5_001,
+        trustedDbNowMs: CUTOVER,
+        recoveryFloorMs: 0,
+      }),
+    ).toThrow(/ahead of trusted database time/u);
+    // Host clock behind DB or recovery floor safely clamps up.
+    expect(
+      resolveTrustedProcessorNowMs({
+        hostNowMs: CUTOVER - 10_000,
+        trustedDbNowMs: CUTOVER,
+        recoveryFloorMs: CUTOVER + 2_000,
+      }),
+    ).toBe(CUTOVER + 2_000);
   });
 
-  it('fails closed on invalid timestamps, policies, or safe-integer overflow', () => {
+  it('fails closed on invalid timestamps, policies, or safe-integer deadline overflow', () => {
     expect(() => retentionAnchorMs(-1, CUTOVER)).toThrow(RetentionPolicyError);
     expect(() => retentionAnchorMs(Number.NaN, CUTOVER)).toThrow(RetentionPolicyError);
     expect(() => retentionAnchorMs(1.5, CUTOVER)).toThrow(RetentionPolicyError);
@@ -127,13 +212,13 @@ describe('retention pure expiry contract', () => {
       activeState.recoveryFloorMs - INTERVAL + 1,
     ];
     for (const admitted of samples) {
-      expect(evalClickHousePredicate(admitted, clause!.parameters)).toBe(
+      expect(evalClickHousePredicate(BigInt(admitted), clause!.parameters)).toBe(
         !isLogicallyExpired(admitted, activeState, clause!.trustedNowMs),
       );
     }
   });
 
-  it('parses valid retention rows and fails closed on misconfigured or malformed payloads', () => {
+  it('parses valid retention rows and fails closed on unverified coverage, misconfiguration, or malformed payloads', () => {
     expect(
       parseRetentionStateRow({
         status: 'ok',
@@ -144,6 +229,8 @@ describe('retention pure expiry contract', () => {
         retention_interval_ms: null,
         legacy_cutover_ms: null,
         recovery_floor_ms: 0,
+        coverage_verified: false,
+        server_now_ms: CUTOVER,
         updated_at_ms: CUTOVER,
       }),
     ).toEqual(offState);
@@ -158,9 +245,27 @@ describe('retention pure expiry contract', () => {
         retention_interval_ms: INTERVAL,
         legacy_cutover_ms: CUTOVER,
         recovery_floor_ms: CUTOVER + 10_000,
+        coverage_verified: true,
+        server_now_ms: CUTOVER + 5_000,
         updated_at_ms: CUTOVER + 5_000,
       }),
     ).toEqual(activeState);
+
+    expect(() =>
+      parseRetentionStateRow({
+        status: 'ok',
+        policy_revision: 2,
+        switch_mode: 'logical',
+        state_mode: 'logical',
+        mode: 'logical',
+        retention_interval_ms: INTERVAL,
+        legacy_cutover_ms: CUTOVER,
+        recovery_floor_ms: 0,
+        coverage_verified: false,
+        server_now_ms: CUTOVER,
+        updated_at_ms: CUTOVER,
+      }),
+    ).toThrow(/not verified/u);
 
     for (const bad of [
       null,
@@ -176,6 +281,8 @@ describe('retention pure expiry contract', () => {
         retention_interval_ms: null,
         legacy_cutover_ms: null,
         recovery_floor_ms: 0,
+        coverage_verified: true,
+        server_now_ms: CUTOVER,
         updated_at_ms: CUTOVER,
       },
       {
@@ -187,6 +294,8 @@ describe('retention pure expiry contract', () => {
         retention_interval_ms: null,
         legacy_cutover_ms: CUTOVER,
         recovery_floor_ms: 0,
+        coverage_verified: true,
+        server_now_ms: CUTOVER,
         updated_at_ms: CUTOVER,
       },
       {
@@ -198,17 +307,33 @@ describe('retention pure expiry contract', () => {
         retention_interval_ms: null,
         legacy_cutover_ms: null,
         recovery_floor_ms: 0,
+        coverage_verified: false,
+        server_now_ms: CUTOVER,
         updated_at_ms: CUTOVER,
       },
       {
         status: 'ok',
         policy_revision: 1,
-        switch_mode: 'logical',
-        state_mode: 'logical',
-        mode: 'logical',
-        retention_interval_ms: INTERVAL,
-        legacy_cutover_ms: Number.MAX_SAFE_INTEGER,
+        switch_mode: 'off',
+        state_mode: 'off',
+        mode: 'off',
+        retention_interval_ms: null,
+        legacy_cutover_ms: null,
         recovery_floor_ms: 0,
+        coverage_verified: 'yes',
+        server_now_ms: CUTOVER,
+        updated_at_ms: CUTOVER,
+      },
+      {
+        status: 'ok',
+        policy_revision: 1,
+        switch_mode: 'off',
+        state_mode: 'off',
+        mode: 'off',
+        retention_interval_ms: null,
+        legacy_cutover_ms: null,
+        recovery_floor_ms: 0,
+        coverage_verified: false,
         updated_at_ms: CUTOVER,
       },
     ]) {
@@ -218,7 +343,7 @@ describe('retention pure expiry contract', () => {
 
   it('sanitizes lookup errors and enforces external custody policy revision floor even when mode is off', async () => {
     const outagePort = createRetentionPolicyPort(
-      vi.fn().mockRejectedValue(new Error('secret-db-password')),
+      vi.fn<() => Promise<unknown>>().mockRejectedValue(new Error('secret-db-password')),
     );
     await expect(outagePort.getRetentionState()).rejects.toMatchObject({
       code: 'retention_unavailable',
@@ -233,6 +358,8 @@ describe('retention pure expiry contract', () => {
       retention_interval_ms: null,
       legacy_cutover_ms: null,
       recovery_floor_ms: 0,
+      coverage_verified: false,
+      server_now_ms: CUTOVER,
       updated_at_ms: CUTOVER,
     };
     const readFloor = vi.fn<() => Promise<number>>().mockResolvedValue(3);

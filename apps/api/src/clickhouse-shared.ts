@@ -14,16 +14,17 @@ export async function appendClickHouseLogicalExpiryClause(
   conditions: string[],
   parameters: Record<string, unknown>,
   options?: ClickHouseRetentionOptions,
-): Promise<void> {
+): Promise<boolean> {
   const clause = await resolveClickHouseLogicalExpiryClause(
     options?.retentionPolicy,
     (options?.clock ?? Date.now)(),
   );
   if (clause === undefined) {
-    return;
+    return false;
   }
   conditions.push(clause.sql);
   Object.assign(parameters, clause.parameters);
+  return true;
 }
 
 export interface ClickHouseExecutionGuards {
