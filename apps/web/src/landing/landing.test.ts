@@ -169,6 +169,7 @@ describe('public landing page', () => {
     expect(setup).not.toContain('staging.spectro');
     const developers = page.querySelector('#developers')?.textContent.replace(/\s+/gu, ' ');
     expect(developers).toContain('@spectro/react');
+    expect(developers).toContain('@spectro/mcp@0.1.0-alpha.1');
     expect(developers).toContain('traceparent');
     expect(developers).toContain('Strict CSP');
     expect(developers).toContain('telemetry:read');
@@ -177,7 +178,7 @@ describe('public landing page', () => {
     expect(issuesCopy).toContain('Source Map v3');
     expect(issuesCopy).toContain('Webhook, Slack and email');
     const faq = page.querySelector('#questions')?.textContent.replace(/\s+/gu, ' ');
-    expect(faq).toContain('react, browser, core, types and protocol');
+    expect(faq).toContain('mcp, react, browser, core, types and protocol');
     const privacy = page.querySelector('#privacy')?.textContent.replace(/\s+/gu, ' ');
     for (const exclusion of [
       'passwords',

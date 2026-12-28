@@ -83,7 +83,7 @@ Proof: real network workspace capture (volume/latency trend chart, request group
 
 **Body:** Initialize the browser SDK with your project and environment, or connect a React app with `@spectro/react` (Provider, hooks and `SpectroErrorBoundary`). Control volume with per-event-type sampling and `beforeSend`, attach user context with `identify()`, correlate requests with W3C `traceparent`, and ship under Strict CSP with precompiled standalone builds.
 
-**Second paragraph:** Add your own product events with `track()`, and inspect everything in the Console or through scoped `telemetry:read` `spk_` API tokens (SHA-256 verified via HTTP API, with deterministic agent/CLI tooling in the repo).
+**Second paragraph:** Add your own product events with `track()`, and inspect everything in the Console or through `@spectro/mcp@0.1.0-alpha.1` (a read-only stdio MCP server and CLI backed by SHA-256 verified `telemetry:read` `spk_` API tokens).
 
 **Third paragraph:** Working with a coding agent? The brief gives it everything it needs — install, init, and instrumentation in one pass.
 
@@ -145,7 +145,7 @@ No compliance certification, blanket safety, or platform-wide MIT licensing clai
 
 **Does Spectro record the screen?** No. Spectro captures structured events and their context. Session timelines show those events; they do not record screens or take DOM snapshots.
 
-**Is the browser SDK open source?** Yes. The react, browser, core, types and protocol packages are MIT-licensed and published as `0.1.0-alpha.1` on npm. The hosted platform's license and repository MCP package licensing are separate and have not been finalized. Link: Explore the SDK source.
+**Is the browser SDK open source?** Yes. The mcp, react, browser, core, types and protocol packages are MIT-licensed and published as `0.1.0-alpha.1` on npm. The hosted platform's license is separate and has not been finalized. Link: Explore the SDK source.
 
 **How does early access work?** Submit a public request on GitHub with your frontend stack and what you want to investigate. Do not include credentials, private project details or customer data. The team can follow up in that issue; a request is not a confirmed invitation.
 
