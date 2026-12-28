@@ -12,22 +12,25 @@ Usage:
   node infra/self-hosted/prepare.mjs [options]
 
 Options:
-  --console-host <host>   Console hostname served by Caddy (default: console.localhost)
-  --ingest-host <host>    Ingest hostname served by Caddy (default: ingest.localhost)
-  --oidc-issuer <url>     HTTPS OIDC issuer URL for hosted login (default: empty, must be filled)
-  --oidc-client-id <id>   OIDC client ID (default: empty, must be filled)
+  --console-host <host>   Console hostname served by Caddy (required, e.g. console.example.com)
+  --ingest-host <host>    Ingest hostname served by Caddy (required, e.g. ingest.example.com)
+  --oidc-issuer <url>     HTTPS OIDC issuer URL for hosted login (required)
+  --oidc-client-id <id>   OIDC client ID (required)
   --output <path>         Target .env file (default: infra/self-hosted/.env)
   --help                  Show this help
 
 The generated file is created with mode 0600 and the script refuses to overwrite
-an existing file so credentials are never rotated by accident. Secrets are never
-printed to stdout. SPECTRO_OIDC_CLIENT_SECRET is left blank; fill it before
-starting. Never commit the generated file or paste it into a chat.
+an existing file so credentials are never rotated by accident. Hostnames are
+canonicalized to lowercase and must differ. The OIDC issuer is written in
+normalized HTTPS URL form. The OIDC client ID must not contain whitespace,
+control characters, quotes, $, or #. Secrets are never printed to stdout.
+SPECTRO_OIDC_CLIENT_SECRET is left blank; fill it before starting. Never commit
+the generated file or paste it into a chat.
 `;
 
 const options = {
-  'console-host': { type: 'string', default: 'console.localhost' },
-  'ingest-host': { type: 'string', default: 'ingest.localhost' },
+  'console-host': { type: 'string', default: '' },
+  'ingest-host': { type: 'string', default: '' },
   'oidc-issuer': { type: 'string', default: '' },
   'oidc-client-id': { type: 'string', default: '' },
   output: { type: 'string', default: '' },
@@ -49,41 +52,57 @@ if (values.help) {
 const HOSTNAME_PATTERN =
   /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 
-function assertHostname(name, value) {
+function assertHostname(flag, value) {
   if (!HOSTNAME_PATTERN.test(value) || value.length > 253) {
-    throw new Error(
-      `${name} must be a bare hostname without scheme, port, or path (got: ${JSON.stringify(value)})`,
-    );
+    throw new Error(`${flag} must be a bare hostname without scheme, port, or path`);
   }
 }
 
-function assertHttpsIssuer(value) {
-  if (value === '') return;
+function assertOidcIssuer(value) {
   let url;
   try {
     url = new URL(value);
   } catch {
-    throw new Error('SPECTRO_OIDC_ISSUER must be an absolute HTTPS URL');
+    throw new Error('--oidc-issuer must be an absolute HTTPS URL');
   }
   if (url.protocol !== 'https:') {
-    throw new Error('SPECTRO_OIDC_ISSUER must use HTTPS');
+    throw new Error('--oidc-issuer must use HTTPS');
   }
   if (url.username !== '' || url.password !== '') {
-    throw new Error('SPECTRO_OIDC_ISSUER must not contain embedded credentials');
+    throw new Error('--oidc-issuer must not contain embedded credentials');
   }
   if (url.search !== '' || url.hash !== '') {
-    throw new Error('SPECTRO_OIDC_ISSUER must not contain a query string or fragment');
+    throw new Error('--oidc-issuer must not contain a query string or fragment');
   }
-  assertHostname('SPECTRO_OIDC_ISSUER host', url.hostname);
+  assertHostname('--oidc-issuer host', url.hostname);
+  return url;
 }
 
-const consoleHost = values['console-host'];
-const ingestHost = values['ingest-host'];
-const oidcIssuer = values['oidc-issuer'];
-const oidcClientId = values['oidc-client-id'];
+function assertOidcClientId(value) {
+  if (value.trim() === '') {
+    throw new Error('--oidc-client-id must not be empty');
+  }
+  const hasControlCharacter = [...value].some(
+    (character) => character.charCodeAt(0) < 0x20 || character.charCodeAt(0) === 0x7f,
+  );
+  if (hasControlCharacter || /[\s"$#\\]/u.test(value)) {
+    throw new Error(
+      '--oidc-client-id must not contain whitespace, control characters, quotes, $, or #',
+    );
+  }
+}
+
+const consoleHost = values['console-host'].toLowerCase();
+const ingestHost = values['ingest-host'].toLowerCase();
 assertHostname('--console-host', consoleHost);
 assertHostname('--ingest-host', ingestHost);
-assertHttpsIssuer(oidcIssuer);
+if (consoleHost === ingestHost) {
+  throw new Error('--console-host and --ingest-host must be different hostnames');
+}
+const oidcIssuerUrl = assertOidcIssuer(values['oidc-issuer']);
+const oidcIssuer = oidcIssuerUrl.toString();
+const oidcClientId = values['oidc-client-id'];
+assertOidcClientId(oidcClientId);
 
 const target = resolve(values.output === '' ? `${directory}.env` : values.output);
 if (existsSync(target)) {
@@ -120,5 +139,5 @@ writeFileSync(
 );
 chmodSync(target, 0o600);
 console.log(
-  'Created the private self-hosted .env. Fill SPECTRO_OIDC_ISSUER, SPECTRO_OIDC_CLIENT_ID, and SPECTRO_OIDC_CLIENT_SECRET before starting.',
+  'Created the private self-hosted .env. Fill SPECTRO_OIDC_CLIENT_SECRET before starting.',
 );

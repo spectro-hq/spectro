@@ -75,7 +75,7 @@ First startup: PostgreSQL bootstraps scoped roles on a fresh volume, `migrate` a
 
 ### 3.5 First sign-in and provisioning
 
-Open `https://<console-host>/`, sign in through your OIDC provider, then create an organization, a project with at least one environment, and a scoped write key for that environment. Configure the browser SDK with `endpoint: https://<ingest-host>/v1/envelope` and the write key.
+Open `https://<console-host>/`, sign in through your OIDC provider, then create an organization, a project with at least one environment, and a scoped write key for that environment. Configure the browser SDK with the bare ingest origin — `endpoint: 'https://<ingest-host>'` — and the write key; the SDK appends `/v1/envelope` itself. Reserve the full path for direct HTTP requests.
 
 ## 4. Verification
 
@@ -93,16 +93,18 @@ Open `https://<console-host>/`, sign in through your OIDC provider, then create 
 
 ## 5. OIDC provider recipes
 
-All providers must publish HTTPS Discovery, support Authorization Code with S256 PKCE, and return RS256-signed ID tokens whose `iss` and `aud` match. `SPECTRO_OIDC_ISSUER` must match the provider's published `issuer` exactly (mind the trailing slash), and `SPECTRO_OIDC_CLIENT_ID` must match the token `aud`.
+All providers must publish HTTPS Discovery, support Authorization Code with S256 PKCE, and return RS256-signed ID tokens whose `iss` and `aud` match. `SPECTRO_OIDC_ISSUER` must match the provider's published `issuer` exactly (mind the trailing slash), and `SPECTRO_OIDC_CLIENT_ID` must match the token `aud`. The API authenticates to the token endpoint with its client secret; `openid-client` negotiates the method from the provider's Discovery metadata (`client_secret_post` is its default, `client_secret_basic` is accepted when the provider advertises it).
 
-- **Auth0**: create a Regular Web Application; set callback to `https://<console-host>/v1/auth/callback`; issuer is `https://<tenant>.us.auth0.com/` (region path included); client secret from the application settings.
-- **Keycloak**: create a confidential client with `standard` flow, PKCE `S256`, and the same callback; issuer is `https://<realm-host>/realms/<realm>` (Keycloak's Discovery issuer has no trailing slash; use exactly what `/.well-known/openid-configuration` reports).
-- **Authentik**: create a Provider of type OAuth2/OpenID with the callback URL, then an Application; issuer is `https://<authentik-host>/application/o/<slug>/`.
-- **Okta**: create an OIDC web application with Authorization Code + PKCE; issuer is `https://<org>.okta.com` (Okta publishes an `authorization_server`; use the default server's issuer exactly).
-- **Google Workspace (Google Identity)**: create an OAuth web client with the callback; issuer is `https://accounts.google.com`; scopes are fixed by the API to `openid email` — Google honors them for ID-token issuance.
-- **Dex**: self-hosted federating IdP; register a static client with `id`, `secret`, `redirectURIs`, and grant `code`; issuer is your Dex public HTTPS base URL.
+The recipes below are **configuration examples, not a claim of verified support** for every provider version. The only provider interface exercised end-to-end by the project's own verification is the smoke's HTTPS mock OIDC server (`scripts/smoke-self-hosted.mjs`), which implements Discovery + Authorization Code + PKCE with the same contract. Before relying on a recipe, complete a login against your actual provider and verify section 4.
 
-After any provider change, restart `api` (`docker compose -f infra/self-hosted/compose.yaml up -d api`) — discovery is cached per process.
+- **Auth0 (example)**: create a Regular Web Application; set callback to `https://<console-host>/v1/auth/callback`; issuer is `https://<tenant>.us.auth0.com/` (region path included); client secret from the application settings.
+- **Keycloak (example)**: create a confidential client with `standard` flow, PKCE `S256`, and the same callback; issuer is `https://<realm-host>/realms/<realm>` (Keycloak's Discovery issuer has no trailing slash; use exactly what `/.well-known/openid-configuration` reports).
+- **Authentik (example)**: create a Provider of type OAuth2/OpenID with the callback URL, then an Application; issuer is `https://<authentik-host>/application/o/<slug>/`.
+- **Okta (example)**: create an OIDC web application with Authorization Code + PKCE; issuer is `https://<org>.okta.com` (Okta publishes an `authorization_server`; use the default server's issuer exactly).
+- **Google Workspace / Google Identity (example)**: create an OAuth web client with the callback; issuer is `https://accounts.google.com`; scopes are fixed by the API to `openid email` — Google honors them for ID-token issuance.
+- **Dex (example)**: self-hosted federating IdP; register a static client with `id`, `secret`, `redirectURIs`, and grant `code`; issuer is your Dex public HTTPS base URL.
+
+After any provider change, recreate `api` (`docker compose -f infra/self-hosted/compose.yaml up -d --force-recreate api`) — discovery is cached per process, and a plain `restart` does not reload `.env` changes.
 
 ## 6. Optional TLS SMTP
 
@@ -121,10 +123,16 @@ Rollback: restore the prior compatible application images (`image:` tags you cap
 
 ## 8. Credential rotation
 
-Generated database/NATS passwords are persisted inside the data stores; changing `.env` values alone does not update persisted users.
+Generated database/NATS passwords are persisted inside the data stores; changing `.env` values alone does not update persisted users. And `docker compose restart` does **not** reload `.env` changes — after every rotation, apply the new values with `docker compose -f infra/self-hosted/compose.yaml up -d --force-recreate <service>` (or recreate the whole stack).
 
-- **OIDC client secret, CSRF secret, alert key**: rotate in `.env` and restart the affected services (`api`/`processor`). Rotating the CSRF secret or alert key invalidates existing sessions/notification tokens — do it during a maintenance window.
-- **Database/NATS passwords**: run explicit `ALTER ROLE`/`ALTER USER` statements against Postgres and ClickHouse (and update the NATS config + restart `nats`) in the same maintenance window as the `.env` change, following your provider's rotation procedure. Prefer generating fresh instances for secrets you cannot rotate in place.
+Rotate each class separately, in a maintenance window, with a fresh backup first:
+
+- **PostgreSQL passwords**: run `ALTER ROLE <role> LOGIN PASSWORD '<new>'` for `spectro_migrator`, `spectro_api`, and `spectro_ingest` (as `spectro_admin`) and update the matching `POSTGRES_*` values in `.env` in the same window, then recreate `migrate`, `api`, `ingest`, and `processor`.
+- **ClickHouse passwords**: run `ALTER USER spectro_api IDENTIFIED WITH sha256_password BY '<new>'` (and the same for `spectro_processor`) as `spectro_admin`, update `CLICKHOUSE_API_PASSWORD`/`CLICKHOUSE_PROCESSOR_PASSWORD` in `.env`, and recreate `api` and `processor`. The `spectro_admin` password itself is applied by the official image only on a fresh volume — do not rely on rotating it in place.
+- **NATS passwords**: the NATS accounts read `$NATS_INGEST_PASSWORD`, `$NATS_PROCESSOR_PASSWORD`, and `$NATS_ADMIN_PASSWORD` from the container environment at startup, so update `.env` and recreate `nats`, `ingest`, and `processor` together. There is no in-store NATS password to alter.
+- **`SPECTRO_AUTH_CSRF_SECRET`**: rotating it changes the HMAC over session tokens, so outstanding CSRF tokens become invalid while database-backed sessions remain valid. Recreate `api` and have users reload the Console (it refetches the session token pair); no re-login is required.
+- **`SPECTRO_ALERT_SECRET_KEY`**: this key encrypts saved notification-destination secrets (AES-256-GCM). Replacing it makes existing encrypted destinations unreadable — alert delivery fails for those channels. Either keep the old key available (one key is supported at a time; there is no multi-key envelope) and migrate destinations before removing it, or accept recreating every notification channel after rotation. Recreate `api` and `processor` after changing it.
+- **OIDC client secret**: update the provider, update `.env`, and recreate `api`. Existing browser sessions survive; the next authorization-code exchange uses the new secret.
 - Never reuse staging or other deployment credentials here.
 
 ## 9. Backups and the isolated restore drill
@@ -135,32 +143,53 @@ Generated database/NATS passwords are persisted inside the data stores; changing
 infra/self-hosted/backup.sh --output-dir /var/backups/spectro
 ```
 
-Creates `/var/backups/spectro/spectro-self-hosted-backup-<timestamp>/` (mode 0700) with `postgres.dump` (`pg_dump -Fc`), `postgres-globals.sql`, `clickhouse-schema.sql`, `events.native`, `clickhouse-final-count.txt`, `MANIFEST.txt`, and `SHA256SUMS`. The script reads credentials from the containers' own environments and never prints secrets. It warns that a live backup is not a coordinated point-in-time snapshot: events admitted to JetStream but not yet processed into ClickHouse at capture time are excluded — pause ingestion first, or accept the skew. Encrypt any copy that leaves the host (age/gpg or host-level encrypted storage).
+Creates a unique timestamped directory under `/var/backups/spectro` (mode 0700; the default location is `${XDG_DATA_HOME:-$HOME/.local/share}/spectro-backups`, and the script refuses any output directory inside the repository, which is the Docker build context) with `postgres.dump` (`pg_dump -Fc`), `postgres-globals.sql`, `clickhouse-schema.sql` (a restore-friendly `CREATE DATABASE IF NOT EXISTS` header plus the database and `spectro.events_v1` table DDL), `events.native`, `clickhouse-final-count.txt`, `MANIFEST.txt`, and `SHA256SUMS` (verifiable with `sha256sum -c`). The script reads credentials from the containers' own environments and never prints secrets. It warns that a live backup is not a coordinated point-in-time snapshot: events admitted to JetStream but not yet processed into ClickHouse at capture time are excluded, and the exported count in `clickhouse-final-count.txt` is the count captured at export time — stop ingestion (`docker compose stop ingest`) before backing up when you need exact consistency, then start it again. Encrypt any copy that leaves the host (age/gpg or host-level encrypted storage); an optional signature can be added by the operator on top of the checksums.
 
 ### 9.2 Isolated restore drill (do this before trusting the instance)
 
-1. Copy the backup directory to a separate drill machine (or use a second directory on the same host) and decrypt it there.
-2. Verify checksums: `(cd <backup-dir> && openssl dgst -sha256 -verify <(openssl pkey -in <pub>) ...)` — or simpler: recompute and diff `SHA256SUMS`.
-3. Start throwaway Postgres and ClickHouse containers in a scratch Compose project with **no published ports and no connection to the production network**:
+1. Copy the backup directory to a separate drill machine (or a second directory on the same host) and decrypt it there.
+2. Verify checksums: `(cd <backup-dir> && sha256sum -c SHA256SUMS)`.
+3. Start throwaway Postgres and ClickHouse containers with **no published ports and no connection to the production network**. Use a distinct bootstrap superuser for Postgres so restoring `postgres-globals.sql` (which recreates the roles, including `spectro_admin`) cannot collide with the drill bootstrap role:
 
    ```sh
-   docker run --rm -d --name drill-pg -e POSTGRES_USER=spectro_admin -e POSTGRES_PASSWORD=drill -v drill-pg:/var/lib/postgresql postgres:18-alpine
-   docker run --rm -d --name drill-ch -e CLICKHOUSE_DB=spectro -e CLICKHOUSE_USER=spectro_admin -e CLICKHOUSE_PASSWORD=drill -v drill-ch:/var/lib/clickhouse clickhouse/clickhouse-server:26.3.33.24-alpine
+   docker run --rm -d --name drill-pg -e POSTGRES_USER=drill_admin -e POSTGRES_PASSWORD=drill -v drill-pg:/var/lib/postgresql postgres:18-alpine
+   docker run --rm -d --name drill-ch -e CLICKHOUSE_DB=drill -e CLICKHOUSE_USER=drill_admin -e CLICKHOUSE_PASSWORD=drill -v drill-ch:/var/lib/clickhouse clickhouse/clickhouse-server:26.3.33.24-alpine
    ```
 
-4. Restore Postgres: pipe the dump into `pg_restore -Fc --clean --if-exists -d spectro`, and apply `postgres-globals.sql` as a superuser.
-5. Restore ClickHouse: recreate the database from `clickhouse-schema.sql`, then load `events.native` with `clickhouse-client -q "INSERT INTO spectro.events_v1 FORMAT Native" < events.native`.
-6. Verify: the restored `SELECT count() FROM spectro.events_v1` equals `clickhouse-final-count.txt`, and a sample query returns real rows. Remove the drill containers and volumes afterwards.
+4. Restore PostgreSQL in dependency order: apply the globals (roles) first, then create the database, then restore the dump into it:
+
+   ```sh
+   docker exec -i drill-pg psql -U drill_admin -d drill -v ON_ERROR_STOP=1 < postgres-globals.sql
+   docker exec -i drill-pg psql -U drill_admin -d drill -v ON_ERROR_STOP=1 -c 'CREATE DATABASE spectro'
+   docker exec -i drill-pg pg_restore -U drill_admin --clean --if-exists --exit-on-error -d spectro < postgres.dump
+   ```
+
+5. Restore ClickHouse: apply the exported schema (database + `events_v1` table), then load the event rows:
+
+   ```sh
+   docker exec -i drill-ch clickhouse-client -u drill_admin --password drill < clickhouse-schema.sql
+   docker exec -i drill-ch clickhouse-client -u drill_admin --password drill -q 'INSERT INTO spectro.events_v1 FORMAT Native' < events.native
+   ```
+
+6. Verify: `SELECT count() FROM spectro.events_v1` equals `clickhouse-final-count.txt` (captured at export time; a separately sampled count on a live instance may legitimately differ), a sample query returns real rows, and `SELECT count(*) FROM public.control_plane_migrations` in Postgres matches the ledger. Remove the drill containers and volumes afterwards.
 7. Record the drill (date, backup used, counts) in your runbook. A backup that has never been restored is a hope, not a backup.
+
+### 9.3 Recovery of what backups do not contain
+
+- **The profile `.env` file** holds every credential plus `SPECTRO_ALERT_SECRET_KEY` and `SPECTRO_AUTH_CSRF_SECRET` and is deliberately not in the backup set (the script never reads host-side secrets). Keep an encrypted off-host copy of it with the same care as the backups; restoring data without it requires regenerating credentials and rotating everything per section 8.
+- **`artifacts-data`** (release artifacts and source maps used for symbolication) is not covered by `backup.sh`. Back it up separately, e.g. `docker compose -f infra/self-hosted/compose.yaml exec -T api tar -C /var/lib/spectro/artifacts -czf - . > artifacts-data.tar.gz`, and restore it into a fresh `artifacts-data` volume before starting `api`/`processor`.
+- **Caddy state** (`caddy-data`, `caddy-config`) holds certificates; it is not backed up. A restored host simply re-obtains certificates via ACME.
 
 ## 10. Default-off ADR-067 posture
 
 Quota admission, event admission, retention, and self-serve features ship default-off: `infra/self-hosted/compose.yaml` contains none of their activation environment variables. The profile never enables retention automatically and never deletes event data on its own. If you later opt into ADR-067 features, you must provision the documented managed custody prerequisites (KMS/S3/Object Lock) yourself; this profile does not do it for you.
 
-## 11. Support boundary and troubleshooting
+## 11. Support boundary, security updates, and troubleshooting
 
 - **Supported**: single-host operation on the documented sizing, generic HTTPS OIDC login, backups/restore per this guide, upgrades/rollback with volumes preserved.
 - **Not supported in this milestone**: HA/failover, multi-node clustering, Kubernetes/Helm, migration of a staging deployment into this profile, and retention/quotas beyond default-off.
+- **OIDC support policy**: the verified provider interface is the generic HTTPS Discovery + Authorization Code + PKCE contract exercised by the smoke's mock provider. Section 5 recipes are examples; a provider is supported only if it implements that contract, and a recipe becomes "verified" only after a real login + section 4 verification against the actual provider is recorded in the release notes. Provider behavior can change underneath you; re-run verification after provider upgrades.
+- **Security updates**: treat this as you would any containerized web service. Subscribe to release notes, rebuild images on security releases (`docker compose -f infra/self-hosted/compose.yaml build` then `up -d`), keep the host kernel and Docker Engine patched, rotate credentials after any suspected exposure per section 8, and re-run `node scripts/smoke-self-hosted.mjs` after major upgrades. The runtime images pin Node 22 and Caddy 2.10 minor lines via their base images; rebuild regularly so base-image fixes propagate.
 - **Common failures**: `docker compose config --quiet` fails → a required `.env` value is empty (usually OIDC); login fails after provider change → issuer/client mismatch or callback URL not registered; events accepted (`202`) but never visible → check `docker compose logs --tail=50 processor` and JetStream status; disk fills → monitor ClickHouse/Postgres volumes and take backups.
 
 The health endpoints are liveness checks, not proof of durable delivery; use the smoke or an end-to-end event for that.

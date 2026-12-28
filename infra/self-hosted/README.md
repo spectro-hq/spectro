@@ -41,6 +41,6 @@ Read the full operator guide first: [`docs/operations/SELF_HOSTED_COMMUNITY.md`]
 
 - `node scripts/smoke-self-hosted.mjs` runs the automated clean-start end-to-end verification against a unique temporary Compose project (no live containers from the production profile are touched).
 - Upgrades, rollback, credential rotation, OIDC provider recipes, and the isolated restore drill are in the operator guide.
-- `infra/self-hosted/backup.sh --help` creates timestamped, mode-0700 backups (`pg_dump -Fc`, `pg_dumpall --globals-only`, ClickHouse schema, `events.native`, count, manifest, SHA-256 sums) without touching host-side secrets.
+- `infra/self-hosted/backup.sh` creates timestamped, mode-0700 backups (`pg_dump -Fc`, `pg_dumpall --globals-only`, restore-friendly ClickHouse schema, `events.native`, count, manifest, `sha256sum -c`-compatible SHA-256 sums) without touching host-side secrets; run `infra/self-hosted/backup.sh --help` for options.
 
 The data plane (PostgreSQL, ClickHouse, NATS) publishes no host ports. ADR-067 quota/retention features are default-off in this profile.

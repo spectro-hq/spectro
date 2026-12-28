@@ -6,26 +6,36 @@
 // production-strict. This script:
 //   1. generates a fresh .env via infra/self-hosted/prepare.mjs in a temp dir,
 //   2. generates an ephemeral self-signed CA and leaf certificate covering
-//      console.localhost, ingest.localhost, and oidc-mock,
-//   3. writes a temp overlay Compose file that mounts the smoke Caddyfile and
-//      certificates and adds a local HTTPS mock OIDC provider
+//      console.localhost, ingest.localhost, oidc-mock, and 127.0.0.1,
+//   3. writes a temp overlay Compose file that pins project-scoped image tags,
+//      binds host ports to 127.0.0.1, mounts the smoke Caddyfile and
+//      certificates, and adds a local HTTPS mock OIDC provider
 //      (Discovery + Authorization + Token + JWKS) on the same Compose network,
 //      with NODE_EXTRA_CA_CERTS set only in that smoke-only overlay for api,
 //   4. verifies the base compose file passes "docker compose config --quiet"
 //      alone and with the smoke overlay,
 //   5. builds and starts a unique temporary project (spectro-self-hosted-smoke-*),
-//      with host traffic only on ephemeral high ports,
+//      with host traffic only on ephemeral high ports bound to 127.0.0.1 and a
+//      minimal allowlisted interpolation environment,
 //   6. verifies /health, the migration ledger, least-privilege database
 //      boundaries, a real OIDC Authorization Code + PKCE login, provisioning,
 //      envelope admission (202), and end-to-end event delivery,
 //   7. tears down only the unique temporary project and removes the temp dir.
 //
 // It never prints secrets or .env contents and never touches the production
-// profile's environment file.
+// profile's environment file or its :local images.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import https from 'node:https';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -38,6 +48,12 @@ const prepareScript = resolve(root, 'infra/self-hosted/prepare.mjs');
 const migrationsDirectory = resolve(root, 'apps/api/migrations');
 const baseCaddyfile = resolve(root, 'infra/self-hosted/Caddyfile');
 
+const CONSOLE_ORIGIN = 'https://console.localhost';
+const SMOKE_OIDC_CLIENT_ID = 'smoke-client';
+const SMOKE_OIDC_CLIENT_SECRET = 'smoke-secret';
+const OIDC_MOCK_HOST = 'oidc-mock:8443';
+const OIDC_MOCK_ISSUER = `https://${OIDC_MOCK_HOST}/`;
+
 const projectName = `spectro-self-hosted-smoke-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
 const tempDir = mkdtempSync(join(tmpdir(), 'spectro-self-hosted-smoke-'));
 const envPath = join(tempDir, '.env');
@@ -45,6 +61,8 @@ const certsDir = join(tempDir, 'certs');
 const mockDir = join(tempDir, 'oidc-mock');
 const overlayPath = join(tempDir, 'compose.smoke.yaml');
 const caddyfileOverlayPath = join(tempDir, 'Caddyfile');
+mkdirSync(certsDir, { recursive: true });
+mkdirSync(mockDir, { recursive: true });
 
 const SMOKE_PROJECT_PATTERN = /^spectro-self-hosted-smoke-[a-z0-9-]+$/;
 assert.match(projectName, SMOKE_PROJECT_PATTERN);
@@ -53,14 +71,36 @@ let httpPort;
 let httpsPort;
 let oidcPort;
 
+const SECRET_PATTERNS = [
+  /s[a-f0-9]{64}/g,
+  /spk_[A-Za-z0-9_-]{43}/g,
+  /__Host-spectro-[a-z-]+=[^;\s"']+/g,
+  /(?:PASSWORD|CSRF_SECRET|ALERT_SECRET_KEY|CLIENT_SECRET|code_verifier)=[^\s"']+/g,
+];
+
+function redact(text) {
+  let result = text;
+  for (const pattern of SECRET_PATTERNS) result = result.replace(pattern, '[REDACTED]');
+  return result;
+}
+
 function log(message) {
   process.stdout.write(`[smoke] ${message}\n`);
 }
 
 function fail(message) {
-  process.stderr.write(`[smoke] FAILED: ${message}\n`);
+  process.stderr.write(`[smoke] FAILED: ${redact(message)}\n`);
   process.exitCode = 1;
-  throw new Error(message);
+  throw new Error(redact(message));
+}
+
+function errorSummary(body, status) {
+  try {
+    const parsed = JSON.parse(body);
+    return parsed.error === undefined ? `http ${status}` : JSON.stringify(parsed.error);
+  } catch {
+    return `http ${status}`;
+  }
 }
 
 function sleep(ms) {
@@ -81,15 +121,33 @@ function freePort() {
   });
 }
 
+// Docker compose interpolation must come only from the generated smoke .env.
+// Passing a minimal allowlisted environment prevents inherited shell variables
+// (POSTGRES_*, CLICKHOUSE_*, NATS_*, SPECTRO_*, CONSOLE_HOST, INGEST_HOST,
+// CADDY_*, COMPOSE_*) from superseding smoke credentials, hosts, and ports.
+function isolatedDockerEnv() {
+  const env = {};
+  if (process.env.PATH !== undefined) env.PATH = process.env.PATH;
+  if (process.env.HOME !== undefined) env.HOME = process.env.HOME;
+  for (const [name, value] of Object.entries(process.env)) {
+    if (name.startsWith('DOCKER_') && value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
 async function run(description, file, args, options = {}) {
   log(description);
   const result = spawnSync(file, args, { encoding: 'utf8', ...options });
   if (result.status !== 0) {
     fail(
-      `${description} exited with ${result.status ?? 'signal'}: ${String(result.stderr).trim()}`,
+      `${description} exited with ${result.status ?? 'signal'}: ${String(result.stderr ?? '').trim()}`,
     );
   }
   return result;
+}
+
+function runDocker(description, args, options = {}) {
+  return run(description, 'docker', args, { env: isolatedDockerEnv(), ...options });
 }
 
 function composeArgs(extra) {
@@ -111,6 +169,7 @@ function composeExec(service, command) {
   return spawnSync('docker', composeArgs(['exec', '-T', service, 'sh', '-c', command]), {
     encoding: 'utf8',
     timeout: 120_000,
+    env: isolatedDockerEnv(),
   });
 }
 
@@ -183,6 +242,7 @@ import { createServer } from 'node:https';
 
 const issuer = process.env.SPECTRO_OIDC_ISSUER;
 const clientId = process.env.SPECTRO_OIDC_CLIENT_ID;
+const clientSecret = process.env.SPECTRO_OIDC_CLIENT_SECRET;
 const port = Number(process.env.SPECTRO_OIDC_MOCK_PORT ?? 8443);
 const tlsKey = readFileSync(process.env.SPECTRO_OIDC_TLS_KEY);
 const tlsCert = readFileSync(process.env.SPECTRO_OIDC_TLS_CERT);
@@ -231,6 +291,18 @@ function readBody(request) {
   });
 }
 
+function submittedClientSecret(request, body) {
+  const posted = body.get('client_secret');
+  if (posted !== null) return posted;
+  const authorization = request.headers.authorization ?? '';
+  const basicMatch = /^Basic\\s+(.+)$/i.exec(authorization);
+  if (basicMatch !== null) {
+    const decoded = Buffer.from(basicMatch[1], 'base64').toString('utf8');
+    if (decoded.startsWith(clientId + ':')) return decoded.slice(clientId.length + 1);
+  }
+  return null;
+}
+
 const server = createServer({ key: tlsKey, cert: tlsCert }, async (request, response) => {
   const url = new URL(request.url ?? '/', issuer);
   try {
@@ -272,13 +344,13 @@ const server = createServer({ key: tlsKey, cert: tlsCert }, async (request, resp
     }
     if (url.pathname === '/token' && request.method === 'POST') {
       const body = new URLSearchParams(await readBody(request));
+      if (body.get('client_id') !== clientId || submittedClientSecret(request, body) !== clientSecret) {
+        return sendJson(response, 401, { error: 'invalid_client' });
+      }
       const code = body.get('code');
       const entry = code === null ? undefined : codes.get(code);
       if (body.get('grant_type') !== 'authorization_code' || entry === undefined) {
         return sendJson(response, 400, { error: 'invalid_grant' });
-      }
-      if (body.get('client_id') !== clientId) {
-        return sendJson(response, 400, { error: 'invalid_client' });
       }
       const verifier = body.get('code_verifier') ?? '';
       const challenge = createHash('sha256').update(verifier).digest('base64url');
@@ -309,6 +381,9 @@ const server = createServer({ key: tlsKey, cert: tlsCert }, async (request, resp
 server.listen(port, '0.0.0.0');
 `;
 
+// The CSR extensions and the certificate-signing extensions are separate:
+// authorityKeyIdentifier is only valid when the issuer CA exists, so it lives
+// in the signing config, never in the CSR request config.
 function writeOpensslConfigs() {
   writeFileSync(
     join(tempDir, 'ca.cnf'),
@@ -331,15 +406,31 @@ function writeOpensslConfigs() {
     [
       '[req]',
       'distinguished_name = dn',
-      'req_extensions = v3_leaf',
+      'req_extensions = v3_leaf_csr',
       'prompt = no',
       '[dn]',
       'CN = spectro-self-hosted smoke leaf',
-      '[v3_leaf]',
+      '[v3_leaf_csr]',
       'basicConstraints = critical,CA:FALSE',
       'keyUsage = critical,digitalSignature,keyEncipherment',
       'extendedKeyUsage = serverAuth',
-      'subjectAltName = DNS:console.localhost,DNS:ingest.localhost,DNS:oidc-mock',
+      'subjectAltName = DNS:console.localhost,DNS:ingest.localhost,DNS:oidc-mock,IP:127.0.0.1',
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(
+    join(tempDir, 'leaf-sign.cnf'),
+    [
+      '[req]',
+      'distinguished_name = dn',
+      'prompt = no',
+      '[dn]',
+      'CN = spectro-self-hosted smoke leaf',
+      '[v3_leaf_sign]',
+      'basicConstraints = critical,CA:FALSE',
+      'keyUsage = critical,digitalSignature,keyEncipherment',
+      'extendedKeyUsage = serverAuth',
+      'subjectAltName = DNS:console.localhost,DNS:ingest.localhost,DNS:oidc-mock,IP:127.0.0.1',
       'subjectKeyIdentifier = hash',
       'authorityKeyIdentifier = keyid,issuer',
       '',
@@ -351,11 +442,22 @@ function writeOverlayCompose() {
   const overlay = [
     'services:',
     '  api:',
+    `    image: spectro-self-hosted-runtime:${projectName}`,
     '    environment:',
     '      NODE_EXTRA_CA_CERTS: /certs/ca.crt',
     '    volumes:',
     `      - ${certsDir}:/certs:ro`,
+    '  ingest:',
+    `    image: spectro-self-hosted-runtime:${projectName}`,
+    '  processor:',
+    `    image: spectro-self-hosted-runtime:${projectName}`,
+    '  migrate:',
+    `    image: spectro-self-hosted-runtime:${projectName}`,
     '  web:',
+    `    image: spectro-self-hosted-web:${projectName}`,
+    '    ports: !override',
+    `      - '127.0.0.1:${httpPort}:80'`,
+    `      - '127.0.0.1:${httpsPort}:443'`,
     '    volumes:',
     `      - ${caddyfileOverlayPath}:/etc/caddy/Caddyfile:ro`,
     `      - ${certsDir}:/certs:ro`,
@@ -364,19 +466,20 @@ function writeOverlayCompose() {
     "    command: ['node', '/mock/server.mjs']",
     '    restart: "no"',
     '    environment:',
-    "      SPECTRO_OIDC_ISSUER: 'https://oidc-mock:8443/'",
-    "      SPECTRO_OIDC_CLIENT_ID: 'smoke-client'",
+    `      SPECTRO_OIDC_ISSUER: '${OIDC_MOCK_ISSUER}'`,
+    `      SPECTRO_OIDC_CLIENT_ID: '${SMOKE_OIDC_CLIENT_ID}'`,
+    `      SPECTRO_OIDC_CLIENT_SECRET: '${SMOKE_OIDC_CLIENT_SECRET}'`,
     "      SPECTRO_OIDC_MOCK_PORT: '8443'",
     '      SPECTRO_OIDC_TLS_CERT: /certs/leaf.crt',
     '      SPECTRO_OIDC_TLS_KEY: /certs/leaf.key',
     '      NODE_EXTRA_CA_CERTS: /certs/ca.crt',
     '    ports:',
-    `      - '${oidcPort}:8443'`,
+    `      - '127.0.0.1:${oidcPort}:8443'`,
     '    volumes:',
     `      - ${mockDir}:/mock:ro`,
     `      - ${certsDir}:/certs:ro`,
     '    healthcheck:',
-    "      test: ['CMD', 'node', '-e', 'fetch(\"https://127.0.0.1:8443/.well-known/openid-configuration\").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))']",
+    "      test: ['CMD', 'node', '-e', 'fetch(\"https://oidc-mock:8443/.well-known/openid-configuration\").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))']",
     '      interval: 5s',
     '      retries: 30',
     '',
@@ -418,7 +521,7 @@ async function completeOidcLogin() {
   assert.equal(response.status, 302, 'login must redirect to the OIDC provider');
   const authorizeUrl = new URL(response.headers.location ?? '');
   assert.equal(authorizeUrl.protocol, 'https:');
-  assert.equal(authorizeUrl.host, 'oidc-mock:8443');
+  assert.equal(authorizeUrl.host, OIDC_MOCK_HOST);
   const state = authorizeUrl.searchParams.get('state');
   assert.match(state ?? '', /^[A-Za-z0-9_-]{43}$/);
   absorbCookies(jar, 'console.localhost', response.headers['set-cookie']);
@@ -443,7 +546,11 @@ async function completeOidcLogin() {
     headers: { cookie: cookieHeader(jar, 'console.localhost') },
   });
   assert.equal(response.status, 302, 'the callback must complete the login and redirect to /app');
-  assert.equal(new URL(response.headers.location ?? '').pathname, '/app');
+  // hosted-auth redirects to a relative Location (/app); resolve against the Console origin.
+  const successRedirect = new URL(response.headers.location ?? '', CONSOLE_ORIGIN);
+  assert.equal(successRedirect.origin, CONSOLE_ORIGIN);
+  assert.equal(successRedirect.pathname, '/app', 'the callback must redirect to the Console app');
+  assert.equal(successRedirect.searchParams.get('auth_error'), null, 'the login must not fail');
   const setCookie = (response.headers['set-cookie'] ?? []).join('\n');
   assert.match(setCookie, /__Host-spectro-session=/);
   assert.match(setCookie, /Secure/);
@@ -473,7 +580,7 @@ async function consoleRequest(session, method, path, body) {
     path,
     headers: {
       'content-type': 'application/json',
-      origin: 'https://console.localhost',
+      origin: CONSOLE_ORIGIN,
       cookie: session.cookie,
       'x-csrf-token': session.csrfToken,
     },
@@ -489,7 +596,7 @@ async function verifyMigrationsLedger() {
   assert.ok(expected.size > 0);
   const result = composeExec(
     'postgres',
-    'PGPASSWORD="$POSTGRES_ADMIN_PASSWORD" psql -h 127.0.0.1 -U spectro_admin -d spectro -Atc "SELECT name FROM public.control_plane_migrations ORDER BY name"',
+    'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U spectro_admin -d spectro -Atc "SELECT name FROM public.control_plane_migrations ORDER BY name"',
   );
   assert.equal(result.status, 0, `migration ledger query failed: ${result.stderr}`);
   const applied = new Set(
@@ -509,87 +616,142 @@ function psqlAs(passwordVariable, role, sql) {
   );
 }
 
-async function verifyLeastPrivilege() {
-  const apiReadKeys = psqlAs(
-    'POSTGRES_API_PASSWORD',
-    'spectro_api',
-    'SELECT count(*) FROM public.project_write_keys',
-  );
-  assert.equal(apiReadKeys.status, 0, 'spectro_api must read project_write_keys');
-  assert.match(apiReadKeys.stdout, /^\d+\s*$/m);
+function expectPostgresDenied(result, label) {
+  assert.notEqual(result.status, 0, label);
+  assert.match(result.stderr, /42501|25006/, `${label} must fail with SQLSTATE 42501 or 25006`);
+}
 
-  const apiReadLedger = psqlAs(
-    'POSTGRES_API_PASSWORD',
-    'spectro_api',
-    'SELECT count(*) FROM public.control_plane_migrations',
+async function verifyLeastPrivilege() {
+  const admin = (sql) => psqlAs('POSTGRES_PASSWORD', 'spectro_admin', sql);
+
+  const apiReadKeys = admin(
+    "SELECT has_table_privilege('spectro_api', 'public.project_write_keys', 'SELECT')",
   );
-  assert.notEqual(
-    apiReadLedger.status,
-    0,
+  assert.equal(apiReadKeys.status, 0);
+  assert.equal(
+    apiReadKeys.stdout.trim(),
+    't',
+    'spectro_api must hold SELECT on project_write_keys',
+  );
+
+  const apiReadLedger = admin(
+    "SELECT has_table_privilege('spectro_api', 'public.control_plane_migrations', 'SELECT')",
+  );
+  assert.equal(apiReadLedger.status, 0);
+  assert.equal(
+    apiReadLedger.stdout.trim(),
+    'f',
+    'spectro_api must not hold SELECT on control_plane_migrations',
+  );
+
+  const ingestReadKeys = admin(
+    "SELECT has_table_privilege('spectro_ingest', 'public.project_write_keys', 'SELECT')",
+  );
+  assert.equal(ingestReadKeys.status, 0);
+  assert.equal(
+    ingestReadKeys.stdout.trim(),
+    't',
+    'spectro_ingest must hold SELECT on project_write_keys',
+  );
+
+  const ingestInsertKeys = admin(
+    "SELECT has_table_privilege('spectro_ingest', 'public.project_write_keys', 'INSERT')",
+  );
+  assert.equal(ingestInsertKeys.status, 0);
+  assert.equal(
+    ingestInsertKeys.stdout.trim(),
+    'f',
+    'spectro_ingest must not hold INSERT on project_write_keys',
+  );
+
+  const ingestReadOnly = psqlAs(
+    'POSTGRES_INGEST_PASSWORD',
+    'spectro_ingest',
+    'SHOW default_transaction_read_only',
+  );
+  assert.equal(ingestReadOnly.status, 0);
+  assert.equal(ingestReadOnly.stdout.trim(), 'on', 'spectro_ingest transactions must be read-only');
+
+  expectPostgresDenied(
+    psqlAs(
+      'POSTGRES_API_PASSWORD',
+      'spectro_api',
+      'SELECT count(*) FROM public.control_plane_migrations',
+    ),
     'spectro_api must not read public.control_plane_migrations',
   );
-
-  const apiCreateTable = psqlAs(
-    'POSTGRES_API_PASSWORD',
-    'spectro_api',
-    'CREATE TABLE public.smoke_least_privilege (id int)',
+  expectPostgresDenied(
+    psqlAs(
+      'POSTGRES_API_PASSWORD',
+      'spectro_api',
+      'CREATE TABLE public.smoke_least_privilege (id int)',
+    ),
+    'spectro_api must not create tables',
   );
-  assert.notEqual(apiCreateTable.status, 0, 'spectro_api must not create tables');
-
-  const ingestReadKeys = psqlAs(
-    'POSTGRES_INGEST_PASSWORD',
-    'spectro_ingest',
-    'SELECT count(*) FROM public.project_write_keys',
+  expectPostgresDenied(
+    psqlAs(
+      'POSTGRES_INGEST_PASSWORD',
+      'spectro_ingest',
+      'INSERT INTO public.project_write_keys SELECT * FROM public.project_write_keys',
+    ),
+    'spectro_ingest must not write project_write_keys',
   );
-  assert.equal(ingestReadKeys.status, 0, 'spectro_ingest must read project_write_keys');
-
-  const ingestInsertKeys = psqlAs(
-    'POSTGRES_INGEST_PASSWORD',
-    'spectro_ingest',
-    "INSERT INTO public.project_write_keys (id) VALUES ('smoke_key')",
-  );
-  assert.notEqual(ingestInsertKeys.status, 0, 'spectro_ingest must not write project_write_keys');
-
-  const ingestReadLedger = psqlAs(
-    'POSTGRES_INGEST_PASSWORD',
-    'spectro_ingest',
-    'SELECT count(*) FROM public.control_plane_migrations',
-  );
-  assert.notEqual(
-    ingestReadLedger.status,
-    0,
+  expectPostgresDenied(
+    psqlAs(
+      'POSTGRES_INGEST_PASSWORD',
+      'spectro_ingest',
+      'SELECT count(*) FROM public.control_plane_migrations',
+    ),
     'spectro_ingest must not read public.control_plane_migrations',
   );
   log('PostgreSQL least-privilege boundaries hold');
 }
 
 async function verifyClickHouseLeastPrivilege() {
-  const clickhouseQuery = (passwordVariable, user, query) =>
+  const adminQuery = (query) =>
+    composeExec(
+      'clickhouse',
+      `clickhouse-client -u spectro_admin --password "$CLICKHOUSE_PASSWORD" -q "${query}"`,
+    );
+  const userQuery = (passwordVariable, user, query) =>
     composeExec(
       'clickhouse',
       `clickhouse-client -u ${user} --password "$${passwordVariable}" -q "${query}"`,
     );
 
-  const apiSelect = clickhouseQuery(
+  const apiSelect = userQuery(
     'CLICKHOUSE_API_PASSWORD',
     'spectro_api',
     'SELECT count() FROM spectro.events_v1',
   );
   assert.equal(apiSelect.status, 0, 'spectro_api must select from events_v1');
 
-  const apiInsert = clickhouseQuery(
+  const apiGrants = adminQuery('SHOW GRANTS FOR spectro_api');
+  assert.equal(apiGrants.status, 0, `SHOW GRANTS FOR spectro_api failed: ${apiGrants.stderr}`);
+  assert.match(apiGrants.stdout, /GRANT SELECT ON spectro\.events_v1/);
+  assert.doesNotMatch(apiGrants.stdout, /INSERT/);
+
+  const processorGrants = adminQuery('SHOW GRANTS FOR spectro_processor');
+  assert.equal(
+    processorGrants.status,
+    0,
+    `SHOW GRANTS FOR spectro_processor failed: ${processorGrants.stderr}`,
+  );
+  assert.match(processorGrants.stdout, /GRANT INSERT, SELECT ON spectro\.events_v1/);
+  assert.match(processorGrants.stdout, /SELECT ON spectro\.events_v1/);
+
+  // A zero-row INSERT still requires the INSERT grant: expect ACCESS_DENIED.
+  const apiInsert = userQuery(
     'CLICKHOUSE_API_PASSWORD',
     'spectro_api',
-    'INSERT INTO spectro.events_v1 SELECT * FROM spectro.events_v1',
+    'INSERT INTO spectro.events_v1 SELECT * FROM spectro.events_v1 WHERE 1 = 0',
   );
   assert.notEqual(apiInsert.status, 0, 'spectro_api must not insert into events_v1');
-
-  const processorInsert = clickhouseQuery(
-    'CLICKHOUSE_PROCESSOR_PASSWORD',
-    'spectro_processor',
-    'INSERT INTO spectro.events_v1 SELECT * FROM spectro.events_v1',
+  assert.match(
+    apiInsert.stderr,
+    /ACCESS_DENIED/,
+    'spectro_api INSERT must fail with ACCESS_DENIED',
   );
-  assert.equal(processorInsert.status, 0, 'spectro_processor must insert into events_v1');
   log('ClickHouse least-privilege boundaries hold');
 }
 
@@ -605,7 +767,11 @@ async function pollForEvent(session, projectId, environment, eventId, eventName)
       path: `/v1/projects/${projectId}/events?environment=${encodeURIComponent(environment)}&from=${from}&to=${to}&type=custom&name=${encodeURIComponent(eventName)}&limit=50`,
       headers: { cookie: session.cookie },
     });
-    assert.equal(response.status, 200, `event query failed: ${response.body}`);
+    assert.equal(
+      response.status,
+      200,
+      `event query failed: ${errorSummary(response.body, response.status)}`,
+    );
     const page = JSON.parse(response.body);
     const match = (page.data ?? []).find(
       (item) => item.event?.id === eventId && item.event?.name === eventName,
@@ -622,9 +788,20 @@ function teardown() {
     fail('refusing to tear down a project that does not match the smoke prefix');
   }
   log('tearing down the temporary smoke project');
-  spawnSync('docker', composeArgs(['down', '--volumes', '--remove-orphans', '--timeout', '30']), {
-    stdio: 'inherit',
-  });
+  const down = spawnSync(
+    'docker',
+    composeArgs(['down', '--volumes', '--remove-orphans', '--timeout', '30']),
+    { stdio: 'inherit', env: isolatedDockerEnv() },
+  );
+  if (down.status !== 0) {
+    process.stderr.write(
+      '[smoke] WARNING: teardown failed; the temporary project and its files were preserved.\n' +
+        `[smoke]   clean up manually with:\n` +
+        `[smoke]   docker compose --project-name ${projectName} --file ${baseCompose} --file ${overlayPath} --env-file ${envPath} down --volumes --remove-orphans\n` +
+        `[smoke]   then remove the temp directory: ${tempDir}\n`,
+    );
+    return;
+  }
   rmSync(tempDir, { recursive: true, force: true });
 }
 
@@ -636,7 +813,7 @@ async function main() {
     [httpPort, httpsPort, oidcPort] = await Promise.all([freePort(), freePort(), freePort()]);
     log(`ephemeral ports: http=${httpPort} https=${httpsPort} oidc-mock=${oidcPort}`);
 
-    run('generating a fresh .env via infra/self-hosted/prepare.mjs', process.execPath, [
+    await run('generating a fresh .env via infra/self-hosted/prepare.mjs', process.execPath, [
       prepareScript,
       '--output',
       envPath,
@@ -645,9 +822,9 @@ async function main() {
       '--ingest-host',
       'ingest.localhost',
       '--oidc-issuer',
-      'https://oidc-mock:8443/',
+      OIDC_MOCK_ISSUER,
       '--oidc-client-id',
-      'smoke-client',
+      SMOKE_OIDC_CLIENT_ID,
     ]);
     const generatedEnv = readFileSync(envPath, 'utf8');
     assert.match(generatedEnv, /SPECTRO_OIDC_CLIENT_SECRET=\n/);
@@ -658,14 +835,14 @@ async function main() {
         generatedEnv.trimEnd(),
         `CADDY_HTTP_PORT=${httpPort}`,
         `CADDY_HTTPS_PORT=${httpsPort}`,
-        'SPECTRO_OIDC_CLIENT_SECRET=smoke-secret',
+        `SPECTRO_OIDC_CLIENT_SECRET=${SMOKE_OIDC_CLIENT_SECRET}`,
         '',
       ].join('\n'),
       { mode: 0o600 },
     );
 
     writeOpensslConfigs();
-    run('generating the smoke CA', 'openssl', [
+    await run('generating the smoke CA', 'openssl', [
       'req',
       '-x509',
       '-newkey',
@@ -680,7 +857,7 @@ async function main() {
       '-config',
       join(tempDir, 'ca.cnf'),
     ]);
-    run('generating the leaf certificate request', 'openssl', [
+    await run('generating the leaf certificate request', 'openssl', [
       'req',
       '-newkey',
       'rsa:3072',
@@ -692,7 +869,7 @@ async function main() {
       '-config',
       join(tempDir, 'leaf.cnf'),
     ]);
-    run('signing the leaf certificate', 'openssl', [
+    await run('signing the leaf certificate', 'openssl', [
       'x509',
       '-req',
       '-in',
@@ -707,16 +884,16 @@ async function main() {
       '-days',
       '2',
       '-extfile',
-      join(tempDir, 'leaf.cnf'),
+      join(tempDir, 'leaf-sign.cnf'),
       '-extensions',
-      'v3_leaf',
+      'v3_leaf_sign',
     ]);
     assert.ok(existsSync(join(certsDir, 'leaf.crt')));
 
     writeFileSync(join(mockDir, 'server.mjs'), MOCK_SERVER_SOURCE);
     writeOverlayCompose();
 
-    run('validating the base compose file alone with docker compose config --quiet', 'docker', [
+    await runDocker('validating the base compose file alone with docker compose config --quiet', [
       'compose',
       '--env-file',
       envPath,
@@ -725,20 +902,18 @@ async function main() {
       'config',
       '--quiet',
     ]);
-    run(
+    await runDocker(
       'validating the base compose file with the smoke overlay',
-      'docker',
       composeArgs(['config', '--quiet']),
     );
 
-    run('building the self-hosted images', 'docker', composeArgs(['build']), {
+    await runDocker('building the self-hosted images', composeArgs(['build']), {
       stdio: 'inherit',
       timeout: 1_200_000,
     });
-    run(
+    await runDocker(
       'starting the isolated smoke stack',
-      'docker',
-      [...composeArgs(['up', '-d', '--wait', '--wait-timeout', '900'])],
+      composeArgs(['up', '-d', '--wait', '--wait-timeout', '900']),
       { stdio: 'inherit', timeout: 1_000_000 },
     );
 
@@ -756,7 +931,11 @@ async function main() {
     const organization = await consoleRequest(session, 'POST', '/v1/organizations', {
       name: 'Smoke Org',
     });
-    assert.equal(organization.status, 201, `organization creation failed: ${organization.body}`);
+    assert.equal(
+      organization.status,
+      201,
+      `organization creation failed: ${errorSummary(organization.body, organization.status)}`,
+    );
     const organizationId = organization.json.id;
     assert.match(organizationId, /^org_[A-Za-z0-9_-]{1,120}$/);
 
@@ -766,7 +945,11 @@ async function main() {
       `/v1/organizations/${organizationId}/projects`,
       { name: 'Smoke Project', environments: ['production'] },
     );
-    assert.equal(project.status, 201, `project creation failed: ${project.body}`);
+    assert.equal(
+      project.status,
+      201,
+      `project creation failed: ${errorSummary(project.body, project.status)}`,
+    );
     const projectId = project.json.id;
     assert.match(projectId, /^prj_[A-Za-z0-9_-]{1,120}$/);
 
@@ -776,7 +959,11 @@ async function main() {
       `/v1/projects/${projectId}/environments/production/write-keys`,
       { environment: 'production', label: 'Smoke key', allowedOrigins: [] },
     );
-    assert.equal(writeKey.status, 201, `write key creation failed: ${writeKey.body}`);
+    assert.equal(
+      writeKey.status,
+      201,
+      `write key creation failed: ${errorSummary(writeKey.body, writeKey.status)}`,
+    );
     assert.match(writeKey.json.key, /^spk_[A-Za-z0-9_-]{43}$/);
     log(`provisioned organization ${organizationId}, project ${projectId}, and a scoped write key`);
 
@@ -822,7 +1009,11 @@ async function main() {
       },
       body: JSON.stringify(envelope),
     });
-    assert.equal(admitted.status, 202, `envelope admission failed: ${admitted.body}`);
+    assert.equal(
+      admitted.status,
+      202,
+      `envelope admission failed: ${errorSummary(admitted.body, admitted.status)}`,
+    );
     assert.equal(JSON.parse(admitted.body).accepted, 1);
     log('envelope admitted with 202');
 
@@ -839,7 +1030,7 @@ async function main() {
 
 main().catch((error) => {
   process.stderr.write(
-    `[smoke] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
+    `[smoke] ${redact(error instanceof Error ? (error.stack ?? error.message) : String(error))}\n`,
   );
   process.exitCode = 1;
 });

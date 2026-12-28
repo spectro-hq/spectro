@@ -25,9 +25,12 @@ const STAGING_HOST_PATTERN =
 const ADR_067_ACTIVATION_PATTERN =
   /SPECTRO_QUOTA_ADMISSION_MODE|SPECTRO_EVENT_ADMISSION_MODE|SPECTRO_RETENTION_MODE|SPECTRO_SELF_SERVE_MODE|SPECTRO_QUOTA_KMS_|SPECTRO_QUOTA_S3_|SPECTRO_QUOTA_AWS_/;
 
+// Private generated .env files are never read by scans: an operator .env
+// contains secrets and must not be opened or leaked through test failures.
 function collectFiles(directory, extensions) {
   const results = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.name === '.env' || entry.name.endsWith('.env')) continue;
     const fullPath = join(directory, entry.name);
     if (entry.isDirectory()) {
       results.push(...collectFiles(fullPath, extensions));
@@ -86,6 +89,12 @@ test('ADR-068 and ADR-069 are Proposed and indexed in the ADR summary', () => {
   assert.match(adr068, /Apache-2\.0/);
   assert.match(adr068, /Owner Legal Sign-Off Checklist/);
   assert.match(adr068, /NO root `LICENSE` exists today/);
+  assert.match(adr068, /second anniversary/);
+  assert.match(adr068, /fourth anniversary/);
+  assert.match(adr068, /substantial set of the software's features or functionality/);
+  assert.match(adr068, /GitLab CE is MIT-licensed/);
+  assert.doesNotMatch(adr068, /GitLab CE is (?:an |the )AGPL/);
+  assert.match(adr068, /registered SPDX identifier/);
 
   const adr069 = readFileSync(
     join(root, 'docs/adr/ADR-069_SINGLE_HOST_SELF_HOSTED_COMMUNITY_PROFILE.md'),
@@ -101,6 +110,7 @@ test('ADR-068 and ADR-069 are Proposed and indexed in the ADR summary', () => {
   assert.match(adr069, /2 vCPU/);
   assert.match(adr069, /4 vCPU/);
   assert.match(adr069, /never `down --volumes`|never part of an upgrade or rollback/);
+  assert.match(adr069, /client_secret_post/);
 
   const index = readFileSync(join(root, 'docs/adr/SPECTRO_ADR_V1.md'), 'utf8');
   assert.match(index, /\| ADR-068 \| Proposed — awaiting human maintainer written legal approval/);
@@ -123,8 +133,7 @@ test('self-hosted preparation protects credentials, validates inputs, and refuse
       encoding: 'utf8',
       stdio: 'pipe',
     });
-
-  const first = runPrepare([
+  const validArgs = [
     '--console-host',
     'a.example.com',
     '--ingest-host',
@@ -133,7 +142,9 @@ test('self-hosted preparation protects credentials, validates inputs, and refuse
     'https://id.example.com/',
     '--oidc-client-id',
     'smoke-client',
-  ]);
+  ];
+
+  const first = runPrepare(validArgs);
   const before = readFileSync(output, 'utf8');
   assert.equal(statSync(output).mode & 0o777, 0o600);
   const credentials = [...before.matchAll(/(?:PASSWORD|CSRF_SECRET)=(s[a-f0-9]{64})/g)];
@@ -153,25 +164,101 @@ test('self-hosted preparation protects credentials, validates inputs, and refuse
   assert.ok(!first.includes(alertKey));
   assert.ok(!STAGING_HOST_PATTERN.test(before) && !STAGING_HOST_PATTERN.test(first));
 
-  throwsWith(() => runPrepare([]), 'Refusing to overwrite');
+  throwsWith(() => runPrepare(validArgs), 'Refusing to overwrite');
   assert.equal(readFileSync(output, 'utf8'), before);
 
-  throwsWith(() => runPrepare(['--console-host', 'bad host.example.com']), 'bare hostname');
-  throwsWith(() => runPrepare(['--console-host', 'https://x.example.com']), 'bare hostname');
-  throwsWith(() => runPrepare(['--ingest-host', 'x.example.com:8443']), 'bare hostname');
-  throwsWith(() => runPrepare(['--oidc-issuer', 'http://id.example.com/']), 'must use HTTPS');
+  const withHosts = (
+    hostArgs,
+    oidcArgs = ['--oidc-issuer', 'https://id.example.com/', '--oidc-client-id', 'smoke-client'],
+  ) => [...hostArgs, ...oidcArgs];
+  const withIssuer = (issuer) =>
+    withHosts(
+      ['--console-host', 'a.example.com', '--ingest-host', 'b.example.com'],
+      ['--oidc-issuer', issuer, '--oidc-client-id', 'smoke-client'],
+    );
+  const withClientId = (clientId) =>
+    withHosts(
+      ['--console-host', 'a.example.com', '--ingest-host', 'b.example.com'],
+      ['--oidc-issuer', 'https://id.example.com/', '--oidc-client-id', clientId],
+    );
+
   throwsWith(
-    () => runPrepare(['--oidc-issuer', 'https://id.example.com/?q=1']),
+    () =>
+      runPrepare(
+        withHosts(['--console-host', 'bad host.example.com', '--ingest-host', 'b.example.com']),
+      ),
+    'bare hostname',
+  );
+  throwsWith(
+    () =>
+      runPrepare(
+        withHosts(['--console-host', 'https://x.example.com', '--ingest-host', 'b.example.com']),
+      ),
+    'bare hostname',
+  );
+  throwsWith(
+    () =>
+      runPrepare(
+        withHosts(['--console-host', 'a.example.com', '--ingest-host', 'x.example.com:8443']),
+      ),
+    'bare hostname',
+  );
+  throwsWith(
+    () =>
+      runPrepare(withHosts(['--console-host', 'a.example.com', '--ingest-host', 'a.example.com'])),
+    'different hostnames',
+  );
+  throwsWith(() => runPrepare(withIssuer('http://id.example.com/')), 'must use HTTPS');
+  throwsWith(
+    () => runPrepare(withIssuer('https://id.example.com/?q=1')),
     'query string or fragment',
   );
   throwsWith(
-    () => runPrepare(['--oidc-issuer', 'https://user:pass@id.example.com/']),
+    () => runPrepare(withIssuer('https://user:pass@id.example.com/')),
     'embedded credentials',
   );
   throwsWith(
-    () => runPrepare(['--oidc-issuer', 'https://id.example.com/#frag']),
+    () => runPrepare(withIssuer('https://id.example.com/#frag')),
     'query string or fragment',
   );
+  throwsWith(() => runPrepare(withIssuer('')), 'absolute HTTPS URL');
+  throwsWith(() => runPrepare(withClientId('')), 'must not be empty');
+  throwsWith(() => runPrepare(withClientId('bad id')), 'client-id');
+  throwsWith(() => runPrepare(withClientId('bad$id')), 'client-id');
+  throwsWith(() => runPrepare(withClientId('bad#id')), 'client-id');
+  throwsWith(() => runPrepare(withClientId('bad"id')), 'client-id');
+  throwsWith(() => runPrepare(withClientId('bad\nid')), 'client-id');
+
+  // Invalid raw inputs are never echoed back in error messages.
+  try {
+    runPrepare(withClientId('secret$fragment'));
+    assert.fail('invalid client id must be rejected');
+  } catch (error) {
+    assert.ok(!String(error.stderr ?? error).includes('secret$fragment'));
+  }
+
+  // Hostnames are canonicalized to lowercase and the issuer is normalized.
+  const secondOutput = join(directory, 'second.env');
+  execFileSync(
+    process.execPath,
+    [
+      prepareScript,
+      '--output',
+      secondOutput,
+      '--console-host',
+      'CONSOLE.Example.COM',
+      '--ingest-host',
+      'ingest.example.com',
+      '--oidc-issuer',
+      'https://id.example.com',
+      '--oidc-client-id',
+      'smoke-client',
+    ],
+    { stdio: 'pipe' },
+  );
+  const second = readFileSync(secondOutput, 'utf8');
+  assert.match(second, /CONSOLE_HOST=console\.example\.com\n/);
+  assert.match(second, /SPECTRO_OIDC_ISSUER=https:\/\/id\.example\.com\/\n/);
 
   const help = execFileSync(process.execPath, [prepareScript, '--help'], { encoding: 'utf8' });
   assert.match(help, /--console-host/);
@@ -222,6 +309,11 @@ test('self-hosted compose keeps a private data plane and a default-off ADR-067 p
   assert.match(compose, /dockerfile: infra\/self-hosted\/Dockerfile/);
   assert.match(compose, /SPECTRO_OIDC_ISSUER: \$\{SPECTRO_OIDC_ISSUER:\?\}/);
   assert.match(compose, /SPECTRO_OIDC_CLIENT_ID: \$\{SPECTRO_OIDC_CLIENT_ID:\?\}/);
+
+  // Host-side admin variables are mapped into the containers' standard
+  // credential variables; scripts must use the container-side names.
+  assert.match(blocks.get('postgres'), /POSTGRES_PASSWORD: \$\{POSTGRES_ADMIN_PASSWORD:\?\}/);
+  assert.match(blocks.get('clickhouse'), /CLICKHOUSE_PASSWORD: \$\{CLICKHOUSE_ADMIN_PASSWORD:\?\}/);
 });
 
 test('self-hosted infra files carry no staging hosts and no ClickHouse retention keyword in SQL or shell', () => {
@@ -268,6 +360,8 @@ test('self-hosted bootstrap, grant, ClickHouse, and NATS files keep the hardened
   assert.match(clickhouseInit, /GRANT SELECT ON spectro\.events_v1 TO spectro_api/);
   assert.match(clickhouseInit, /GRANT INSERT, SELECT ON spectro\.events_v1 TO spectro_processor/);
   assert.doesNotMatch(clickhouseInit, /GRANT ALL/);
+  assert.match(clickhouseInit, /\[ "\$\{#value\}" -eq 65 \]/);
+  assert.match(clickhouseInit, /\*\[!0-9a-f\]\* \| ''\)/);
 
   const natsConf = readFileSync(join(selfHostedDirectory, 'nats.conf'), 'utf8');
   assert.match(natsConf, /max_payload: 1052672/);
@@ -276,9 +370,46 @@ test('self-hosted bootstrap, grant, ClickHouse, and NATS files keep the hardened
   assert.match(natsConf, /user: jetstream_admin/);
 });
 
-test('self-hosted compose validates with docker compose config --quiet when docker is available', () => {
+test('backup and smoke use the container-side credential variable names', () => {
+  const backup = readFileSync(backupScript, 'utf8');
+  assert.match(
+    backup,
+    /\$POSTGRES_PASSWORD\b/,
+    'backup.sh must use the container-side POSTGRES_PASSWORD',
+  );
+  assert.match(
+    backup,
+    /\$CLICKHOUSE_PASSWORD\b/,
+    'backup.sh must use the container-side CLICKHOUSE_PASSWORD',
+  );
+  assert.doesNotMatch(
+    backup,
+    /\$POSTGRES_ADMIN_PASSWORD\b|\$CLICKHOUSE_ADMIN_PASSWORD\b/,
+    'backup.sh must not reference host-side-only admin variables inside containers',
+  );
+
+  const smoke = readFileSync(smokeScript, 'utf8');
+  assert.match(
+    smoke,
+    /\$POSTGRES_PASSWORD\b/,
+    'smoke must use the container-side POSTGRES_PASSWORD',
+  );
+  assert.match(
+    smoke,
+    /\$CLICKHOUSE_PASSWORD\b/,
+    'smoke must use the container-side CLICKHOUSE_PASSWORD',
+  );
+  assert.doesNotMatch(
+    smoke,
+    /\$POSTGRES_ADMIN_PASSWORD\b|\$CLICKHOUSE_ADMIN_PASSWORD\b/,
+    'smoke must not reference host-side-only admin variables inside containers',
+  );
+});
+
+test('self-hosted compose validates with docker compose config --quiet when docker is available', (t) => {
   if (spawnSync('docker', ['--version'], { encoding: 'utf8' }).status !== 0) {
-    return; // Optional guard: docker CLI not present on this machine.
+    t.skip('docker CLI not available on this machine');
+    return;
   }
   const directory = mkdtempSync(join(tmpdir(), 'spectro-self-hosted-config-'));
   const envPath = join(directory, '.env');
@@ -307,7 +438,7 @@ test('self-hosted compose validates with docker compose config --quiet when dock
   );
 });
 
-test('self-hosted backup script is executable, parses, and never removes volumes', () => {
+test('self-hosted backup script is executable, parses, rejects in-repo outputs, and never removes volumes', () => {
   assert.ok((statSync(backupScript).mode & 0o111) !== 0, 'backup.sh must be executable');
   const backup = readFileSync(backupScript, 'utf8');
   assert.match(backup, /umask 077/);
@@ -317,7 +448,11 @@ test('self-hosted backup script is executable, parses, and never removes volumes
   assert.match(backup, /events\.native/);
   assert.match(backup, /MANIFEST\.txt/);
   assert.match(backup, /SHA256SUMS/);
-  assert.match(backup, /chmod 0700/);
+  assert.match(backup, /mkdir -m 700/);
+  assert.match(backup, /openssl rand -hex 4/);
+  assert.match(backup, /SHOW CREATE TABLE spectro\.events_v1/);
+  assert.match(backup, /CREATE DATABASE IF NOT EXISTS spectro/);
+  assert.match(backup, /XDG_DATA_HOME/);
   assert.doesNotMatch(backup, /down\s+--volumes/, 'backup.sh must never remove volumes');
   assert.doesNotMatch(backup, /\bTTL\b/i);
   assert.equal(spawnSync('bash', ['-n', backupScript], { encoding: 'utf8' }).status, 0);
@@ -325,9 +460,19 @@ test('self-hosted backup script is executable, parses, and never removes volumes
   assert.match(help, /--output-dir/);
   assert.match(help, /--project/);
   assert.match(help, /--compose-file/);
+
+  const rejected = spawnSync('bash', [backupScript, '--output-dir', join(root, 'backups')], {
+    encoding: 'utf8',
+  });
+  assert.notEqual(rejected.status, 0, 'backup.sh must reject an in-repo output directory');
+  assert.match(
+    String(rejected.stderr),
+    /refusing to write backups inside the repository/,
+    'the rejection must name the repository build-context hazard',
+  );
 });
 
-test('self-hosted smoke script parses and scopes teardown to its own project', () => {
+test('self-hosted smoke script parses, isolates itself, and scopes teardown to its own project', () => {
   assert.equal(
     spawnSync(process.execPath, ['--check', smokeScript], { encoding: 'utf8' }).status,
     0,
@@ -339,6 +484,41 @@ test('self-hosted smoke script parses and scopes teardown to its own project', (
   assert.match(smoke, /\.well-known\/openid-configuration/);
   assert.match(smoke, /__Host-spectro-session/);
   assert.match(smoke, /x-spectro-key/);
+
+  // Certificate generation: directories exist before openssl runs, CSR
+  // extensions are separate from certificate-signing extensions, and the
+  // leaf SAN covers the health-check hostname and loopback IP.
+  assert.match(smoke, /mkdirSync\(certsDir, \{ recursive: true \}\)/);
+  assert.match(smoke, /mkdirSync\(mockDir, \{ recursive: true \}\)/);
+  assert.match(smoke, /leaf-sign\.cnf/);
+  assert.match(smoke, /req_extensions = v3_leaf_csr/);
+  assert.match(smoke, /IP:127\.0\.0\.1/);
+  assert.match(smoke, /https:\/\/oidc-mock:8443\/\.well-known\/openid-configuration/);
+  assert.doesNotMatch(smoke, /https:\/\/127\.0\.0\.1:8443\/\.well-known\/openid-configuration/);
+
+  // Isolation: project-scoped image tags, loopback-only host ports with
+  // !override, and a minimal allowlisted interpolation environment.
+  assert.match(smoke, /image: spectro-self-hosted-runtime:\$\{projectName\}/);
+  assert.match(smoke, /image: spectro-self-hosted-web:\$\{projectName\}/);
+  assert.match(smoke, /ports: !override/);
+  assert.match(smoke, /127\.0\.0\.1:\$\{httpPort\}:80/);
+  assert.match(smoke, /127\.0\.0\.1:\$\{httpsPort\}:443/);
+  assert.match(smoke, /127\.0\.0\.1:\$\{oidcPort\}:8443/);
+  assert.match(smoke, /function isolatedDockerEnv\(\)/);
+  assert.match(smoke, /name\.startsWith\('DOCKER_'\)/);
+
+  // The mock provider validates the client secret and PKCE S256, and the
+  // login assertion resolves the relative Location against the Console origin.
+  assert.match(smoke, /submittedClientSecret/);
+  assert.match(smoke, /clientSecret/);
+  assert.match(smoke, /codeChallenge/);
+  assert.match(smoke, /new URL\(response\.headers\.location \?\? '', CONSOLE_ORIGIN\)/);
+
+  // Diagnostics redact secrets and teardown preserves recovery info on failure.
+  assert.match(smoke, /function redact\(/);
+  assert.match(smoke, /teardown failed/);
+  assert.match(smoke, /rmSync\(tempDir/);
+
   // The smoke script may name staging hosts only inside its own defensive
   // assertion that the generated .env never contains them.
   const smokeWithoutEnvGuards = smoke
