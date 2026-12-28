@@ -1,5 +1,5 @@
 import { createClient } from '@clickhouse/client';
-import { connect } from '@nats-io/transport-node';
+import { connect, type NatsConnection } from '@nats-io/transport-node';
 import postgres from 'postgres';
 
 import {
@@ -94,6 +94,8 @@ const alertWorker =
     : undefined;
 
 let eventAdmissionSql: ReturnType<typeof postgres> | undefined;
+let connection: NatsConnection | undefined;
+let drained = false;
 
 try {
   const managedCustody = eventAdmissionConfig.enabled
@@ -113,7 +115,7 @@ try {
       ? new PostgresEventAdmissionRepository(eventAdmissionSql, managedCustody)
       : undefined;
 
-  const connection = await connect({
+  connection = await connect({
     servers: natsServers,
     name: 'spectro-processor',
     ...(process.env.SPECTRO_NATS_USER === undefined ? {} : { user: process.env.SPECTRO_NATS_USER }),
@@ -157,13 +159,18 @@ try {
   });
 
   await connection.drain();
+  drained = true;
 } catch (error) {
+  if (connection !== undefined && !drained) {
+    await connection.close().catch(() => undefined);
+  }
   process.stderr.write(
     `spectro-processor failed: ${error instanceof Error ? error.message : 'unknown error'}\n`,
   );
   process.exitCode = 1;
 } finally {
-  await Promise.all([
+  await Promise.allSettled([
+    !drained ? connection?.close() : undefined,
     clickhouse.close(),
     controlPlaneSql?.end(),
     eventAdmissionSql?.end(),

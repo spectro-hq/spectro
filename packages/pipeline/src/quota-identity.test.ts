@@ -231,4 +231,69 @@ describe('quota canonical JSON and submission identity', () => {
       await custody.verifyMac(1, encodeEventDigestBytes(first), original.eventDigests[ID_A]!['1']!),
     ).toBe(true);
   });
+
+  it('stops starting new MAC calls on first error and settles running workers before rejecting (P2-6)', async () => {
+    const events = Array.from({ length: 8 }, (_unused, index) =>
+      event(
+        `019c0000-0000-7000-8000-${(index + 1).toString(16).padStart(12, '0')}`,
+        'prj_alpha',
+        'production',
+        `bounded-${String(index)}`,
+      ),
+    );
+    let callsStarted = 0;
+    let activeCalls = 0;
+    let settledBeforeReject = false;
+
+    const flakyCustody = {
+      target: custody.target,
+      currentVersion: async () => 1,
+      availableVersions: async () => [1],
+      verifyMac: async () => true,
+      computeMac: async (_version: number, bytes: Uint8Array) => {
+        callsStarted += 1;
+        activeCalls += 1;
+        const callIndex = callsStarted;
+        try {
+          if (callIndex === 2) {
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, 10);
+            });
+            throw new Error('simulated mac failure');
+          }
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 40);
+          });
+          return custody.computeMac(1, bytes);
+        } finally {
+          activeCalls -= 1;
+        }
+      },
+    };
+
+    const rejection = createQuotaSubmissionIdentity(
+      flakyCustody,
+      {
+        projectId: 'prj_alpha',
+        environment: 'production',
+        envelope: envelope(events),
+      },
+      { maxConcurrency: 2 },
+    ).then(
+      () => {
+        throw new Error('expected rejection');
+      },
+      (error: unknown) => {
+        settledBeforeReject = activeCalls === 0;
+        return error;
+      },
+    );
+
+    const err = await rejection;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe('simulated mac failure');
+    expect(settledBeforeReject).toBe(true);
+    // 1 batch call + 2 concurrent event calls; remaining 6 events must not start after call #2 fails.
+    expect(callsStarted).toBe(3);
+  });
 });

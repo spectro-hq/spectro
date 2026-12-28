@@ -37,8 +37,11 @@ physical deletion, and self-serve signup are **not** authorized by PR 6.
   `verifyQuotaReserverPrivileges()` queries PostgreSQL directly and fails closed
   if the connected session is a superuser, holds `spectro_quota_owner`
   membership (`USAGE`/`SET`), lacks `EXECUTE` on `quota.admit`,
-  `quota.finish_attempt`, or `quota.get_policy_metadata`, or can invoke
-  `quota.operator_release` / write directly to `quota.admission_reservations`.
+  `quota.admit_checked`, `quota.finish_attempt`, or `quota.get_policy_metadata`,
+  or holds schema `CREATE`, forbidden `quota.*` function privileges
+  (`reconcile_ack`, `operator_release`, `resolve_event_admissions`, etc.), or
+  direct write privileges (`INSERT`/`UPDATE`/`DELETE`/`TRUNCATE`) on any table
+  in schema `quota`.
 - Timing overrides (optional when `enabled`): `SPECTRO_QUOTA_LEASE_MS`
   (default `60000`, range `50..300000`), `SPECTRO_QUOTA_PUBLISH_TIMEOUT_MS`
   (default `15000`), and `SPECTRO_QUOTA_LEASE_SAFETY_MARGIN_MS` (default
@@ -65,15 +68,19 @@ Before listening, `apps/ingest/src/server.ts` runs `verifyStartup()` against
 every configured KMS key version's known-answer HMAC check, verifies the S3
 bucket has Object Lock enabled, verifies PostgreSQL runtime privileges, and
 verifies `max_payload` / stream `max_msg_size` >= `1052672` bytes (use
-`infra/staging/upgrade-jetstream-max-msg-size.mjs` with admin NATS credentials
-to upgrade pre-existing streams). During live admission,
+`infra/staging/upgrade-jetstream-max-msg-size.mjs` or
+`node packages/pipeline/dist/upgrade-jetstream.js` with `jetstream_admin` NATS
+credentials to upgrade pre-existing streams). During live admission,
 `FencedQuotaAdmissionCoordinator` checks `quota.get_policy_metadata` against the
-cross-version maximum `COMPLIANCE`-locked S3 policy-revision floor (via
-`ListObjectVersions`, failing closed on delete markers, stale DB revisions,
-missing floors, S3 outages, or `current_digest_version` mismatches) with bounded
-per-project concurrency gating. Arbitrary inputs are SHA-256 pre-hashed with a
-domain separator before KMS `GenerateMac`/`VerifyMac` so raw payloads never
-leave the service boundary.
+cross-version maximum `COMPLIANCE`-locked S3 policy-revision floor on every
+request by default (`policyFloorCacheTtlMs = 0`, via `ListObjectVersions`,
+failing closed on delete markers, unverifiable/tampered historical versions,
+stale DB revisions, missing floors, S3 outages, or `current_digest_version`
+mismatches), and executes atomic `quota.admit_checked` under `FOR SHARE` to
+eliminate TOCTOU drift between metadata verification and reservation, with
+bounded per-project concurrency gating. Arbitrary inputs are SHA-256 pre-hashed
+with a domain separator before KMS `GenerateMac`/`VerifyMac` so raw payloads
+never leave the service boundary.
 
 Fastify logging redacts `x-spectro-key`, `authorization`, and `cookie` headers
 and never logs rejected event payloads or AWS secrets. Shadow `would_reject`

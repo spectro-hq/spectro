@@ -122,8 +122,26 @@ export type QuotaPolicyMetadataResult =
     }
   | { readonly status: 'quota_unavailable' };
 
+export interface QuotaCheckedReservationRequest {
+  /** Stable `project_write_keys.id`; never a raw key or verifier. */
+  readonly writeKeyId: string;
+  readonly projectId: string;
+  readonly environment: string;
+  readonly expectedEffectiveMode: QuotaPolicyMode;
+  readonly expectedPolicyRevision: number | null;
+  readonly expectedDigestVersion: number | null;
+  readonly submissionId?: string;
+  readonly canonicalBytes?: number;
+  readonly eventIds?: readonly string[];
+  readonly batchDigests?: Readonly<Record<string, string>>;
+  readonly eventDigests?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** Optional PostgreSQL publish lease duration in milliseconds (50..300000). */
+  readonly leaseMs?: number;
+}
+
 export interface QuotaAdmissionPort {
   reserve(request: QuotaReservationRequest): Promise<QuotaReservationResult>;
+  reserveChecked?(request: QuotaCheckedReservationRequest): Promise<QuotaReservationResult>;
   finishAttempt(request: QuotaFinishAttemptRequest): Promise<QuotaFinishAttemptResult>;
   getPolicyMetadata?(projectId: string): Promise<QuotaPolicyMetadataResult>;
 }
@@ -391,8 +409,9 @@ export function parseQuotaPolicyMetadataResult(raw: unknown): QuotaPolicyMetadat
 /**
  * Verifies at startup that the connected PostgreSQL session actually holds
  * only the least-privilege `spectro_quota_reserver` execution surface (never
- * superuser, `spectro_quota_owner` membership, `quota.operator_release`, or
- * direct table writes on `quota.admission_reservations`).
+ * superuser, `spectro_quota_owner` membership, schema CREATE, forbidden
+ * `quota.*` functions such as `reconcile_ack`/`operator_release`/
+ * `resolve_event_admissions`, or direct writes on any table in schema `quota`).
  */
 export async function verifyQuotaReserverPrivileges(sql: Sql): Promise<void> {
   const [roleRow] = await sql<
@@ -431,12 +450,18 @@ export async function verifyQuotaReserverPrivileges(sql: Sql): Promise<void> {
     {
       readonly can_admit_8: boolean;
       readonly can_admit_9: boolean;
+      readonly can_admit_checked: boolean;
       readonly can_finish: boolean;
       readonly can_metadata: boolean;
+      readonly can_reconcile_ack: boolean;
       readonly can_operator_release: boolean;
-      readonly can_insert_reservations: boolean;
-      readonly can_update_reservations: boolean;
-      readonly can_delete_reservations: boolean;
+      readonly can_resolve_admissions: boolean;
+      readonly can_list_unresolved: boolean;
+      readonly can_unresolved_metrics: boolean;
+      readonly can_get_project_usage: boolean;
+      readonly has_quota_create: boolean;
+      readonly quota_table_count: number;
+      readonly can_write_any_quota_table: boolean;
     }[]
   >`
     SELECT
@@ -452,6 +477,11 @@ export async function verifyQuotaReserverPrivileges(sql: Sql): Promise<void> {
       ) AS can_admit_9,
       has_function_privilege(
         current_user,
+        'quota.admit_checked(text, text, text, text, bigint, jsonb, jsonb, jsonb, integer, text, bigint, integer)',
+        'EXECUTE'
+      ) AS can_admit_checked,
+      has_function_privilege(
+        current_user,
         'quota.finish_attempt(bigint, bigint, text, text, text, bigint, boolean)',
         'EXECUTE'
       ) AS can_finish,
@@ -462,29 +492,82 @@ export async function verifyQuotaReserverPrivileges(sql: Sql): Promise<void> {
       ) AS can_metadata,
       has_function_privilege(
         current_user,
+        'quota.reconcile_ack(bigint, text, text, text, text, bigint)',
+        'EXECUTE'
+      ) AS can_reconcile_ack,
+      has_function_privilege(
+        current_user,
         'quota.operator_release(bigint, text, text, text, jsonb)',
         'EXECUTE'
       ) AS can_operator_release,
-      has_table_privilege(current_user, 'quota.admission_reservations', 'INSERT') AS can_insert_reservations,
-      has_table_privilege(current_user, 'quota.admission_reservations', 'UPDATE') AS can_update_reservations,
-      has_table_privilege(current_user, 'quota.admission_reservations', 'DELETE') AS can_delete_reservations
+      has_function_privilege(
+        current_user,
+        'quota.resolve_event_admissions(jsonb)',
+        'EXECUTE'
+      ) AS can_resolve_admissions,
+      has_function_privilege(
+        current_user,
+        'quota.list_unresolved_reservations(integer, bigint, boolean, integer)',
+        'EXECUTE'
+      ) AS can_list_unresolved,
+      has_function_privilege(
+        current_user,
+        'quota.unresolved_reservation_metrics()',
+        'EXECUTE'
+      ) AS can_unresolved_metrics,
+      has_function_privilege(
+        current_user,
+        'quota.get_project_usage(text)',
+        'EXECUTE'
+      ) AS can_get_project_usage,
+      has_schema_privilege(current_user, 'quota', 'CREATE') AS has_quota_create,
+      (
+        SELECT count(*)::int
+        FROM pg_catalog.pg_class AS c
+        JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'quota'
+          AND c.relkind IN ('r', 'p')
+      ) AS quota_table_count,
+      EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class AS c
+        JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'quota'
+          AND c.relkind IN ('r', 'p')
+          AND (
+            has_table_privilege(current_user, c.oid, 'INSERT')
+            OR has_table_privilege(current_user, c.oid, 'UPDATE')
+            OR has_table_privilege(current_user, c.oid, 'DELETE')
+            OR has_table_privilege(current_user, c.oid, 'TRUNCATE')
+          )
+      ) AS can_write_any_quota_table
   `;
-  if (row === undefined) {
+  if (row === undefined || row.quota_table_count < 1) {
     throw new Error('Could not verify quota reserver database privileges.');
   }
-  if (!row.can_admit_8 || !row.can_admit_9 || !row.can_finish || !row.can_metadata) {
+  if (
+    !row.can_admit_8 ||
+    !row.can_admit_9 ||
+    !row.can_admit_checked ||
+    !row.can_finish ||
+    !row.can_metadata
+  ) {
     throw new Error(
       'Quota reserver database role is missing required EXECUTE privileges on quota admission functions.',
     );
   }
   if (
+    row.can_reconcile_ack ||
     row.can_operator_release ||
-    row.can_insert_reservations ||
-    row.can_update_reservations ||
-    row.can_delete_reservations
+    row.can_resolve_admissions ||
+    row.can_list_unresolved ||
+    row.can_unresolved_metrics ||
+    row.can_get_project_usage ||
+    row.has_quota_create ||
+    row.can_write_any_quota_table
   ) {
     throw new Error(
-      'Quota reserver database role holds forbidden operator_release or direct table write privileges.',
+      'Quota reserver database role holds forbidden quota function, schema CREATE, or direct table write privileges.',
     );
   }
 }
@@ -521,6 +604,28 @@ export class PostgresQuotaAdmissionRepository implements QuotaAdmissionPort {
         ${this.#sql.json(request.batchDigests)}::jsonb,
         ${this.#sql.json(request.eventDigests)}::jsonb,
         ${leaseMs}::integer
+      ) AS result
+    `;
+    return parseQuotaReservationResult(row?.result);
+  }
+
+  async reserveChecked(request: QuotaCheckedReservationRequest): Promise<QuotaReservationResult> {
+    const leaseMs =
+      request.leaseMs ?? (request.submissionId === undefined ? null : DEFAULT_LEASE_MS);
+    const [row] = await this.#sql<{ readonly result: unknown }[]>`
+      SELECT quota.admit_checked(
+        ${request.writeKeyId}::text,
+        ${request.projectId}::text,
+        ${request.environment}::text,
+        ${request.submissionId ?? null}::text,
+        ${request.canonicalBytes ?? null}::bigint,
+        ${request.eventIds === undefined ? null : this.#sql.json(request.eventIds)}::jsonb,
+        ${request.batchDigests === undefined ? null : this.#sql.json(request.batchDigests)}::jsonb,
+        ${request.eventDigests === undefined ? null : this.#sql.json(request.eventDigests)}::jsonb,
+        ${leaseMs}::integer,
+        ${request.expectedEffectiveMode}::text,
+        ${request.expectedPolicyRevision}::bigint,
+        ${request.expectedDigestVersion}::integer
       ) AS result
     `;
     return parseQuotaReservationResult(row?.result);

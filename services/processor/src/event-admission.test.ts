@@ -348,7 +348,6 @@ describe('PostgresEventAdmissionRepository', () => {
     let externalFloor = 5;
     let throwFloor = false;
     const repo = new PostgresEventAdmissionRepository(floorSql, custody, {
-      policyFloorCacheTtlMs: 0,
       policyProtection: {
         target: 'aws-kms+object-lock-s3',
         readMinimumTrustedPolicyRevision: async () => {
@@ -370,24 +369,51 @@ describe('PostgresEventAdmissionRepository', () => {
     dbRevision = 5;
     await expect(repo.resolveAndVerify([event])).resolves.toHaveLength(1);
 
-    const badPrivSql = (async () => [
-      {
-        is_super: false,
-        owner_member: false,
-        owner_usage: false,
-        owner_set: false,
-        has_quota_usage: true,
-        can_resolve: true,
-        can_metadata: true,
-        can_admit: true,
-        can_operator_release: false,
-        can_insert_reservations: false,
-        can_update_reservations: false,
-        can_delete_reservations: false,
-      },
+    const baseValidRow = {
+      is_super: false,
+      owner_member: false,
+      owner_usage: false,
+      owner_set: false,
+      has_quota_usage: true,
+      can_resolve: true,
+      can_metadata: true,
+      can_admit_8: false,
+      can_admit_9: false,
+      can_admit_checked: false,
+      can_finish_attempt: false,
+      can_reconcile_ack: false,
+      can_operator_release: false,
+      can_list_unresolved: false,
+      can_unresolved_metrics: false,
+      can_get_project_usage: false,
+      has_quota_create: false,
+      quota_table_count: 8,
+      can_write_any_quota_table: false,
+    };
+    const validPrivSql = (async () => [baseValidRow]) as unknown as Sql;
+    await expect(verifyEventAdmissionProcessorPrivileges(validPrivSql)).resolves.toBeUndefined();
+
+    for (const override of [
+      { can_admit_8: true },
+      { can_admit_9: true },
+      { can_admit_checked: true },
+      { can_finish_attempt: true },
+      { can_reconcile_ack: true },
+      { has_quota_create: true },
+      { can_write_any_quota_table: true },
+    ]) {
+      const badPrivSql = (async () => [{ ...baseValidRow, ...override }]) as unknown as Sql;
+      // oxlint-disable-next-line no-await-in-loop -- test each forbidden privilege independently.
+      await expect(verifyEventAdmissionProcessorPrivileges(badPrivSql)).rejects.toThrow(
+        /forbidden quota function, schema CREATE, or direct table write/u,
+      );
+    }
+
+    const zeroTablesSql = (async () => [
+      { ...baseValidRow, quota_table_count: 0 },
     ]) as unknown as Sql;
-    await expect(verifyEventAdmissionProcessorPrivileges(badPrivSql)).rejects.toThrow(
-      /forbidden admission mutation/u,
+    await expect(verifyEventAdmissionProcessorPrivileges(zeroTablesSql)).rejects.toThrow(
+      /Could not verify event-admission processor database privileges/u,
     );
   });
 });

@@ -1,4 +1,7 @@
+import { spawn } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { createClient } from '@clickhouse/client';
 import { connect, type NatsConnection } from '@nats-io/transport-node';
@@ -74,6 +77,39 @@ const projectIds: string[] = [];
 const createdStreams: string[] = [];
 
 const DIGEST_KEY_V1 = Buffer.from('quota-c2-integration-test-key-v1-0123456789');
+const repoRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+const stagingNatsConfPath = join(repoRoot, 'infra/staging/nats.conf');
+const stagingUpgradeWrapperPath = join(
+  repoRoot,
+  'infra/staging/upgrade-jetstream-max-msg-size.mjs',
+);
+const pipelineUpgradeCliPath = join(repoRoot, 'packages/pipeline/dist/upgrade-jetstream.js');
+
+function runProcess(
+  command: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(command, args, {
+      cwd: repoRoot,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+    child.on('error', rejectPromise);
+    child.on('close', (code) => {
+      resolvePromise({
+        code: code ?? -1,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+      });
+    });
+  });
+}
 const KMS_KEY_ID_V1 = 'arn:aws:kms:us-east-1:111122223333:key/11111111-1111-1111-1111-111111111111';
 const custody = LocalTestQuotaCustody.create({
   currentVersion: 1,
@@ -93,8 +129,8 @@ function nextEventId(): string {
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+  return new Promise((resolvePromise) => {
+    setTimeout(resolvePromise, ms);
   });
 }
 
@@ -688,10 +724,14 @@ suite('Gate C2 multi-replica quota enforcement, flood isolation, and rollback ma
     await Promise.all([clickhouse.close(), sql.end()]);
   });
 
-  it('verifies real restricted LOGIN role privileges at startup and rejects superuser, owner member, and swapped roles (P1-4)', async () => {
+  it('verifies real restricted LOGIN role privileges at startup and rejects superuser, owner member, swapped, and over-privileged roles (P1-4, P2-4)', async () => {
+    const badProcRole = `qc2_pbad_${suffix}`;
+    const badResRole = `qc2_rbad_${suffix}`;
     const resSql = postgres(reserverUrl, { max: 2 });
     const procSql = postgres(processorUrl, { max: 2 });
     const ownSql = postgres(ownerMemberUrl, { max: 2 });
+    let badProcSql: Sql | undefined;
+    let badResSql: Sql | undefined;
     try {
       await expect(verifyQuotaReserverPrivileges(resSql)).resolves.toBeUndefined();
       await expect(verifyEventAdmissionProcessorPrivileges(procSql)).resolves.toBeUndefined();
@@ -713,12 +753,76 @@ suite('Gate C2 multi-replica quota enforcement, flood isolation, and rollback ma
       await expect(verifyEventAdmissionProcessorPrivileges(resSql)).rejects.toThrow(
         /missing required EXECUTE privileges/u,
       );
+
+      await sql.unsafe(
+        `CREATE ROLE ${badProcRole} LOGIN PASSWORD '${rolePassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
+      );
+      await sql.unsafe(
+        `GRANT spectro_quota_processor TO ${badProcRole} WITH INHERIT TRUE, SET FALSE`,
+      );
+      await sql.unsafe(
+        `CREATE ROLE ${badResRole} LOGIN PASSWORD '${rolePassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
+      );
+      await sql.unsafe(
+        `GRANT spectro_quota_reserver TO ${badResRole} WITH INHERIT TRUE, SET FALSE`,
+      );
+
+      badProcSql = postgres(buildRoleUrl(badProcRole, rolePassword), { max: 2 });
+      badResSql = postgres(buildRoleUrl(badResRole, rolePassword), { max: 2 });
+      await expect(verifyEventAdmissionProcessorPrivileges(badProcSql)).resolves.toBeUndefined();
+      await expect(verifyQuotaReserverPrivileges(badResSql)).resolves.toBeUndefined();
+
+      const procGrants = [
+        'EXECUTE ON FUNCTION quota.admit(text, text, text, text, bigint, jsonb, jsonb, jsonb)',
+        'EXECUTE ON FUNCTION quota.finish_attempt(bigint, bigint, text, text, text, bigint, boolean)',
+        'EXECUTE ON FUNCTION quota.admit_checked(text, text, text, text, bigint, jsonb, jsonb, jsonb, integer, text, bigint, integer)',
+        'UPDATE ON TABLE quota.project_admission_policies',
+      ];
+      for (const privilege of procGrants) {
+        // oxlint-disable-next-line no-await-in-loop -- grant, verify rejection, and revoke sequentially per privilege.
+        await sql.unsafe(`GRANT ${privilege} TO ${badProcRole}`);
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- assert startup rejects this exact excess grant.
+          await expect(verifyEventAdmissionProcessorPrivileges(badProcSql)).rejects.toThrow(
+            /forbidden quota function, schema CREATE, or direct table write/u,
+          );
+        } finally {
+          // oxlint-disable-next-line no-await-in-loop -- revoke immediately so next iteration tests one grant in isolation.
+          await sql.unsafe(`REVOKE ${privilege} FROM ${badProcRole}`);
+        }
+      }
+
+      const resGrants = [
+        'EXECUTE ON FUNCTION quota.reconcile_ack(bigint, text, text, text, text, bigint)',
+        'UPDATE ON TABLE quota.service_switches',
+      ];
+      for (const privilege of resGrants) {
+        // oxlint-disable-next-line no-await-in-loop -- grant, verify rejection, and revoke sequentially per privilege.
+        await sql.unsafe(`GRANT ${privilege} TO ${badResRole}`);
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- assert startup rejects this exact excess grant.
+          await expect(verifyQuotaReserverPrivileges(badResSql)).rejects.toThrow(
+            /forbidden quota function, schema CREATE, or direct table write/u,
+          );
+        } finally {
+          // oxlint-disable-next-line no-await-in-loop -- revoke immediately so DROP ROLE succeeds cleanly.
+          await sql.unsafe(`REVOKE ${privilege} FROM ${badResRole}`);
+        }
+      }
     } finally {
-      await Promise.all([resSql.end(), procSql.end(), ownSql.end()]);
+      await Promise.all([
+        resSql.end(),
+        procSql.end(),
+        ownSql.end(),
+        badProcSql?.end(),
+        badResSql?.end(),
+      ]);
+      await sql.unsafe(`DROP ROLE IF EXISTS ${badProcRole}`).catch(() => undefined);
+      await sql.unsafe(`DROP ROLE IF EXISTS ${badResRole}`).catch(() => undefined);
     }
   });
 
-  it('enforces live S3 Object Lock policy floor and current_digest_version matching across ingest and processor (P1-1, P2-7)', async () => {
+  it('enforces live S3 Object Lock policy floor and current_digest_version matching under default cache settings (P1-1, P2-7)', async () => {
     const stream = await createIsolatedStream('live_floor');
     const fixture = await createFixture('live_floor', { revision: 3, currentDigestVersion: 1 });
     const mockState: MockManagedState = {
@@ -737,13 +841,10 @@ suite('Gate C2 multi-replica quota enforcement, flood isolation, and rollback ma
       streamName: stream.streamName,
       subject: stream.subject,
       custodyOverride: managedCustody,
-      policyFloorCacheTtlMs: 0,
     });
     const procSql = postgres(processorUrl, { max: 4, prepare: false });
     try {
-      const eventAdmission = new PostgresEventAdmissionRepository(procSql, managedCustody, {
-        policyFloorCacheTtlMs: 0,
-      });
+      const eventAdmission = new PostgresEventAdmissionRepository(procSql, managedCustody);
       const source = await JetStreamAdmissionSource.create(nats, stream);
       const worker = new ProcessorWorker(
         source,
@@ -840,6 +941,153 @@ suite('Gate C2 multi-replica quota enforcement, flood isolation, and rollback ma
       expect((await readJetStreamStreamSummary(nats, stream.streamName)).messages).toBe(0);
     } finally {
       await procSql.end();
+      await Promise.all(replicas.map((r) => r.close()));
+    }
+  });
+
+  it('rejects concurrent policy-mutation and rollback TOCTOU races atomically via quota.admit_checked (P1-3)', async () => {
+    const stream = await createIsolatedStream('toctou');
+    const fixture = await createFixture('toctou_proj', { revision: 3, currentDigestVersion: 1 });
+    const mockState: MockManagedState = {
+      floorRevision: 3,
+      floorStatus: 'ok',
+      kmsDelayMs: 0,
+      maxKmsInFlight: 16,
+    };
+    const managedCustody = createMockManagedCustody(
+      { projectId: fixture.projectId, environment: fixture.environment },
+      mockState,
+    );
+    await managedCustody.verifyStartup();
+
+    let beforeReserveChecked: (() => Promise<void>) | undefined;
+    const replicas = await startReplicaCluster(1, {
+      streamName: stream.streamName,
+      subject: stream.subject,
+      custodyOverride: managedCustody,
+      quotaAdmissionWrapper: (inner) =>
+        ({
+          getPolicyMetadata: (projectId: string) => inner.getPolicyMetadata(projectId),
+          reserve: (req: Parameters<PostgresQuotaAdmissionRepository['reserve']>[0]) =>
+            inner.reserve(req),
+          reserveChecked: async (
+            req: Parameters<PostgresQuotaAdmissionRepository['reserveChecked']>[0],
+          ) => {
+            if (beforeReserveChecked !== undefined) {
+              const hook = beforeReserveChecked;
+              beforeReserveChecked = undefined;
+              await hook();
+            }
+            return inner.reserveChecked(req);
+          },
+          finishAttempt: (req: Parameters<PostgresQuotaAdmissionRepository['finishAttempt']>[0]) =>
+            inner.finishAttempt(req),
+        }) as unknown as PostgresQuotaAdmissionRepository,
+    });
+    try {
+      // 1. Revision rollback between get_policy_metadata and admit_checked.
+      beforeReserveChecked = async () => {
+        await sql`
+          UPDATE quota.project_admission_policies
+          SET revision = 2, updated_at = clock_timestamp()
+          WHERE project_id = ${fixture.projectId}
+        `;
+      };
+      const r1 = await postEnvelope(
+        replicas[0]!.baseUrl,
+        fixture.rawWriteKey,
+        makeEnvelope([
+          makeCustomEvent(nextEventId(), fixture.projectId, fixture.environment, 'toctou-rev'),
+        ]),
+      );
+      expect(r1.status).toBe(503);
+      expect(r1.body).toMatchObject({ error: { code: 'quota_unavailable' } });
+
+      // 2. enforce -> off mode flip between metadata check and reservation.
+      await sql`
+        UPDATE quota.project_admission_policies
+        SET mode = 'enforce', revision = 4, current_digest_version = 1, updated_at = clock_timestamp()
+        WHERE project_id = ${fixture.projectId}
+      `;
+      mockState.floorRevision = 4;
+      beforeReserveChecked = async () => {
+        await sql`
+          UPDATE quota.project_admission_policies
+          SET mode = 'off', revision = 5, updated_at = clock_timestamp()
+          WHERE project_id = ${fixture.projectId}
+        `;
+      };
+      const r2 = await postEnvelope(
+        replicas[0]!.baseUrl,
+        fixture.rawWriteKey,
+        makeEnvelope([
+          makeCustomEvent(nextEventId(), fixture.projectId, fixture.environment, 'toctou-off'),
+        ]),
+      );
+      expect(r2.status).toBe(503);
+
+      // 3. current_digest_version drift with same revision.
+      await sql`
+        UPDATE quota.project_admission_policies
+        SET mode = 'enforce', revision = 5, current_digest_version = 1, updated_at = clock_timestamp()
+        WHERE project_id = ${fixture.projectId}
+      `;
+      mockState.floorRevision = 5;
+      beforeReserveChecked = async () => {
+        await sql`
+          UPDATE quota.project_admission_policies
+          SET current_digest_version = 2, updated_at = clock_timestamp()
+          WHERE project_id = ${fixture.projectId}
+        `;
+      };
+      const r3 = await postEnvelope(
+        replicas[0]!.baseUrl,
+        fixture.rawWriteKey,
+        makeEnvelope([
+          makeCustomEvent(nextEventId(), fixture.projectId, fixture.environment, 'toctou-ver'),
+        ]),
+      );
+      expect(r3.status).toBe(503);
+
+      // 4. off -> enforce flip between metadata check and checked off verification.
+      await sql`
+        UPDATE quota.project_admission_policies
+        SET mode = 'off', revision = 6, current_digest_version = 1, updated_at = clock_timestamp()
+        WHERE project_id = ${fixture.projectId}
+      `;
+      mockState.floorRevision = 6;
+      beforeReserveChecked = async () => {
+        await sql`
+          UPDATE quota.project_admission_policies
+          SET mode = 'enforce', revision = 7, updated_at = clock_timestamp()
+          WHERE project_id = ${fixture.projectId}
+        `;
+      };
+      const r4 = await postEnvelope(
+        replicas[0]!.baseUrl,
+        fixture.rawWriteKey,
+        makeEnvelope([
+          makeCustomEvent(nextEventId(), fixture.projectId, fixture.environment, 'toctou-on'),
+        ]),
+      );
+      expect(r4.status).toBe(503);
+
+      expect(await projectUsageEvents(fixture.projectId)).toBe(0);
+      expect((await readJetStreamStreamSummary(nats, stream.streamName)).messages).toBe(0);
+
+      // 5. Unmutated enforce request succeeds cleanly through admit_checked.
+      mockState.floorRevision = 7;
+      const ok = await postEnvelope(
+        replicas[0]!.baseUrl,
+        fixture.rawWriteKey,
+        makeEnvelope([
+          makeCustomEvent(nextEventId(), fixture.projectId, fixture.environment, 'toctou-ok'),
+        ]),
+      );
+      expect(ok.status).toBe(202);
+      expect(await projectUsageEvents(fixture.projectId)).toBe(1);
+      expect((await readJetStreamStreamSummary(nats, stream.streamName)).messages).toBe(1);
+    } finally {
       await Promise.all(replicas.map((r) => r.close()));
     }
   });
@@ -1053,13 +1301,27 @@ suite('Gate C2 multi-replica quota enforcement, flood isolation, and rollback ma
       ensureJetStreamPipeline(nats, { streamName, subject, consumerName }),
     ).rejects.toThrow(/upgrade-jetstream-max-msg-size\.mjs/u);
 
-    await expect(upgradeJetStreamMaxMsgSize(nats, { streamName })).resolves.toEqual({
+    // Execute the real staging CLI wrapper end-to-end (proves module resolution works).
+    const cliFirst = await runProcess(process.execPath, [stagingUpgradeWrapperPath], {
+      ...process.env,
+      SPECTRO_NATS_URL: NATS_URL,
+      SPECTRO_JETSTREAM_STREAM: streamName,
+    });
+    expect(cliFirst.code).toBe(0);
+    expect(JSON.parse(cliFirst.stdout.trim())).toEqual({
       streamName,
       previousMaxMsgSize: MAX_ENVELOPE_BYTES,
       currentMaxMsgSize: MAX_JETSTREAM_MESSAGE_BYTES,
       upgraded: true,
     });
-    await expect(upgradeJetStreamMaxMsgSize(nats, { streamName })).resolves.toEqual({
+
+    const cliSecond = await runProcess(process.execPath, [pipelineUpgradeCliPath], {
+      ...process.env,
+      SPECTRO_NATS_URL: NATS_URL,
+      SPECTRO_JETSTREAM_STREAM: streamName,
+    });
+    expect(cliSecond.code).toBe(0);
+    expect(JSON.parse(cliSecond.stdout.trim())).toEqual({
       streamName,
       previousMaxMsgSize: MAX_JETSTREAM_MESSAGE_BYTES,
       currentMaxMsgSize: MAX_JETSTREAM_MESSAGE_BYTES,
@@ -1067,6 +1329,130 @@ suite('Gate C2 multi-replica quota enforcement, flood isolation, and rollback ma
     });
     await ensureJetStreamPipeline(nats, { streamName, subject, consumerName });
     expect((await readJetStreamStreamSummary(nats, streamName)).messages).toBe(1);
+
+    // Verify staging nats.conf least-privilege jetstream_admin upgrades SPECTRO_ADMITTED while ingest cannot.
+    const stagingNatsName = `spectro-qc2-staging-nats-${suffix}`;
+    const ingestPw = randomBytes(16).toString('hex');
+    const procPw = randomBytes(16).toString('hex');
+    const adminPw = randomBytes(16).toString('hex');
+    const started = await runProcess('docker', [
+      'run',
+      '-d',
+      '--name',
+      stagingNatsName,
+      '-p',
+      '127.0.0.1:0:4222',
+      '-e',
+      `NATS_INGEST_PASSWORD=${ingestPw}`,
+      '-e',
+      `NATS_PROCESSOR_PASSWORD=${procPw}`,
+      '-e',
+      `NATS_ADMIN_PASSWORD=${adminPw}`,
+      '-v',
+      `${stagingNatsConfPath}:/etc/nats/staging.conf:ro`,
+      'nats:2.14.6-alpine',
+      '--config',
+      '/etc/nats/staging.conf',
+    ]);
+    expect(started.code).toBe(0);
+    let stagingIngestConn: NatsConnection | undefined;
+    try {
+      const portRes = await runProcess('docker', ['port', stagingNatsName, '4222/tcp']);
+      expect(portRes.code).toBe(0);
+      const mappedPort = Number(/:(\d+)\s*$/mu.exec(portRes.stdout.trim())?.[1]);
+      expect(Number.isInteger(mappedPort) && mappedPort > 0).toBe(true);
+      const stagingNatsUrl = `nats://127.0.0.1:${String(mappedPort)}`;
+
+      const deadline = Date.now() + 15_000;
+      for (;;) {
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- poll disposable NATS readiness sequentially.
+          stagingIngestConn = await connect({
+            servers: stagingNatsUrl,
+            user: 'ingest',
+            pass: ingestPw,
+            reconnect: false,
+            timeout: 1_000,
+          });
+          break;
+        } catch (error) {
+          if (Date.now() >= deadline) throw error;
+          // oxlint-disable-next-line no-await-in-loop -- brief backoff between readiness checks.
+          await sleep(150);
+        }
+      }
+
+      const stagingCreateReply = await stagingIngestConn.request(
+        '$JS.API.STREAM.CREATE.SPECTRO_ADMITTED',
+        new TextEncoder().encode(
+          JSON.stringify({
+            name: 'SPECTRO_ADMITTED',
+            subjects: ['spectro.admitted.v1'],
+            retention: 'workqueue',
+            storage: 'file',
+            discard: 'new',
+            max_bytes: 10 * 1024 * 1024,
+            max_msg_size: MAX_ENVELOPE_BYTES,
+          }),
+        ),
+      );
+      expect(
+        (JSON.parse(new TextDecoder().decode(stagingCreateReply.data)) as { error?: unknown })
+          .error,
+      ).toBeUndefined();
+
+      const stagingSink = new JetStreamAdmissionSink(stagingIngestConn);
+      await stagingSink.publish(makeEnvelope([preEvent]));
+
+      // Runtime ingest account intentionally lacks STREAM.UPDATE.
+      const ingestAttempt = await runProcess(process.execPath, [stagingUpgradeWrapperPath], {
+        ...process.env,
+        SPECTRO_NATS_URL: stagingNatsUrl,
+        SPECTRO_NATS_USER: 'ingest',
+        SPECTRO_NATS_PASSWORD: ingestPw,
+        SPECTRO_JETSTREAM_STREAM: 'SPECTRO_ADMITTED',
+      });
+      expect(ingestAttempt.code).toBe(1);
+      expect(ingestAttempt.stderr).not.toContain(ingestPw);
+
+      // Least-privilege jetstream_admin account upgrades cleanly and preserves queued messages.
+      const adminUpgrade = await runProcess(process.execPath, [stagingUpgradeWrapperPath], {
+        ...process.env,
+        SPECTRO_NATS_URL: stagingNatsUrl,
+        SPECTRO_NATS_USER: 'jetstream_admin',
+        SPECTRO_NATS_PASSWORD: adminPw,
+        SPECTRO_JETSTREAM_STREAM: 'SPECTRO_ADMITTED',
+      });
+      expect(adminUpgrade.code).toBe(0);
+      expect(JSON.parse(adminUpgrade.stdout.trim())).toEqual({
+        streamName: 'SPECTRO_ADMITTED',
+        previousMaxMsgSize: MAX_ENVELOPE_BYTES,
+        currentMaxMsgSize: MAX_JETSTREAM_MESSAGE_BYTES,
+        upgraded: true,
+      });
+
+      const adminRerun = await runProcess(process.execPath, [pipelineUpgradeCliPath], {
+        ...process.env,
+        SPECTRO_NATS_URL: stagingNatsUrl,
+        SPECTRO_NATS_USER: 'jetstream_admin',
+        SPECTRO_NATS_PASSWORD: adminPw,
+        SPECTRO_JETSTREAM_STREAM: 'SPECTRO_ADMITTED',
+      });
+      expect(adminRerun.code).toBe(0);
+      expect(JSON.parse(adminRerun.stdout.trim())).toMatchObject({ upgraded: false });
+      expect(
+        (await readJetStreamStreamSummary(stagingIngestConn, 'SPECTRO_ADMITTED')).messages,
+      ).toBe(1);
+      await ensureJetStreamPipeline(stagingIngestConn);
+      await expect(
+        upgradeJetStreamMaxMsgSize(stagingIngestConn, {
+          minMaxMsgSize: MAX_JETSTREAM_MESSAGE_BYTES + 1,
+        }),
+      ).rejects.toThrow(Error);
+    } finally {
+      await stagingIngestConn?.close().catch(() => undefined);
+      await runProcess('docker', ['rm', '-f', stagingNatsName]);
+    }
 
     const replicas = await startReplicaCluster(2, { streamName, subject });
     try {

@@ -16,7 +16,8 @@
   "scripts": {
     "build": "tsc -b",
     "check": "tsc -b --pretty false && tsc -p tsconfig.check.json --pretty false",
-    "test": "vitest run --exclude 'dist/**'"
+    "test": "vitest run --exclude 'dist/**'",
+    "upgrade:jetstream": "node dist/upgrade-jetstream.js"
   },
   "dependencies": {
     "@nats-io/jetstream": "catalog:",

@@ -242,17 +242,31 @@ async function mapBounded<T, R>(
   if (items.length === 0) return [];
   const results: R[] = Array.from({ length: items.length });
   let nextIndex = 0;
+  let hasFailed = false;
+  let firstError: unknown;
   const workerCount = Math.min(items.length, concurrency);
   const workers = Array.from({ length: workerCount }, async () => {
     for (;;) {
+      if (hasFailed) return;
       const current = nextIndex;
       if (current >= items.length) return;
       nextIndex += 1;
-      // oxlint-disable-next-line no-await-in-loop -- bounded worker pool limits concurrent KMS digest calls.
-      results[current] = await mapper(items[current]!, current);
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- bounded worker pool limits concurrent KMS digest calls.
+        results[current] = await mapper(items[current]!, current);
+      } catch (error) {
+        if (!hasFailed) {
+          hasFailed = true;
+          firstError = error;
+        }
+        return;
+      }
     }
   });
   await Promise.all(workers);
+  if (hasFailed) {
+    throw firstError;
+  }
   return results;
 }
 

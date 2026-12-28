@@ -11,7 +11,7 @@ import type { SpectroEvent } from '@spectro/protocol';
 import type { Sql, TransactionSql } from 'postgres';
 
 const MAX_EVENT_ADMISSION_BATCH = 100;
-const DEFAULT_POLICY_FLOOR_CACHE_TTL_MS = 5_000;
+const DEFAULT_POLICY_FLOOR_CACHE_TTL_MS = 0;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const DIGEST_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 
@@ -128,8 +128,9 @@ function parsePolicyMetadataRow(raw: unknown): PolicyMetadataRow {
 /**
  * Verifies at startup that the connected PostgreSQL session actually holds
  * only the least-privilege `spectro_quota_processor` execution surface (never
- * superuser, `spectro_quota_owner` membership, `quota.admit`,
- * `quota.operator_release`, or direct table writes).
+ * superuser, `spectro_quota_owner` membership, schema CREATE, any forbidden
+ * `quota.*` mutation/reconciliation/operator function, or direct writes on
+ * any table in schema `quota`).
  */
 export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise<void> {
   const [roleRow] = await sql<
@@ -168,11 +169,18 @@ export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise
     {
       readonly can_resolve: boolean;
       readonly can_metadata: boolean;
-      readonly can_admit: boolean;
+      readonly can_admit_8: boolean;
+      readonly can_admit_9: boolean;
+      readonly can_admit_checked: boolean;
+      readonly can_finish_attempt: boolean;
+      readonly can_reconcile_ack: boolean;
       readonly can_operator_release: boolean;
-      readonly can_insert_reservations: boolean;
-      readonly can_update_reservations: boolean;
-      readonly can_delete_reservations: boolean;
+      readonly can_list_unresolved: boolean;
+      readonly can_unresolved_metrics: boolean;
+      readonly can_get_project_usage: boolean;
+      readonly has_quota_create: boolean;
+      readonly quota_table_count: number;
+      readonly can_write_any_quota_table: boolean;
     }[]
   >`
     SELECT
@@ -188,19 +196,72 @@ export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise
       ) AS can_metadata,
       has_function_privilege(
         current_user,
+        'quota.admit(text, text, text, text, bigint, jsonb, jsonb, jsonb)',
+        'EXECUTE'
+      ) AS can_admit_8,
+      has_function_privilege(
+        current_user,
         'quota.admit(text, text, text, text, bigint, jsonb, jsonb, jsonb, integer)',
         'EXECUTE'
-      ) AS can_admit,
+      ) AS can_admit_9,
+      has_function_privilege(
+        current_user,
+        'quota.admit_checked(text, text, text, text, bigint, jsonb, jsonb, jsonb, integer, text, bigint, integer)',
+        'EXECUTE'
+      ) AS can_admit_checked,
+      has_function_privilege(
+        current_user,
+        'quota.finish_attempt(bigint, bigint, text, text, text, bigint, boolean)',
+        'EXECUTE'
+      ) AS can_finish_attempt,
+      has_function_privilege(
+        current_user,
+        'quota.reconcile_ack(bigint, text, text, text, text, bigint)',
+        'EXECUTE'
+      ) AS can_reconcile_ack,
       has_function_privilege(
         current_user,
         'quota.operator_release(bigint, text, text, text, jsonb)',
         'EXECUTE'
       ) AS can_operator_release,
-      has_table_privilege(current_user, 'quota.admission_reservations', 'INSERT') AS can_insert_reservations,
-      has_table_privilege(current_user, 'quota.admission_reservations', 'UPDATE') AS can_update_reservations,
-      has_table_privilege(current_user, 'quota.admission_reservations', 'DELETE') AS can_delete_reservations
+      has_function_privilege(
+        current_user,
+        'quota.list_unresolved_reservations(integer, bigint, boolean, integer)',
+        'EXECUTE'
+      ) AS can_list_unresolved,
+      has_function_privilege(
+        current_user,
+        'quota.unresolved_reservation_metrics()',
+        'EXECUTE'
+      ) AS can_unresolved_metrics,
+      has_function_privilege(
+        current_user,
+        'quota.get_project_usage(text)',
+        'EXECUTE'
+      ) AS can_get_project_usage,
+      has_schema_privilege(current_user, 'quota', 'CREATE') AS has_quota_create,
+      (
+        SELECT count(*)::int
+        FROM pg_catalog.pg_class AS c
+        JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'quota'
+          AND c.relkind IN ('r', 'p')
+      ) AS quota_table_count,
+      EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class AS c
+        JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'quota'
+          AND c.relkind IN ('r', 'p')
+          AND (
+            has_table_privilege(current_user, c.oid, 'INSERT')
+            OR has_table_privilege(current_user, c.oid, 'UPDATE')
+            OR has_table_privilege(current_user, c.oid, 'DELETE')
+            OR has_table_privilege(current_user, c.oid, 'TRUNCATE')
+          )
+      ) AS can_write_any_quota_table
   `;
-  if (row === undefined) {
+  if (row === undefined || row.quota_table_count < 1) {
     throw new Error('Could not verify event-admission processor database privileges.');
   }
   if (!row.can_resolve || !row.can_metadata) {
@@ -209,14 +270,20 @@ export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise
     );
   }
   if (
-    row.can_admit ||
+    row.can_admit_8 ||
+    row.can_admit_9 ||
+    row.can_admit_checked ||
+    row.can_finish_attempt ||
+    row.can_reconcile_ack ||
     row.can_operator_release ||
-    row.can_insert_reservations ||
-    row.can_update_reservations ||
-    row.can_delete_reservations
+    row.can_list_unresolved ||
+    row.can_unresolved_metrics ||
+    row.can_get_project_usage ||
+    row.has_quota_create ||
+    row.can_write_any_quota_table
   ) {
     throw new Error(
-      'Event-admission processor database role holds forbidden admission mutation or operator_release privileges.',
+      'Event-admission processor database role holds forbidden quota function, schema CREATE, or direct table write privileges.',
     );
   }
 }

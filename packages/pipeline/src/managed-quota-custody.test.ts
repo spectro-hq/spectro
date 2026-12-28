@@ -502,6 +502,129 @@ describe('AwsManagedQuotaCustody', () => {
     await expect(assertTrustedPolicyRevision(instanceB, SCOPE, 4)).rejects.toThrow(/below/u);
     await expect(instanceB.verifyPolicyRevision(SCOPE, 5)).resolves.toBe(5);
 
+    // Mismatched versionId, malformed JSON, and invalid MAC on ANY historical
+    // version must fail closed rather than being ignored (P2-5).
+    const mismatchedHistMock = createMockAwsFetch({
+      versions: [
+        {
+          versionId: 'ver_hist_tampered',
+          isLatest: false,
+          record: makeSignedPolicyRecord(2),
+          headers: defaultPolicyHeaders('ver_DIFFERENT_ID'),
+        },
+        {
+          versionId: 'ver_latest_ok',
+          isLatest: true,
+          record: makeSignedPolicyRecord(5),
+        },
+      ],
+    });
+    await expect(
+      new AwsManagedQuotaCustody(
+        baseConfig(mismatchedHistMock.fetchImpl),
+      ).readMinimumTrustedPolicyRevision(SCOPE),
+    ).rejects.toThrow(/did not match the requested version/u);
+
+    const badMacHistMock = createMockAwsFetch({
+      versions: [
+        {
+          versionId: 'ver_hist_bad_mac',
+          isLatest: false,
+          record: makeSignedPolicyRecord(2, { macOverride: 'f'.repeat(64) }),
+          headers: defaultPolicyHeaders('ver_hist_bad_mac', {
+            'x-amz-object-lock-retain-until-date': PAST_RETAIN,
+          }),
+        },
+        {
+          versionId: 'ver_latest_ok',
+          isLatest: true,
+          record: makeSignedPolicyRecord(5),
+        },
+      ],
+    });
+    await expect(
+      new AwsManagedQuotaCustody(
+        baseConfig(badMacHistMock.fetchImpl),
+      ).readMinimumTrustedPolicyRevision(SCOPE),
+    ).rejects.toThrow(/MAC verification/u);
+
+    const badJsonHistMock = createMockAwsFetch({
+      versions: [
+        {
+          versionId: 'ver_hist_bad_json',
+          isLatest: false,
+          record: makeSignedPolicyRecord(2),
+        },
+        {
+          versionId: 'ver_latest_ok',
+          isLatest: true,
+          record: makeSignedPolicyRecord(5),
+        },
+      ],
+      s3Override: (url) => {
+        if (url.searchParams.get('versionId') === 'ver_hist_bad_json') {
+          return new Response('{corrupt', {
+            status: 200,
+            headers: defaultPolicyHeaders('ver_hist_bad_json'),
+          });
+        }
+        return undefined;
+      },
+    });
+    await expect(
+      new AwsManagedQuotaCustody(
+        baseConfig(badJsonHistMock.fetchImpl),
+      ).readMinimumTrustedPolicyRevision(SCOPE),
+    ).rejects.toThrow(/not valid JSON/u);
+
+    // An explicitly expired historical version with valid versionId + MAC and lower revision is skipped safely.
+    const expiredLowerHistMock = createMockAwsFetch({
+      versions: [
+        {
+          versionId: 'ver_hist_expired_low',
+          isLatest: false,
+          record: makeSignedPolicyRecord(2),
+          headers: defaultPolicyHeaders('ver_hist_expired_low', {
+            'x-amz-object-lock-retain-until-date': PAST_RETAIN,
+          }),
+        },
+        {
+          versionId: 'ver_latest_ok',
+          isLatest: true,
+          record: makeSignedPolicyRecord(5),
+        },
+      ],
+    });
+    await expect(
+      new AwsManagedQuotaCustody(
+        baseConfig(expiredLowerHistMock.fetchImpl),
+      ).readMinimumTrustedPolicyRevision(SCOPE),
+    ).resolves.toBe(5);
+
+    // An explicitly expired historical version with valid MAC and HIGHER revision than the locked latest fails closed.
+    const expiredHigherHistMock = createMockAwsFetch({
+      versions: [
+        {
+          versionId: 'ver_hist_expired_high',
+          isLatest: false,
+          record: makeSignedPolicyRecord(8),
+          headers: defaultPolicyHeaders('ver_hist_expired_high', {
+            'x-amz-object-lock-retain-until-date': PAST_RETAIN,
+          }),
+        },
+        {
+          versionId: 'ver_latest_lower',
+          isLatest: true,
+          record: makeSignedPolicyRecord(5),
+        },
+      ],
+    });
+    await expect(
+      new AwsManagedQuotaCustody(
+        baseConfig(expiredHigherHistMock.fetchImpl),
+      ).readMinimumTrustedPolicyRevision(SCOPE),
+    ).rejects.toThrow(/exceeds active Object Lock protected floor/u);
+
     // Delete marker hiding latest version fails closed even when historical versions remain.
     const deletedMock = createMockAwsFetch({
       versions: [{ versionId: 'ver_00001', isLatest: false, record: makeSignedPolicyRecord(5) }],
@@ -696,6 +819,93 @@ describe('AwsManagedQuotaCustody', () => {
     expect(maxObserved).toBeLessThanOrEqual(2);
     expect(outcomes.some((o) => o.status === 'rejected')).toBe(true);
     expect(outcomes.some((o) => o.status === 'fulfilled')).toBe(true);
+  });
+
+  it('holds the KMS semaphore permit until streamed response bodies complete or error (P2-6)', async () => {
+    let activeBodyStreams = 0;
+    let maxConcurrentStreams = 0;
+    let generateCalls = 0;
+    const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const payloads: Record<string, unknown>[] = [];
+    let releaseWaiters: (() => void) | undefined;
+    const twoStarted = new Promise<void>((resolve) => {
+      releaseWaiters = resolve;
+    });
+
+    const streamMock = createMockAwsFetch({
+      kmsOverride: (target, payload) => {
+        if (target === 'TrentService.GenerateMac') {
+          generateCalls += 1;
+          activeBodyStreams += 1;
+          maxConcurrentStreams = Math.max(maxConcurrentStreams, activeBodyStreams);
+          payloads.push(payload);
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controllers.push(controller);
+              if (generateCalls === 2) {
+                releaseWaiters?.();
+              }
+            },
+            cancel() {
+              activeBodyStreams = Math.max(0, activeBodyStreams - 1);
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { 'content-type': 'application/x-amz-json-1.1' },
+          });
+        }
+        return undefined;
+      },
+    });
+    const streamCustody = new AwsManagedQuotaCustody(
+      baseConfig(streamMock.fetchImpl, {
+        maxConcurrentKmsCalls: 2,
+        maxQueuedKmsCalls: 4,
+      }),
+    );
+    await streamCustody.verifyKnownAnswers();
+
+    const p1 = streamCustody.computeMac(2, Buffer.from('one'));
+    const p2 = streamCustody.computeMac(2, Buffer.from('two'));
+    await twoStarted;
+    const p3 = streamCustody.computeMac(2, Buffer.from('three'));
+
+    // Give microtasks a turn: headers for #1 and #2 already returned, but bodies
+    // are still open, so #3 MUST NOT have started fetching yet.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 25);
+    });
+    expect(generateCalls).toBe(2);
+    expect(maxConcurrentStreams).toBe(2);
+
+    // Error body #1 cleanly and verify permit releases so #3 starts and completes.
+    controllers[0]!.error(new Error('stream interrupted'));
+    activeBodyStreams -= 1;
+    await expect(p1).rejects.toThrow(QuotaCustodyUnavailableError);
+
+    const flushController = (idx: number) => {
+      const payload = payloads[idx]!;
+      const message = Buffer.from(String(payload.Message ?? ''), 'base64');
+      const mac = createHmac('sha256', KEY_V2).update(message).digest('base64');
+      controllers[idx]!.enqueue(
+        new TextEncoder().encode(
+          JSON.stringify({ KeyId: payload.KeyId, Mac: mac, MacAlgorithm: 'HMAC_SHA_256' }),
+        ),
+      );
+      controllers[idx]!.close();
+      activeBodyStreams -= 1;
+    };
+
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 25);
+    });
+    expect(generateCalls).toBe(3);
+    flushController(1);
+    flushController(2);
+    await expect(p2).resolves.toMatch(/^[0-9a-f]{64}$/u);
+    await expect(p3).resolves.toMatch(/^[0-9a-f]{64}$/u);
+    expect(maxConcurrentStreams).toBe(2);
   });
 
   it('fails closed on KMS/S3 outages, redirects, and untrusted endpoints without leaking credentials (P2-8)', async () => {

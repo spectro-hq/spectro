@@ -797,15 +797,51 @@ describe('createIngestApp optional quotaAdmission wiring', () => {
           quotaAdmission: { reserve, finishAttempt: vi.fn<QuotaAdmissionPort['finishAttempt']>() },
           publisher: { publish },
         }),
-    ).toThrow(/external policyProtection and getPolicyMetadata/u);
+    ).toThrow(/external policyProtection, getPolicyMetadata, and reserveChecked/u);
+
+    expect(
+      () =>
+        new FencedQuotaAdmissionCoordinator({
+          custody,
+          policyProtection: {
+            target: 'aws-kms+object-lock-s3',
+            readMinimumTrustedPolicyRevision: async () => 1,
+            readCheckpointDigest: async () => undefined,
+          },
+          quotaAdmission: {
+            getPolicyMetadata: async () => ({
+              status: 'ok',
+              projectId: 'prj_checkout',
+              switchMode: 'enforce',
+              policyMode: 'enforce',
+              effectiveMode: 'enforce',
+              policyRevision: 1,
+              currentDigestVersion: 1,
+            }),
+            reserve,
+            finishAttempt: vi.fn<QuotaAdmissionPort['finishAttempt']>(),
+          },
+          publisher: { publish },
+        }),
+    ).toThrow(/requires reserveChecked support/u);
 
     let dbRevision = 3;
     let dbDigestVersion = 1;
+    let dbEffectiveMode: 'off' | 'shadow' | 'enforce' = 'enforce';
     let s3Floor = 5;
     let s3Throw = false;
+    let reserveCheckedDrift: 'none' | 'quota_unavailable' | 'key_unavailable' = 'none';
+    const reserveChecked = vi.fn<NonNullable<QuotaAdmissionPort['reserveChecked']>>(async (req) => {
+      if (reserveCheckedDrift !== 'none') {
+        return { status: reserveCheckedDrift };
+      }
+      if (req.expectedEffectiveMode === 'off') {
+        return { status: 'off' };
+      }
+      return { status: 'off' };
+    });
     const coordinator = new FencedQuotaAdmissionCoordinator({
       custody,
-      policyFloorCacheTtlMs: 0,
       policyProtection: {
         target: 'aws-kms+object-lock-s3',
         readMinimumTrustedPolicyRevision: async () => {
@@ -818,13 +854,14 @@ describe('createIngestApp optional quotaAdmission wiring', () => {
         getPolicyMetadata: async () => ({
           status: 'ok',
           projectId: 'prj_checkout',
-          switchMode: 'enforce',
-          policyMode: 'enforce',
-          effectiveMode: 'enforce',
+          switchMode: dbEffectiveMode === 'off' ? 'off' : 'enforce',
+          policyMode: dbEffectiveMode,
+          effectiveMode: dbEffectiveMode,
           policyRevision: dbRevision,
           currentDigestVersion: dbDigestVersion,
         }),
         reserve,
+        reserveChecked,
         finishAttempt: vi.fn<QuotaAdmissionPort['finishAttempt']>(),
       },
       publisher: { publish },
@@ -844,6 +881,29 @@ describe('createIngestApp optional quotaAdmission wiring', () => {
       status: 'key_unavailable',
     });
     dbDigestVersion = 1;
+    reserveCheckedDrift = 'quota_unavailable';
+    await expect(coordinator.admit(requestInput())).resolves.toEqual({
+      status: 'quota_unavailable',
+    });
+    expect(publish).not.toHaveBeenCalled();
+
+    // Even when metadata reports 'off', coordinator still verifies via reserveChecked before publishing.
+    dbEffectiveMode = 'off';
+    await expect(coordinator.admit(requestInput())).resolves.toEqual({
+      status: 'quota_unavailable',
+    });
+    expect(publish).not.toHaveBeenCalled();
+
+    reserveCheckedDrift = 'none';
+    dbEffectiveMode = 'enforce';
     await expect(coordinator.admit(requestInput())).resolves.toMatchObject({ status: 'accepted' });
+    expect(reserveChecked).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        expectedEffectiveMode: 'enforce',
+        expectedPolicyRevision: 5,
+        expectedDigestVersion: 1,
+      }),
+    );
+    expect(reserve).not.toHaveBeenCalled();
   });
 });

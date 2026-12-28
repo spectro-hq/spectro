@@ -15,7 +15,7 @@ import type { QuotaAdmissionPort, QuotaRejectionDetail } from './quota-admission
 const DEFAULT_LEASE_MS = 60_000;
 const DEFAULT_PUBLISH_TIMEOUT_MS = 15_000;
 const DEFAULT_LEASE_SAFETY_MARGIN_MS = 1_000;
-const DEFAULT_POLICY_FLOOR_CACHE_TTL_MS = 5_000;
+const DEFAULT_POLICY_FLOOR_CACHE_TTL_MS = 0;
 const DEFAULT_MAX_CONCURRENT_PER_PROJECT = 4;
 const DEFAULT_MAX_QUEUED_PER_PROJECT = 128;
 
@@ -122,10 +122,21 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
       (isQuotaCustodyPort(options.custody) ? options.custody.policyProtection : undefined);
     if (
       options.custody.target === QUOTA_CUSTODY_TARGETS.managed &&
-      (policyProtection === undefined || options.quotaAdmission.getPolicyMetadata === undefined)
+      (policyProtection === undefined ||
+        options.quotaAdmission.getPolicyMetadata === undefined ||
+        options.quotaAdmission.reserveChecked === undefined)
     ) {
       throw new Error(
-        'Managed quota custody requires external policyProtection and getPolicyMetadata support.',
+        'Managed quota custody requires external policyProtection, getPolicyMetadata, and reserveChecked support.',
+      );
+    }
+    if (
+      policyProtection !== undefined &&
+      options.quotaAdmission.getPolicyMetadata !== undefined &&
+      options.quotaAdmission.reserveChecked === undefined
+    ) {
+      throw new Error(
+        'Policy-protected quota admission requires reserveChecked support to prevent TOCTOU drift.',
       );
     }
     const policyFloorCacheTtlMs =
@@ -286,6 +297,14 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
   }
 
   async #admitWithSlot(request: FencedQuotaAdmissionRequest): Promise<FencedQuotaAdmissionResult> {
+    let expectedPolicy:
+      | {
+          readonly effectiveMode: 'off' | 'shadow' | 'enforce';
+          readonly policyRevision: number | null;
+          readonly currentDigestVersion: number | null;
+        }
+      | undefined;
+
     if (
       this.#policyProtection !== undefined &&
       this.#quotaAdmission.getPolicyMetadata !== undefined
@@ -318,6 +337,12 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
         return { status: 'quota_unavailable' };
       }
 
+      expectedPolicy = {
+        effectiveMode: metadata.effectiveMode,
+        policyRevision: metadata.policyRevision,
+        currentDigestVersion: metadata.currentDigestVersion,
+      };
+
       if (metadata.status === 'ok' && metadata.effectiveMode !== 'off') {
         let currentVersion: number;
         try {
@@ -330,18 +355,41 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
         }
       }
 
-      if (metadata.status === 'off') {
-        try {
-          await this.#publisher.publish(request.envelope, {});
-          return {
-            status: 'accepted',
-            accepted: request.envelope.items.length,
-            duplicate: false,
-            accountingConfirmed: true,
-          };
-        } catch {
-          return { status: 'admission_unavailable' };
+      if (metadata.effectiveMode === 'off') {
+        const reserveChecked = this.#quotaAdmission.reserveChecked;
+        if (reserveChecked === undefined) {
+          return { status: 'quota_unavailable' };
         }
+        let checkedOff: Awaited<ReturnType<NonNullable<QuotaAdmissionPort['reserveChecked']>>>;
+        try {
+          checkedOff = await reserveChecked.call(this.#quotaAdmission, {
+            writeKeyId: request.writeKeyId,
+            projectId: request.projectId,
+            environment: request.environment,
+            expectedEffectiveMode: 'off',
+            expectedPolicyRevision: metadata.policyRevision,
+            expectedDigestVersion: metadata.currentDigestVersion,
+          });
+        } catch {
+          return { status: 'quota_unavailable' };
+        }
+        if (checkedOff.status === 'off') {
+          try {
+            await this.#publisher.publish(request.envelope, {});
+            return {
+              status: 'accepted',
+              accepted: request.envelope.items.length,
+              duplicate: false,
+              accountingConfirmed: true,
+            };
+          } catch {
+            return { status: 'admission_unavailable' };
+          }
+        }
+        if (checkedOff.status === 'permission_denied') {
+          return { status: 'permission_denied' };
+        }
+        return { status: 'quota_unavailable' };
       }
     }
 
@@ -359,11 +407,26 @@ export class FencedQuotaAdmissionCoordinator implements FencedQuotaAdmissionHand
     const reserveStartedAtMs = this.#monotonicNow();
     let reservation: Awaited<ReturnType<QuotaAdmissionPort['reserve']>>;
     try {
-      reservation = await this.#quotaAdmission.reserve({
-        writeKeyId: request.writeKeyId,
-        ...identity,
-        leaseMs: this.#leaseMs,
-      });
+      if (expectedPolicy !== undefined) {
+        const reserveChecked = this.#quotaAdmission.reserveChecked;
+        if (reserveChecked === undefined) {
+          return { status: 'quota_unavailable' };
+        }
+        reservation = await reserveChecked.call(this.#quotaAdmission, {
+          writeKeyId: request.writeKeyId,
+          ...identity,
+          leaseMs: this.#leaseMs,
+          expectedEffectiveMode: expectedPolicy.effectiveMode,
+          expectedPolicyRevision: expectedPolicy.policyRevision,
+          expectedDigestVersion: expectedPolicy.currentDigestVersion,
+        });
+      } else {
+        reservation = await this.#quotaAdmission.reserve({
+          writeKeyId: request.writeKeyId,
+          ...identity,
+          leaseMs: this.#leaseMs,
+        });
+      }
     } catch {
       return { status: 'quota_unavailable' };
     }

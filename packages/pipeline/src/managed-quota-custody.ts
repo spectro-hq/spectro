@@ -574,8 +574,8 @@ function parseListObjectVersionsXml(
   };
 }
 
-function extractKmsErrorType(response: Response, bodyText: string): string | undefined {
-  const headerType = response.headers.get('x-amzn-errortype');
+function extractKmsErrorType(headers: Headers, bodyText: string): string | undefined {
+  const headerType = headers.get('x-amzn-errortype');
   if (headerType !== null && headerType.trim().length > 0) {
     const clean = headerType.split(':')[0]?.split('#').at(-1)?.trim();
     if (clean) return clean;
@@ -939,17 +939,31 @@ async function mapWithConcurrency<T, R>(
   if (items.length === 0) return [];
   const results: R[] = Array.from({ length: items.length });
   let nextIndex = 0;
+  let hasFailed = false;
+  let firstError: unknown;
   const workerCount = Math.min(items.length, Math.max(1, limit));
   const workers = Array.from({ length: workerCount }, async () => {
     for (;;) {
+      if (hasFailed) return;
       const current = nextIndex;
       if (current >= items.length) return;
       nextIndex += 1;
-      // oxlint-disable-next-line no-await-in-loop -- bounded worker pool pulls items sequentially per slot.
-      results[current] = await mapper(items[current]!);
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- bounded worker pool pulls items sequentially per slot.
+        results[current] = await mapper(items[current]!);
+      } catch (error) {
+        if (!hasFailed) {
+          hasFailed = true;
+          firstError = error;
+        }
+        return;
+      }
     }
   });
   await Promise.all(workers);
+  if (hasFailed) {
+    throw firstError;
+  }
   return results;
 }
 
@@ -1132,7 +1146,19 @@ export class AwsManagedQuotaCustody
     return [...this.#keyVersions.keys()].sort((left, right) => left - right);
   }
 
-  async #kmsRequest(target: string, body: Record<string, unknown>): Promise<Response> {
+  async #kmsRequest(
+    target: string,
+    body: Record<string, unknown>,
+    options: {
+      readonly readBodyOn400: boolean;
+      readonly maxSizeErrorMessage: string;
+    },
+  ): Promise<{
+    readonly status: number;
+    readonly ok: boolean;
+    readonly headers: Headers;
+    readonly bodyBuffer: Buffer;
+  }> {
     return this.#kmsSemaphore.run(this.#timeoutMs, async () => {
       const serialized = JSON.stringify(body);
       const payloadBytes = Buffer.from(serialized, 'utf8');
@@ -1155,8 +1181,9 @@ export class AwsManagedQuotaCustody
         date: this.#now(),
       });
 
+      let response: Response;
       try {
-        return await this.#fetchImpl(url.toString(), {
+        response = await this.#fetchImpl(url.toString(), {
           method: 'POST',
           headers,
           body: payloadBytes,
@@ -1165,6 +1192,34 @@ export class AwsManagedQuotaCustody
         });
       } catch {
         throw new QuotaCustodyUnavailableError('AWS KMS custody request failed or timed out.');
+      }
+
+      if (!response.ok && !(options.readBodyOn400 && response.status === 400)) {
+        await response.body?.cancel().catch(() => undefined);
+        return {
+          status: response.status,
+          ok: response.ok,
+          headers: response.headers,
+          bodyBuffer: Buffer.alloc(0),
+        };
+      }
+
+      try {
+        const bodyBuffer = await readBoundedBytes(
+          response,
+          MAX_KMS_RESPONSE_BYTES,
+          options.maxSizeErrorMessage,
+        );
+        return {
+          status: response.status,
+          ok: response.ok,
+          headers: response.headers,
+          bodyBuffer,
+        };
+      } finally {
+        if (!response.bodyUsed) {
+          await response.body?.cancel().catch(() => undefined);
+        }
       }
     });
   }
@@ -1246,22 +1301,24 @@ export class AwsManagedQuotaCustody
     if (!DIGEST_HEX_PATTERN.test(digestHex)) return false;
     const message = prepareKmsMacMessage(bytes);
     const mac = Buffer.from(digestHex, 'hex');
-    const response = await this.#kmsRequest(KMS_TARGET_VERIFY_MAC, {
-      KeyId: config.kmsKeyId,
-      MacAlgorithm: KMS_MAC_ALGORITHM,
-      Message: message.toString('base64'),
-      Mac: mac.toString('base64'),
-    });
-
-    const bodyBuffer = await readBoundedBytes(
-      response,
-      MAX_KMS_RESPONSE_BYTES,
-      'AWS KMS VerifyMac response exceeded the maximum size.',
+    const response = await this.#kmsRequest(
+      KMS_TARGET_VERIFY_MAC,
+      {
+        KeyId: config.kmsKeyId,
+        MacAlgorithm: KMS_MAC_ALGORITHM,
+        Message: message.toString('base64'),
+        Mac: mac.toString('base64'),
+      },
+      {
+        readBodyOn400: true,
+        maxSizeErrorMessage: 'AWS KMS VerifyMac response exceeded the maximum size.',
+      },
     );
-    const bodyText = bodyBuffer.toString('utf8');
+
+    const bodyText = response.bodyBuffer.toString('utf8');
 
     if (response.status === 400) {
-      const errorType = extractKmsErrorType(response, bodyText);
+      const errorType = extractKmsErrorType(response.headers, bodyText);
       if (errorType === 'KMSInvalidMacException') {
         return false;
       }
@@ -1357,25 +1414,26 @@ export class AwsManagedQuotaCustody
   async computeMac(version: number, bytes: Uint8Array): Promise<string> {
     const config = await this.#ensureVersionVerified(version);
     const message = prepareKmsMacMessage(bytes);
-    const response = await this.#kmsRequest(KMS_TARGET_GENERATE_MAC, {
-      KeyId: config.kmsKeyId,
-      MacAlgorithm: KMS_MAC_ALGORITHM,
-      Message: message.toString('base64'),
-    });
+    const response = await this.#kmsRequest(
+      KMS_TARGET_GENERATE_MAC,
+      {
+        KeyId: config.kmsKeyId,
+        MacAlgorithm: KMS_MAC_ALGORITHM,
+        Message: message.toString('base64'),
+      },
+      {
+        readBodyOn400: false,
+        maxSizeErrorMessage: 'AWS KMS GenerateMac response exceeded the maximum size.',
+      },
+    );
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
       throw new QuotaCustodyUnavailableError(
         `AWS KMS GenerateMac failed with status ${String(response.status)}.`,
       );
     }
-    const bodyBuffer = await readBoundedBytes(
-      response,
-      MAX_KMS_RESPONSE_BYTES,
-      'AWS KMS GenerateMac response exceeded the maximum size.',
-    );
     let parsed: unknown;
     try {
-      parsed = JSON.parse(bodyBuffer.toString('utf8'));
+      parsed = JSON.parse(response.bodyBuffer.toString('utf8'));
     } catch {
       throw new QuotaCustodyUnavailableError('AWS KMS GenerateMac returned invalid JSON.');
     }
@@ -1400,7 +1458,10 @@ export class AwsManagedQuotaCustody
     return this.#rawVerifyMac(config, bytes, digestHex);
   }
 
-  #assertObjectLockHeaders(headers: Headers, expectedVersionId?: string): void {
+  #inspectObjectLockHeaders(
+    headers: Headers,
+    expectedVersionId?: string,
+  ): { readonly protected: boolean; readonly reason?: string } {
     const versionId = headers.get('x-amz-version-id')?.trim();
     if (!versionId) {
       throw new QuotaCustodyUnavailableError(
@@ -1420,11 +1481,6 @@ export class AwsManagedQuotaCustody
           'Quota policy protection object has an unknown Object Lock mode.',
         );
       }
-      if (this.#requiredObjectLockMode === 'COMPLIANCE' && modeRaw !== 'COMPLIANCE') {
-        throw new QuotaCustodyUnavailableError(
-          'Quota policy protection object requires COMPLIANCE Object Lock mode.',
-        );
-      }
     }
 
     const legalHoldRaw = headers.get('x-amz-object-lock-legal-hold')?.trim();
@@ -1439,30 +1495,49 @@ export class AwsManagedQuotaCustody
       );
     }
 
+    const retainUntilRaw = headers.get('x-amz-object-lock-retain-until-date')?.trim();
+    let hasFutureRetention = false;
+    if (retainUntilRaw !== undefined && retainUntilRaw.length > 0) {
+      if (modeRaw === undefined || modeRaw.length === 0) {
+        throw new QuotaCustodyUnavailableError(
+          'Quota policy protection object has a retention date without an Object Lock mode.',
+        );
+      }
+      const retainUntilMs = Date.parse(retainUntilRaw);
+      if (!Number.isFinite(retainUntilMs)) {
+        throw new QuotaCustodyUnavailableError(
+          'Quota policy protection object has an invalid Object Lock retention date.',
+        );
+      }
+      hasFutureRetention = retainUntilMs > this.#now().getTime();
+    }
+
+    const modeSatisfied =
+      modeRaw === undefined ||
+      modeRaw.length === 0 ||
+      this.#requiredObjectLockMode !== 'COMPLIANCE' ||
+      modeRaw === 'COMPLIANCE';
+
+    if (!modeSatisfied) {
+      return {
+        protected: false,
+        reason: 'Quota policy protection object requires COMPLIANCE Object Lock mode.',
+      };
+    }
+
     if (!this.#requireActiveObjectLock) {
-      return;
+      return { protected: true };
     }
 
     const hasLegalHold = legalHoldRaw === 'ON';
-    const retainUntilRaw = headers.get('x-amz-object-lock-retain-until-date')?.trim();
-    let hasFutureRetention = false;
-    if (
-      modeRaw !== undefined &&
-      modeRaw.length > 0 &&
-      retainUntilRaw !== undefined &&
-      retainUntilRaw.length > 0
-    ) {
-      const retainUntilMs = Date.parse(retainUntilRaw);
-      if (Number.isFinite(retainUntilMs) && retainUntilMs > this.#now().getTime()) {
-        hasFutureRetention = true;
-      }
+    if (hasFutureRetention || hasLegalHold) {
+      return { protected: true };
     }
 
-    if (!hasFutureRetention && !hasLegalHold) {
-      throw new QuotaCustodyUnavailableError(
-        'Quota policy protection object lacks active S3 Object Lock protection.',
-      );
-    }
+    return {
+      protected: false,
+      reason: 'Quota policy protection object lacks active S3 Object Lock protection.',
+    };
   }
 
   #parsePolicyProtectionRecord(
@@ -1583,7 +1658,11 @@ export class AwsManagedQuotaCustody
     objectKey: string,
     version: ListedObjectVersion,
     scope: QuotaScopeReference,
-  ): Promise<QuotaPolicyProtectionRecord | undefined> {
+  ): Promise<{
+    readonly isLatest: boolean;
+    readonly protected: boolean;
+    readonly record: QuotaPolicyProtectionRecord;
+  }> {
     const response = await this.#s3Get(objectKey, { versionId: version.versionId });
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
@@ -1592,14 +1671,15 @@ export class AwsManagedQuotaCustody
       );
     }
 
+    // Tamper and integrity checks (versionId match, valid lock headers, JSON
+    // schema, scope, and KMS MAC) run on EVERY version so a corrupted or
+    // forged historical version always fails closed.
+    let lockStatus: { readonly protected: boolean; readonly reason?: string };
     try {
-      this.#assertObjectLockHeaders(response.headers, version.versionId);
+      lockStatus = this.#inspectObjectLockHeaders(response.headers, version.versionId);
     } catch (error) {
       await response.body?.cancel().catch(() => undefined);
-      if (version.isLatest) {
-        throw error;
-      }
-      return undefined;
+      throw error;
     }
 
     const bodyBuffer = await readBoundedBytes(
@@ -1623,7 +1703,13 @@ export class AwsManagedQuotaCustody
         'Quota policy protection record failed AWS KMS MAC verification.',
       );
     }
-    return record;
+    if (version.isLatest && !lockStatus.protected) {
+      throw new QuotaCustodyUnavailableError(
+        lockStatus.reason ??
+          'Quota policy protection object lacks active S3 Object Lock protection.',
+      );
+    }
+    return { isLatest: version.isLatest, protected: lockStatus.protected, record };
   }
 
   async #readPolicyProtection(
@@ -1648,20 +1734,15 @@ export class AwsManagedQuotaCustody
       return undefined;
     }
 
-    const results = await mapWithConcurrency(
-      versions,
-      MAX_CONCURRENT_S3_VERSION_READS,
-      async (version) => ({
-        isLatest: version.isLatest,
-        record: await this.#readPolicyVersion(objectKey, version, scope),
-      }),
+    const results = await mapWithConcurrency(versions, MAX_CONCURRENT_S3_VERSION_READS, (version) =>
+      this.#readPolicyVersion(objectKey, version, scope),
     );
 
     let best:
       | { readonly isLatest: boolean; readonly record: QuotaPolicyProtectionRecord }
       | undefined;
     for (const entry of results) {
-      if (entry.record === undefined) continue;
+      if (!entry.protected) continue;
       if (
         best === undefined ||
         entry.record.minimumTrustedPolicyRevision > best.record.minimumTrustedPolicyRevision ||
@@ -1676,6 +1757,17 @@ export class AwsManagedQuotaCustody
       throw new QuotaCustodyUnavailableError(
         'Quota policy protection object has no valid Object Lock protected version.',
       );
+    }
+
+    for (const entry of results) {
+      if (
+        !entry.protected &&
+        entry.record.minimumTrustedPolicyRevision > best.record.minimumTrustedPolicyRevision
+      ) {
+        throw new QuotaCustodyUnavailableError(
+          'Quota policy protection historical version exceeds active Object Lock protected floor.',
+        );
+      }
     }
 
     const previousFloor = this.#observedFloors.get(scopeKey);

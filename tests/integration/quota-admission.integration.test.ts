@@ -739,6 +739,7 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
       expect(functions.map((fn) => `${fn.proname}/${String(fn.nargs)}`)).toEqual([
         'admit/8',
         'admit/9',
+        'admit_checked/12',
         'finish_attempt/7',
         'get_policy_metadata/1',
         'get_project_usage/1',
@@ -756,6 +757,7 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         expect(fn.config).toContain('search_path=pg_catalog');
         expect(fn.reserver_execute).toBe(
           fn.proname === 'admit' ||
+            fn.proname === 'admit_checked' ||
             fn.proname === 'finish_attempt' ||
             fn.proname === 'get_policy_metadata',
         );
@@ -768,6 +770,14 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
             fn.proname === 'reconcile_ack',
         );
       }
+      expect(functions.find((fn) => fn.proname === 'admit_checked')).toMatchObject({
+        security_definer: true,
+        public_execute: false,
+        reserver_execute: true,
+        processor_execute: false,
+        reconciler_execute: false,
+        reader_execute: false,
+      });
       expect(functions.find((fn) => fn.proname === 'get_policy_metadata')).toMatchObject({
         security_definer: true,
         public_execute: false,

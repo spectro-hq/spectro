@@ -3,12 +3,13 @@ name: spectro-issue20
 services:
   nats:
     image: nats:2.14.6-alpine
-    command: ['--jetstream', '--store_dir', '/data', '--http_port', '8222']
+    command: ['--config', '/etc/nats/local.conf']
     ports:
       - '${SPECTRO_ISSUE20_NATS_PORT:-14222}:4222'
       - '${SPECTRO_ISSUE20_NATS_MONITOR_PORT:-18222}:8222'
     volumes:
       - issue20-nats-data:/data
+      - ./nats.conf:/etc/nats/local.conf:ro
     healthcheck:
       test: ['CMD', 'wget', '--quiet', '--output-document=-', 'http://localhost:8222/healthz']
       interval: 2s

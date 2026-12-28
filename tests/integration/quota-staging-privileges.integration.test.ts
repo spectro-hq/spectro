@@ -428,6 +428,11 @@ async function verifyPrivilegeIsolation(
       ),
     ).rejects.toThrow(/permission denied/i);
     await expect(
+      apiSql.unsafe(
+        "SELECT quota.admit_checked(NULL::text, NULL::text, NULL::text, NULL::text, NULL::bigint, NULL::jsonb, NULL::jsonb, NULL::jsonb, 1000, 'enforce', 1, 1)",
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
       apiSql.unsafe("SELECT quota.finish_attempt(1, 1, '00000000000000000000000000000000', 'ack')"),
     ).rejects.toThrow(/permission denied/i);
     await expect(
@@ -494,6 +499,11 @@ async function verifyPrivilegeIsolation(
     ).rejects.toThrow(/permission denied/i);
     await expect(
       ingestSql.unsafe("SELECT quota.operator_release(1, 'drill', 'drill', 'drill', '[]'::jsonb)"),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      ingestSql.unsafe(
+        "SELECT quota.admit_checked(NULL::text, NULL::text, NULL::text, NULL::text, NULL::bigint, NULL::jsonb, NULL::jsonb, NULL::jsonb, 1000, 'enforce', 1, 1)",
+      ),
     ).rejects.toThrow(/permission denied/i);
     await expect(
       ingestSql.unsafe("SELECT quota.get_project_usage('prj_priv_drill')"),

@@ -86,6 +86,7 @@ services:
     environment:
       NATS_INGEST_PASSWORD: ${NATS_INGEST_PASSWORD:?}
       NATS_PROCESSOR_PASSWORD: ${NATS_PROCESSOR_PASSWORD:?}
+      NATS_ADMIN_PASSWORD: ${NATS_ADMIN_PASSWORD:?}
     volumes:
       - nats-data:/data
       - ./nats.conf:/etc/nats/staging.conf:ro
