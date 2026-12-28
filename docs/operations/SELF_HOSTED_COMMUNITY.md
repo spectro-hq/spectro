@@ -93,7 +93,7 @@ Open `https://<console-host>/`, sign in through your OIDC provider, then create 
 
 ## 5. OIDC provider recipes
 
-All providers must publish HTTPS Discovery, support Authorization Code with S256 PKCE, and return RS256-signed ID tokens whose `iss` and `aud` match. `SPECTRO_OIDC_ISSUER` must match the provider's published `issuer` exactly (mind the trailing slash), and `SPECTRO_OIDC_CLIENT_ID` must match the token `aud`. The API authenticates to the token endpoint with its client secret; `openid-client` negotiates the method from the provider's Discovery metadata (`client_secret_post` is its default, `client_secret_basic` is accepted when the provider advertises it).
+All providers must publish HTTPS Discovery, support Authorization Code with S256 PKCE, and return RS256-signed ID tokens whose `iss` and `aud` match. `SPECTRO_OIDC_ISSUER` must match the provider's published `issuer` exactly (mind the trailing slash), and `SPECTRO_OIDC_CLIENT_ID` must match the token `aud`. The API authenticates to the token endpoint with its client secret using the installed `openid-client` 6.8.8, which uses `client_secret_post` as its client authentication method (hosted-auth passes only the secret to discovery, so there is no automatic fallback). **`client_secret_post` is required — providers that only support `client_secret_basic` (Basic-only) will fail.** Verify your provider advertises `client_secret_post` in its Discovery metadata.
 
 The recipes below are **configuration examples, not a claim of verified support** for every provider version. The only provider interface exercised end-to-end by the project's own verification is the smoke's HTTPS mock OIDC server (`scripts/smoke-self-hosted.mjs`), which implements Discovery + Authorization Code + PKCE with the same contract. Before relying on a recipe, complete a login against your actual provider and verify section 4.
 
@@ -108,7 +108,7 @@ After any provider change, recreate `api` (`docker compose -f infra/self-hosted/
 
 ## 6. Optional TLS SMTP
 
-Outbound notifications (ADR-062) use SMTP. In `.env`, set `SPECTRO_SMTP_HOST`, `SPECTRO_SMTP_PORT`, `SPECTRO_SMTP_SECURE`, `SPECTRO_SMTP_REQUIRE_TLS` (production SMTP requires TLS), `SPECTRO_SMTP_USERNAME`/`SPECTRO_SMTP_PASSWORD` when authenticated, `SPECTRO_SMTP_TOTAL_TIMEOUT_MS`, and `SPECTRO_EMAIL_FROM`. Restart `api` and `processor` after changes. Never log or share the SMTP password.
+Outbound notifications (ADR-062) use SMTP. In `.env`, set `SPECTRO_SMTP_HOST`, `SPECTRO_SMTP_PORT`, `SPECTRO_SMTP_SECURE`, `SPECTRO_SMTP_REQUIRE_TLS` (production SMTP requires TLS), `SPECTRO_SMTP_USERNAME`/`SPECTRO_SMTP_PASSWORD` when authenticated, `SPECTRO_SMTP_TOTAL_TIMEOUT_MS`, and `SPECTRO_EMAIL_FROM`. Apply changes with `docker compose -f infra/self-hosted/compose.yaml up -d --force-recreate api processor` (a plain `restart` does not reload `.env`). Never log or share the SMTP password.
 
 ## 7. Upgrades and rollback
 
@@ -127,8 +127,8 @@ Generated database/NATS passwords are persisted inside the data stores; changing
 
 Rotate each class separately, in a maintenance window, with a fresh backup first:
 
-- **PostgreSQL passwords**: run `ALTER ROLE <role> LOGIN PASSWORD '<new>'` for `spectro_migrator`, `spectro_api`, and `spectro_ingest` (as `spectro_admin`) and update the matching `POSTGRES_*` values in `.env` in the same window, then recreate `migrate`, `api`, `ingest`, and `processor`.
-- **ClickHouse passwords**: run `ALTER USER spectro_api IDENTIFIED WITH sha256_password BY '<new>'` (and the same for `spectro_processor`) as `spectro_admin`, update `CLICKHOUSE_API_PASSWORD`/`CLICKHOUSE_PROCESSOR_PASSWORD` in `.env`, and recreate `api` and `processor`. The `spectro_admin` password itself is applied by the official image only on a fresh volume — do not rely on rotating it in place.
+- **PostgreSQL passwords**: run `ALTER ROLE <role> LOGIN PASSWORD '<new>'` for `spectro_migrator`, `spectro_api`, and `spectro_ingest` (as `spectro_admin`) and update the matching `POSTGRES_*` values in `.env` in the same window, then recreate `migrate`, `api`, `ingest`, and `processor`. The administrator account rotates the same way: `ALTER ROLE spectro_admin LOGIN PASSWORD '<new>'`, update `POSTGRES_ADMIN_PASSWORD` in `.env`, and recreate the `postgres` container (its healthcheck uses `pg_isready`, which does not authenticate, so it stays healthy).
+- **ClickHouse passwords**: run `ALTER USER spectro_api IDENTIFIED WITH sha256_password BY '<new>'` (and the same for `spectro_processor`) as `spectro_admin`, update `CLICKHOUSE_API_PASSWORD`/`CLICKHOUSE_PROCESSOR_PASSWORD` in `.env`, and recreate `api` and `processor`. The administrator account is env-driven: the ClickHouse 26.3 entrypoint regenerates the configured admin XML on every start before checking data-volume initialization, so rotating `spectro_admin` means updating `CLICKHOUSE_ADMIN_PASSWORD` in `.env` and recreating the `clickhouse` container with `up -d --force-recreate clickhouse`.
 - **NATS passwords**: the NATS accounts read `$NATS_INGEST_PASSWORD`, `$NATS_PROCESSOR_PASSWORD`, and `$NATS_ADMIN_PASSWORD` from the container environment at startup, so update `.env` and recreate `nats`, `ingest`, and `processor` together. There is no in-store NATS password to alter.
 - **`SPECTRO_AUTH_CSRF_SECRET`**: rotating it changes the HMAC over session tokens, so outstanding CSRF tokens become invalid while database-backed sessions remain valid. Recreate `api` and have users reload the Console (it refetches the session token pair); no re-login is required.
 - **`SPECTRO_ALERT_SECRET_KEY`**: this key encrypts saved notification-destination secrets (AES-256-GCM). Replacing it makes existing encrypted destinations unreadable — alert delivery fails for those channels. Either keep the old key available (one key is supported at a time; there is no multi-key envelope) and migrate destinations before removing it, or accept recreating every notification channel after rotation. Recreate `api` and `processor` after changing it.
@@ -143,17 +143,38 @@ Rotate each class separately, in a maintenance window, with a fresh backup first
 infra/self-hosted/backup.sh --output-dir /var/backups/spectro
 ```
 
-Creates a unique timestamped directory under `/var/backups/spectro` (mode 0700; the default location is `${XDG_DATA_HOME:-$HOME/.local/share}/spectro-backups`, and the script refuses any output directory inside the repository, which is the Docker build context) with `postgres.dump` (`pg_dump -Fc`), `postgres-globals.sql`, `clickhouse-schema.sql` (a restore-friendly `CREATE DATABASE IF NOT EXISTS` header plus the database and `spectro.events_v1` table DDL), `events.native`, `clickhouse-final-count.txt`, `MANIFEST.txt`, and `SHA256SUMS` (verifiable with `sha256sum -c`). The script reads credentials from the containers' own environments and never prints secrets. It warns that a live backup is not a coordinated point-in-time snapshot: events admitted to JetStream but not yet processed into ClickHouse at capture time are excluded, and the exported count in `clickhouse-final-count.txt` is the count captured at export time — stop ingestion (`docker compose stop ingest`) before backing up when you need exact consistency, then start it again. Encrypt any copy that leaves the host (age/gpg or host-level encrypted storage); an optional signature can be added by the operator on top of the checksums.
+Creates a unique timestamped directory under `/var/backups/spectro` (mode 0700; the default location is `${XDG_DATA_HOME:-$HOME/.local/share}/spectro-backups`, and the script refuses any output directory inside the repository — even through symlinks — because the repository is the Docker build context) with `postgres.dump` (`pg_dump -Fc`), `postgres-globals.sql`, `clickhouse-schema.sql` (a `CREATE DATABASE IF NOT EXISTS spectro;` header plus the `spectro.events_v1` table DDL exported with `SHOW CREATE TABLE ... FORMAT TSVRaw` and `;`-terminated, executable with `clickhouse-client --multiquery`), `events.native`, `clickhouse-final-count.txt`, `MANIFEST.txt`, and `SHA256SUMS` (verifiable with `sha256sum -c`). The script reads credentials from the containers' own environments and never prints secrets.
+
+**Live runs are best-effort only.** A live capture is not a coordinated point-in-time snapshot: events admitted to JetStream but not yet processed into ClickHouse at capture time are excluded, and the post-export `count()` in `clickhouse-final-count.txt` is not a consistent snapshot count while writes are active. Stopping only `ingest` leaves pending JetStream deliveries and an active `processor` draining them, so it does not quiesce the pipeline.
+
+**Verified quiesced capture procedure** (for exact consistency):
+
+```sh
+docker compose -f infra/self-hosted/compose.yaml stop web api ingest
+# Drain the processor: repeat until pending and ackPending are both 0.
+docker compose -f infra/self-hosted/compose.yaml exec processor node services/processor/dist/status.js
+docker compose -f infra/self-hosted/compose.yaml stop processor nats
+infra/self-hosted/backup.sh --output-dir /var/backups/spectro
+docker compose -f infra/self-hosted/compose.yaml start nats processor ingest api web
+```
+
+Encrypt any copy that leaves the host (age/gpg or host-level encrypted storage); an optional signature can be added by the operator on top of the checksums.
 
 ### 9.2 Isolated restore drill (do this before trusting the instance)
 
 1. Copy the backup directory to a separate drill machine (or a second directory on the same host) and decrypt it there.
 2. Verify checksums: `(cd <backup-dir> && sha256sum -c SHA256SUMS)`.
-3. Start throwaway Postgres and ClickHouse containers with **no published ports and no connection to the production network**. Use a distinct bootstrap superuser for Postgres so restoring `postgres-globals.sql` (which recreates the roles, including `spectro_admin`) cannot collide with the drill bootstrap role:
+3. Start throwaway Postgres and ClickHouse containers with **no published ports and no connection to the production network**. Use a distinct bootstrap superuser for Postgres so restoring `postgres-globals.sql` (which recreates the roles, including `spectro_admin`) cannot collide with the drill bootstrap role, and give the drill Postgres its own database:
 
    ```sh
-   docker run --rm -d --name drill-pg -e POSTGRES_USER=drill_admin -e POSTGRES_PASSWORD=drill -v drill-pg:/var/lib/postgresql postgres:18-alpine
+   docker run --rm -d --name drill-pg -e POSTGRES_USER=drill_admin -e POSTGRES_DB=drill -e POSTGRES_PASSWORD=drill -v drill-pg:/var/lib/postgresql postgres:18-alpine
    docker run --rm -d --name drill-ch -e CLICKHOUSE_DB=drill -e CLICKHOUSE_USER=drill_admin -e CLICKHOUSE_PASSWORD=drill -v drill-ch:/var/lib/clickhouse clickhouse/clickhouse-server:26.3.33.24-alpine
+   ```
+
+   Wait for the drill Postgres to accept connections before restoring (fresh volumes initialize asynchronously):
+
+   ```sh
+   until docker exec drill-pg pg_isready -U drill_admin -d drill >/dev/null 2>&1; do sleep 1; done
    ```
 
 4. Restore PostgreSQL in dependency order: apply the globals (roles) first, then create the database, then restore the dump into it:
@@ -164,20 +185,23 @@ Creates a unique timestamped directory under `/var/backups/spectro` (mode 0700; 
    docker exec -i drill-pg pg_restore -U drill_admin --clean --if-exists --exit-on-error -d spectro < postgres.dump
    ```
 
-5. Restore ClickHouse: apply the exported schema (database + `events_v1` table), then load the event rows:
+5. Restore ClickHouse: apply the exported schema (`CREATE DATABASE IF NOT EXISTS` + `events_v1` DDL, `;`-terminated) with `--multiquery`, verify the table exists, then load the event rows:
 
    ```sh
-   docker exec -i drill-ch clickhouse-client -u drill_admin --password drill < clickhouse-schema.sql
+   docker exec -i drill-ch clickhouse-client -u drill_admin --password drill --multiquery < clickhouse-schema.sql
+   docker exec drill-ch clickhouse-client -u drill_admin --password drill -q "SELECT count() FROM system.tables WHERE database = 'spectro' AND name = 'events_v1'"
    docker exec -i drill-ch clickhouse-client -u drill_admin --password drill -q 'INSERT INTO spectro.events_v1 FORMAT Native' < events.native
    ```
 
-6. Verify: `SELECT count() FROM spectro.events_v1` equals `clickhouse-final-count.txt` (captured at export time; a separately sampled count on a live instance may legitimately differ), a sample query returns real rows, and `SELECT count(*) FROM public.control_plane_migrations` in Postgres matches the ledger. Remove the drill containers and volumes afterwards.
+   The table check must return `1` before importing `events.native`.
+
+6. Verify: `SELECT count() FROM spectro.events_v1` equals `clickhouse-final-count.txt` (the count captured at export time; if the backup was taken live, it is best-effort only and a separately sampled count on a live instance may legitimately differ), a sample query returns real rows, and `SELECT count(*) FROM public.control_plane_migrations` in Postgres matches the ledger. Remove the drill containers and volumes afterwards.
 7. Record the drill (date, backup used, counts) in your runbook. A backup that has never been restored is a hope, not a backup.
 
 ### 9.3 Recovery of what backups do not contain
 
 - **The profile `.env` file** holds every credential plus `SPECTRO_ALERT_SECRET_KEY` and `SPECTRO_AUTH_CSRF_SECRET` and is deliberately not in the backup set (the script never reads host-side secrets). Keep an encrypted off-host copy of it with the same care as the backups; restoring data without it requires regenerating credentials and rotating everything per section 8.
-- **`artifacts-data`** (release artifacts and source maps used for symbolication) is not covered by `backup.sh`. Back it up separately, e.g. `docker compose -f infra/self-hosted/compose.yaml exec -T api tar -C /var/lib/spectro/artifacts -czf - . > artifacts-data.tar.gz`, and restore it into a fresh `artifacts-data` volume before starting `api`/`processor`.
+- **`artifacts-data`** (release artifacts and source maps used for symbolication) is not covered by `backup.sh`. Back it up separately, writing directly to the external backup directory (never into the repository working directory): `docker compose -f infra/self-hosted/compose.yaml exec -T api tar -C /var/lib/spectro/artifacts -czf - . > /var/backups/spectro/artifacts-data.tar.gz`. Restore it into a fresh `artifacts-data` volume before starting `api`/`processor`.
 - **Caddy state** (`caddy-data`, `caddy-config`) holds certificates; it is not backed up. A restored host simply re-obtains certificates via ACME.
 
 ## 10. Default-off ADR-067 posture

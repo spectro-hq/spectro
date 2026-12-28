@@ -21,6 +21,23 @@ umask 077
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
+REPO_ROOT_PHYSICAL="$(CDPATH= cd -- "$REPO_ROOT" && pwd -P)"
+
+# Resolves a possibly nonexistent path to a physical (symlink-free) path by
+# resolving the deepest existing ancestor with pwd -P, so a symlink pointing
+# into the repository cannot smuggle an output directory past the build-context
+# rejection below.
+resolve_physical() {
+  path="$1"
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    CDPATH= cd -- "$path" >/dev/null 2>&1 && pwd -P
+    return
+  fi
+  parent="$(dirname -- "$path")"
+  base="$(basename -- "$path")"
+  physical_parent="$(resolve_physical "$parent")" || return 1
+  printf '%s/%s\n' "${physical_parent%/}" "$base"
+}
 
 usage() {
   cat <<'EOF'
@@ -31,18 +48,22 @@ Creates a timestamped backup of the running single-host profile.
 Options:
   --output-dir DIR     Parent directory for the backup directory (default:
                        ${XDG_DATA_HOME:-$HOME/.local/share}/spectro-backups;
-                       must NOT be inside the repository)
+                       must NOT be inside the repository, even through symlinks)
   --project NAME       Docker Compose project name (default: spectro-self-hosted)
   --compose-file PATH  Compose file (default: infra/self-hosted/compose.yaml)
   --help               Show this help
 
 Notes:
   - Requires the profile stack to be running (docker compose exec is used).
-  - Backups are not a coordinated point-in-time snapshot: events admitted to
-    JetStream but not yet processed into ClickHouse at capture time are excluded.
-    Stop ingestion (docker compose stop ingest) before backing up when exact
-    consistency matters; clickhouse-final-count.txt records the count captured
-    at export time either way.
+  - Live captures are best-effort only: events admitted to JetStream but not
+    yet processed into ClickHouse at capture time are excluded, and the
+    post-export count() in clickhouse-final-count.txt is NOT a consistent
+    snapshot count while writes are active. Stopping only the ingest service
+    leaves pending JetStream deliveries and an active processor draining them.
+    For an exact capture, quiesce the pipeline first: stop web, api, and
+    ingest; drain the processor (docker compose exec processor node
+    services/processor/dist/status.js) until pending/ackPending are 0; then
+    stop processor and nats. See docs/operations/SELF_HOSTED_COMMUNITY.md.
   - Never remove the data volumes when stopping or rolling back the stack;
     the volumes hold the live data.
 EOF
@@ -82,12 +103,12 @@ while [ "$#" -gt 0 ]; do
 done
 
 mkdir -p "$output_dir"
-resolved_output_dir="$(CDPATH= cd -- "$output_dir" && pwd)" || {
+resolved_output_dir="$(resolve_physical "$output_dir")" || {
   echo "backup.sh: --output-dir is not accessible: $output_dir" >&2
   exit 2
 }
 case "$resolved_output_dir/" in
-  "$REPO_ROOT/"*)
+  "$REPO_ROOT_PHYSICAL/"*)
     echo "backup.sh: refusing to write backups inside the repository (Docker build context): $resolved_output_dir" >&2
     echo "backup.sh: choose a directory outside the repository, e.g. /var/backups/spectro" >&2
     exit 2
@@ -109,11 +130,16 @@ backup.sh: warnings before capturing:
     trusted storage and encrypt any copy that leaves this host; credential
     custody (including the profile .env file and its SPECTRO_ALERT_SECRET_KEY
     and SPECTRO_AUTH_CSRF_SECRET) remains the operator's responsibility.
-  - This is not a coordinated point-in-time snapshot. Events admitted to
-    JetStream but not yet processed into ClickHouse at capture time are not
-    included; stop ingestion first or accept the skew before relying on it.
-    The exported clickhouse-final-count.txt records the count captured at
-    export time; a separately sampled count on a live instance may differ.
+  - Live captures are best-effort only and are NOT a coordinated
+    point-in-time snapshot: events admitted to JetStream but not yet
+    processed into ClickHouse at capture time are excluded, and the
+    post-export count() in clickhouse-final-count.txt is not a consistent
+    snapshot count while writes are active. Stopping only ingest leaves
+    pending JetStream deliveries and an active processor draining them. For
+    an exact capture, quiesce first: stop web, api, and ingest; drain the
+    processor (docker compose exec processor node
+    services/processor/dist/status.js) until pending/ackPending are 0; then
+    stop processor and nats.
   - Off-host copies must be encrypted (age/gpg or host-level encrypted
     storage). Never copy an unencrypted backup to shared or public storage.
   - Validate backups by restore, not by existence. See the isolated restore
@@ -143,12 +169,11 @@ compose exec -T postgres sh -c \
   > "$backup_dir/postgres-globals.sql"
 
 {
-  echo "-- Spectro ClickHouse schema export (restore-friendly)"
+  echo "-- Spectro ClickHouse schema export (restore-friendly; run with clickhouse-client --multiquery)"
   echo "CREATE DATABASE IF NOT EXISTS spectro;"
   compose exec -T clickhouse sh -c \
-    'clickhouse-client -u spectro_admin --password "$CLICKHOUSE_PASSWORD" -q "SHOW CREATE DATABASE spectro"'
-  compose exec -T clickhouse sh -c \
-    'clickhouse-client -u spectro_admin --password "$CLICKHOUSE_PASSWORD" -q "SHOW CREATE TABLE spectro.events_v1"'
+    'clickhouse-client -u spectro_admin --password "$CLICKHOUSE_PASSWORD" -q "SHOW CREATE TABLE spectro.events_v1 FORMAT TSVRaw"'
+  echo ";"
 } > "$backup_dir/clickhouse-schema.sql"
 
 compose exec -T clickhouse sh -c \
@@ -164,7 +189,7 @@ compose exec -T clickhouse sh -c \
   echo "created: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "project: $project"
   echo "compose-file: $compose_file"
-  echo "capture-mode: live (stop the ingest service before backing up for a quiesced capture)"
+  echo "capture-mode: live (best-effort; not a consistent snapshot count unless the pipeline was quiesced)"
   echo ""
   echo "files:"
   for name in \

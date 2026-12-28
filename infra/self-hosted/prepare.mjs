@@ -74,6 +74,11 @@ function assertOidcIssuer(value) {
   if (url.search !== '' || url.hash !== '') {
     throw new Error('--oidc-issuer must not contain a query string or fragment');
   }
+  if (/[$'"`]/u.test(value)) {
+    throw new Error(
+      '--oidc-issuer must not contain Compose interpolation characters ($, quotes, backticks)',
+    );
+  }
   assertHostname('--oidc-issuer host', url.hostname);
   return url;
 }
@@ -85,7 +90,7 @@ function assertOidcClientId(value) {
   const hasControlCharacter = [...value].some(
     (character) => character.charCodeAt(0) < 0x20 || character.charCodeAt(0) === 0x7f,
   );
-  if (hasControlCharacter || /[\s"$#\\]/u.test(value)) {
+  if (hasControlCharacter || /[\s'"`$#\\]/u.test(value)) {
     throw new Error(
       '--oidc-client-id must not contain whitespace, control characters, quotes, $, or #',
     );

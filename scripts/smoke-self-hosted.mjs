@@ -316,7 +316,7 @@ const server = createServer({ key: tlsKey, cert: tlsCert }, async (request, resp
         response_types_supported: ['code'],
         subject_types_supported: ['public'],
         id_token_signing_alg_values_supported: ['RS256'],
-        token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'none'],
+        token_endpoint_auth_methods_supported: ['client_secret_post'],
         code_challenge_methods_supported: ['S256'],
         scopes_supported: ['openid', 'email'],
       });
@@ -800,6 +800,7 @@ function teardown() {
     { stdio: 'inherit', env: isolatedDockerEnv() },
   );
   if (down.status !== 0) {
+    process.exitCode = 1;
     process.stderr.write(
       '[smoke] WARNING: teardown failed; the temporary project and its files were preserved.\n' +
         `[smoke]   clean up manually with:\n` +

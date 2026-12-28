@@ -7,6 +7,7 @@ import {
   readFileSync,
   readdirSync,
   statSync,
+  symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -227,7 +228,18 @@ test('self-hosted preparation protects credentials, validates inputs, and refuse
   throwsWith(() => runPrepare(withClientId('bad$id')), 'client-id');
   throwsWith(() => runPrepare(withClientId('bad#id')), 'client-id');
   throwsWith(() => runPrepare(withClientId('bad"id')), 'client-id');
+  throwsWith(() => runPrepare(withClientId("bad'id")), 'client-id');
+  throwsWith(() => runPrepare(withClientId("'leading-quote")), 'client-id');
+  throwsWith(() => runPrepare(withClientId('bad`id')), 'client-id');
   throwsWith(() => runPrepare(withClientId('bad\nid')), 'client-id');
+  throwsWith(
+    () => runPrepare(withIssuer('https://id.example.com/$VARIABLE')),
+    'interpolation characters',
+  );
+  throwsWith(
+    () => runPrepare(withIssuer("https://id.example.com/'quote")),
+    'interpolation characters',
+  );
 
   // Invalid raw inputs are never echoed back in error messages.
   try {
@@ -450,9 +462,12 @@ test('self-hosted backup script is executable, parses, rejects in-repo outputs, 
   assert.match(backup, /SHA256SUMS/);
   assert.match(backup, /mkdir -m 700/);
   assert.match(backup, /openssl rand -hex 4/);
-  assert.match(backup, /SHOW CREATE TABLE spectro\.events_v1/);
-  assert.match(backup, /CREATE DATABASE IF NOT EXISTS spectro/);
+  assert.match(backup, /SHOW CREATE TABLE spectro\.events_v1 FORMAT TSVRaw/);
+  assert.doesNotMatch(backup, /SHOW CREATE DATABASE/, 'no redundant database DDL export');
+  assert.match(backup, /CREATE DATABASE IF NOT EXISTS spectro;/);
   assert.match(backup, /XDG_DATA_HOME/);
+  assert.match(backup, /pwd -P/, 'output dirs must be resolved physically against the repo root');
+  assert.match(backup, /resolve_physical/);
   assert.doesNotMatch(backup, /down\s+--volumes/, 'backup.sh must never remove volumes');
   assert.doesNotMatch(backup, /\bTTL\b/i);
   assert.equal(spawnSync('bash', ['-n', backupScript], { encoding: 'utf8' }).status, 0);
@@ -470,6 +485,34 @@ test('self-hosted backup script is executable, parses, rejects in-repo outputs, 
     /refusing to write backups inside the repository/,
     'the rejection must name the repository build-context hazard',
   );
+
+  // An external symlink pointing inside the repository must be rejected too:
+  // the physical (pwd -P) resolution must catch what a lexical check misses.
+  const linkDirectory = mkdtempSync(join(tmpdir(), 'spectro-backup-link-'));
+  const linkPath = join(linkDirectory, 'into-repo');
+  symlinkSync(join(root, 'infra', 'staging'), linkPath);
+  const symlinkRejected = spawnSync('bash', [backupScript, '--output-dir', linkPath], {
+    encoding: 'utf8',
+  });
+  assert.notEqual(
+    symlinkRejected.status,
+    0,
+    'backup.sh must reject a symlinked output directory pointing inside the repository',
+  );
+  assert.match(String(symlinkRejected.stderr), /refusing to write backups inside the repository/);
+});
+
+test('operator guide documents the quiesced capture, drill readiness, and required OIDC method', () => {
+  const guide = readFileSync(join(root, 'docs/operations/SELF_HOSTED_COMMUNITY.md'), 'utf8');
+  assert.match(guide, /POSTGRES_DB=drill/);
+  assert.match(guide, /pg_isready/);
+  assert.match(guide, /--multiquery/);
+  assert.match(guide, /\/var\/backups\/spectro\/artifacts-data\.tar\.gz/);
+  assert.match(guide, /client_secret_post` is required/);
+  assert.match(guide, /up -d --force-recreate api processor/);
+  assert.match(guide, /stop web api ingest/);
+  assert.match(guide, /status\.js/);
+  assert.match(guide, /pending\/ackPending|pending and ackPending/);
 });
 
 test('self-hosted smoke script parses, isolates itself, and scopes teardown to its own project', () => {
@@ -516,8 +559,12 @@ test('self-hosted smoke script parses, isolates itself, and scopes teardown to i
 
   // Diagnostics redact secrets and teardown preserves recovery info on failure.
   assert.match(smoke, /function redact\(/);
-  assert.match(smoke, /teardown failed/);
   assert.match(smoke, /rmSync\(tempDir/);
+  // A failed teardown must never exit 0: the failure branch sets exitCode 1
+  // while keeping the recovery instructions.
+  const teardownSource = smoke.slice(smoke.indexOf('function teardown()'));
+  assert.match(teardownSource, /teardown failed/);
+  assert.match(teardownSource, /process\.exitCode = 1;/);
 
   // The smoke script may name staging hosts only inside its own defensive
   // assertion that the generated .env never contains them.
