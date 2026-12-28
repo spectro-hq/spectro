@@ -1,3 +1,9 @@
+import {
+  RetentionPolicyError,
+  effectiveTrustedNowMs,
+  isLogicallyExpired,
+  type RetentionPolicyPort,
+} from '@spectro/pipeline';
 import type { Envelope, SpectroEvent } from '@spectro/protocol';
 
 import { EventAdmissionVerificationError, type EventAdmissionPort } from './event-admission.js';
@@ -42,6 +48,7 @@ export interface ProcessEnvelopeOptions {
 
 export interface ProcessEnvelopeResult {
   processed: number;
+  expiredSkipped?: number;
 }
 
 export type ProcessorClock = () => number;
@@ -94,6 +101,7 @@ export class EventProcessor {
   readonly #symbolication: SymbolicationService | undefined;
   readonly #observer: ProcessedEventObserver | undefined;
   readonly #eventAdmission: EventAdmissionPort | undefined;
+  readonly #retentionPolicy: RetentionPolicyPort | undefined;
 
   constructor(
     writer: ProcessedEventWriter,
@@ -101,12 +109,14 @@ export class EventProcessor {
     symbolication?: SymbolicationService,
     observer?: ProcessedEventObserver,
     eventAdmission?: EventAdmissionPort,
+    retentionPolicy?: RetentionPolicyPort,
   ) {
     this.#writer = writer;
     this.#clock = clock;
     this.#symbolication = symbolication;
     this.#observer = observer;
     this.#eventAdmission = eventAdmission;
+    this.#retentionPolicy = retentionPolicy;
   }
 
   async process(
@@ -119,6 +129,10 @@ export class EventProcessor {
         'Fenced submission deliveries require EventAdmissionPort verification.',
       );
     }
+    const retentionState =
+      this.#retentionPolicy === undefined
+        ? undefined
+        : await this.#retentionPolicy.getRetentionState();
     const rawEvents = envelope.items.map((item) => item.payload);
     let verifiedAdmissions: Awaited<ReturnType<EventAdmissionPort['resolveAndVerify']>> | undefined;
     if (options.submissionId !== undefined) {
@@ -138,10 +152,45 @@ export class EventProcessor {
     }
 
     const processedAt = this.#clock();
-    const events: ProcessedEvent[] = [];
+    const isRetentionActive = retentionState !== undefined && retentionState.mode !== 'off';
+    if (!isRetentionActive) {
+      const events: ProcessedEvent[] = [];
+      for (let index = 0; index < rawEvents.length; index += 1) {
+        const event = rawEvents[index]!;
+        let admittedAt = options.admittedAt;
+        if (verifiedAdmissions !== undefined) {
+          const verified = verifiedAdmissions[index]!;
+          if (
+            verified.projectId !== event.context.project.id ||
+            verified.environment !== event.context.environment ||
+            verified.eventId !== event.id
+          ) {
+            throw new EventAdmissionVerificationError(
+              'scope_mismatch',
+              'Verified event admission record does not match the envelope event.',
+            );
+          }
+          admittedAt = verified.firstAdmissionMs;
+        }
+        events.push(
+          // oxlint-disable-next-line no-await-in-loop -- freeze error symbolication decisions deterministically before ClickHouse append.
+          await processEvent(event, envelope.sentAt, admittedAt, processedAt, this.#symbolication),
+        );
+      }
+      await this.#writer.append(events);
+      await this.#observer?.observeAll(events);
+      return { processed: events.length };
+    }
+
+    // Pass 1: validate every event's admission timestamp and filter logically
+    // expired events BEFORE any symbolication, ClickHouse append, or ADR-062
+    // observation side effects can occur.
+    const trustedNowMs = effectiveTrustedNowMs(processedAt, retentionState.recoveryFloorMs);
+    const unexpired: { readonly event: SpectroEvent; readonly admittedAt: number }[] = [];
+    let expiredSkipped = 0;
     for (let index = 0; index < rawEvents.length; index += 1) {
       const event = rawEvents[index]!;
-      let admittedAt = options.admittedAt;
+      let admittedAt: number;
       if (verifiedAdmissions !== undefined) {
         const verified = verifiedAdmissions[index]!;
         if (
@@ -154,15 +203,55 @@ export class EventProcessor {
             'Verified event admission record does not match the envelope event.',
           );
         }
+        if (!Number.isSafeInteger(verified.firstAdmissionMs) || verified.firstAdmissionMs <= 0) {
+          throw new RetentionPolicyError(
+            'missing_admission_metadata',
+            'Fenced event admission record is missing a positive first-admission timestamp.',
+          );
+        }
         admittedAt = verified.firstAdmissionMs;
+      } else {
+        if (
+          options.admittedAt === undefined ||
+          !Number.isSafeInteger(options.admittedAt) ||
+          options.admittedAt < 0
+        ) {
+          throw new RetentionPolicyError(
+            'missing_admission_metadata',
+            'Non-fenced event is missing admission metadata while retention is active.',
+          );
+        }
+        // Preserve explicit legacy zero verbatim; anchoring uses legacyCutoverMs.
+        admittedAt = options.admittedAt;
       }
+      if (isLogicallyExpired(admittedAt, retentionState, trustedNowMs)) {
+        expiredSkipped += 1;
+        continue;
+      }
+      unexpired.push({ event, admittedAt });
+    }
+
+    // Pass 2: process, persist, and observe only unexpired events.
+    const events: ProcessedEvent[] = [];
+    for (const item of unexpired) {
       events.push(
         // oxlint-disable-next-line no-await-in-loop -- freeze error symbolication decisions deterministically before ClickHouse append.
-        await processEvent(event, envelope.sentAt, admittedAt, processedAt, this.#symbolication),
+        await processEvent(
+          item.event,
+          envelope.sentAt,
+          item.admittedAt,
+          processedAt,
+          this.#symbolication,
+        ),
       );
     }
-    await this.#writer.append(events);
-    await this.#observer?.observeAll(events);
-    return { processed: events.length };
+    if (events.length > 0) {
+      await this.#writer.append(events);
+      await this.#observer?.observeAll(events);
+    }
+    return {
+      processed: events.length,
+      ...(expiredSkipped > 0 ? { expiredSkipped } : {}),
+    };
   }
 }

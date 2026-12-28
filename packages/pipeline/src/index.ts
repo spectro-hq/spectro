@@ -8,5 +8,6 @@ export * from './operations.js';
 export * from './outbound.js';
 export * from './quota-custody.js';
 export * from './quota-identity.js';
+export * from './retention.js';
 export * from './secrets.js';
 export * from './upgrade-jetstream-cli.js';

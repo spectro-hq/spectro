@@ -170,6 +170,7 @@ export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise
     {
       readonly can_resolve: boolean;
       readonly can_metadata: boolean;
+      readonly can_retention_state: boolean;
       readonly can_execute_non_allowlisted_quota_function: boolean;
       readonly has_quota_create: boolean;
       readonly quota_table_count: number;
@@ -187,6 +188,11 @@ export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise
         'quota.get_policy_metadata(text)',
         'EXECUTE'
       ) AS can_metadata,
+      has_function_privilege(
+        current_user,
+        'quota.get_retention_state()',
+        'EXECUTE'
+      ) AS can_retention_state,
       EXISTS (
         SELECT 1
         FROM pg_catalog.pg_proc AS p
@@ -194,7 +200,8 @@ export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise
         WHERE n.nspname = 'quota'
           AND p.oid NOT IN (
             'quota.resolve_event_admissions(jsonb)'::regprocedure,
-            'quota.get_policy_metadata(text)'::regprocedure
+            'quota.get_policy_metadata(text)'::regprocedure,
+            'quota.get_retention_state()'::regprocedure
           )
           AND has_function_privilege(current_user, p.oid, 'EXECUTE')
       ) AS can_execute_non_allowlisted_quota_function,
@@ -223,7 +230,7 @@ export async function verifyEventAdmissionProcessorPrivileges(sql: Sql): Promise
   if (row === undefined || row.quota_table_count < 1) {
     throw new Error('Could not verify event-admission processor database privileges.');
   }
-  if (!row.can_resolve || !row.can_metadata) {
+  if (!row.can_resolve || !row.can_metadata || !row.can_retention_state) {
     throw new Error(
       'Event-admission processor database role is missing required EXECUTE privileges on read-only admission functions.',
     );

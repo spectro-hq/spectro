@@ -9,6 +9,7 @@ import {
   type PerformanceQueryStore,
 } from './performance.js';
 import {
+  appendClickHouseLogicalExpiryClause,
   appendDimensionFilterClauses,
   baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
@@ -19,6 +20,7 @@ import {
   resolveClickHouseExecutionGuards,
   type ClickHouseExecutionGuards,
   type ClickHouseJsonEachRowClient,
+  type ClickHouseRetentionOptions,
 } from './clickhouse-shared.js';
 
 const rowSchema = z.object({
@@ -64,13 +66,16 @@ function toGroup(row: z.infer<typeof rowSchema>): PerformanceGroup {
 export class ClickHousePerformanceQueryStore implements PerformanceQueryStore {
   readonly #client: ClickHousePerformanceQueryClient;
   readonly #guards: ClickHouseExecutionGuards;
+  readonly #retention: ClickHouseRetentionOptions | undefined;
 
   constructor(
     client: ClickHousePerformanceQueryClient,
     guards: Partial<ClickHouseExecutionGuards> = {},
+    retention?: ClickHouseRetentionOptions,
   ) {
     this.#client = client;
     this.#guards = resolveClickHouseExecutionGuards(guards);
+    this.#retention = retention;
   }
 
   async list(query: PerformanceListQuery): Promise<PerformanceListPage> {
@@ -94,6 +99,7 @@ export class ClickHousePerformanceQueryStore implements PerformanceQueryStore {
       parameters.releaseVersion = query.release;
     }
     appendDimensionFilterClauses(conditions, parameters, query);
+    await appendClickHouseLogicalExpiryClause(conditions, parameters, this.#retention);
     const cursorClause = query.cursor
       ? `HAVING last_seen_ms < {cursorLastSeen:UInt64}
           OR (last_seen_ms = {cursorLastSeen:UInt64} AND metric < {cursorMetric:String})

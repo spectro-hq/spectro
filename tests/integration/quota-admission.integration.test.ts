@@ -740,9 +740,11 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
         'admit/8',
         'admit/9',
         'admit_checked/12',
+        'enforce_retention_state_monotonicity/0',
         'finish_attempt/7',
         'get_policy_metadata/1',
         'get_project_usage/1',
+        'get_retention_state/0',
         'list_unresolved_reservations/4',
         'operator_release/5',
         'period_for/1',
@@ -753,7 +755,9 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
       ]);
       for (const fn of functions) {
         expect(fn.public_execute).toBe(false);
-        expect(fn.reader_execute).toBe(fn.proname === 'get_project_usage');
+        expect(fn.reader_execute).toBe(
+          fn.proname === 'get_project_usage' || fn.proname === 'get_retention_state',
+        );
         expect(fn.config).toContain('search_path=pg_catalog');
         expect(fn.reserver_execute).toBe(
           fn.proname === 'admit' ||
@@ -762,7 +766,9 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
             fn.proname === 'get_policy_metadata',
         );
         expect(fn.processor_execute).toBe(
-          fn.proname === 'resolve_event_admissions' || fn.proname === 'get_policy_metadata',
+          fn.proname === 'resolve_event_admissions' ||
+            fn.proname === 'get_policy_metadata' ||
+            fn.proname === 'get_retention_state',
         );
         expect(fn.reconciler_execute).toBe(
           fn.proname === 'list_unresolved_reservations' ||
@@ -770,6 +776,24 @@ suite('quota admission schema and repository (ADR-067 default-off PR 2)', () => 
             fn.proname === 'reconcile_ack',
         );
       }
+      expect(functions.find((fn) => fn.proname === 'get_retention_state')).toMatchObject({
+        security_definer: true,
+        public_execute: false,
+        reserver_execute: false,
+        processor_execute: true,
+        reconciler_execute: false,
+        reader_execute: true,
+      });
+      expect(
+        functions.find((fn) => fn.proname === 'enforce_retention_state_monotonicity'),
+      ).toMatchObject({
+        security_definer: false,
+        public_execute: false,
+        reserver_execute: false,
+        processor_execute: false,
+        reconciler_execute: false,
+        reader_execute: false,
+      });
       expect(functions.find((fn) => fn.proname === 'admit_checked')).toMatchObject({
         security_definer: true,
         public_execute: false,

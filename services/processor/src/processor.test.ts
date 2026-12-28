@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  RetentionPolicyError,
+  type ActiveRetentionState,
+  type InactiveRetentionState,
+  type RetentionPolicyPort,
+} from '@spectro/pipeline';
+import {
   ENVELOPE_VERSION,
   EVENT_VERSION,
   type Envelope,
@@ -380,5 +386,249 @@ describe('EventProcessor', () => {
     expect(symbolicate).not.toHaveBeenCalled();
     expect(append).not.toHaveBeenCalled();
     expect(observeAll).not.toHaveBeenCalled();
+  });
+
+  describe('logical expiry guard', () => {
+    const cutover = 1_790_000_000_000;
+    const interval = 30 * 24 * 60 * 60 * 1_000;
+    const activeRetention: ActiveRetentionState = {
+      mode: 'logical',
+      switchMode: 'logical',
+      stateMode: 'logical',
+      policyRevision: 2,
+      retentionIntervalMs: interval,
+      legacyCutoverMs: cutover,
+      recoveryFloorMs: 0,
+      updatedAtMs: cutover,
+    };
+    const offRetention: InactiveRetentionState = {
+      mode: 'off',
+      switchMode: 'off',
+      stateMode: 'off',
+      policyRevision: 1,
+      retentionIntervalMs: null,
+      legacyCutoverMs: null,
+      recoveryFloorMs: 0,
+      updatedAtMs: cutover,
+    };
+
+    it('preserves existing behavior when retention mode is off', async () => {
+      const written: ProcessedEvent[][] = [];
+      const processor = new EventProcessor(
+        {
+          append: async (events) => {
+            written.push([...events]);
+          },
+        },
+        () => cutover + interval * 10,
+        undefined,
+        undefined,
+        undefined,
+        { getRetentionState: async () => offRetention },
+      );
+
+      await expect(
+        processor.process(envelopeOf(errorEvent('Old while off')), { admittedAt: 1_000 }),
+      ).resolves.toEqual({ processed: 1 });
+      expect(written[0]?.[0]?.processing.admittedAt).toBe(1_000);
+    });
+
+    it('filters expired events in mixed envelopes before symbolication, write, and ADR-062 observation', async () => {
+      const oldExpired: SpectroEvent<'error'> = {
+        ...errorEvent('Expired error'),
+        id: '01994f34-b106-79a3-9865-d835ac0347a1',
+        // Adversarial far-future client timestamp must NOT prevent expiry.
+        timestamp: cutover + interval * 20,
+      };
+      const newUnexpired: SpectroEvent<'error'> = {
+        ...errorEvent('Fresh error'),
+        id: '01994f34-b106-79a3-9865-d835ac0347a2',
+        // Old client timestamp (e.g. offline retry) must NOT trigger expiry.
+        timestamp: cutover - interval * 5,
+      };
+      const now = cutover + interval + 1_000;
+      const symbolicate = vi.fn<SymbolicationService['symbolicate']>(async () => ({
+        errorFingerprint: 'a'.repeat(32),
+        fingerprintVersion: 2,
+        symbolication: { status: 'not_applicable' as const },
+      }));
+      const written: ProcessedEvent[][] = [];
+      const observed: ProcessedEvent[][] = [];
+      const eventAdmission: EventAdmissionPort = {
+        resolveAndVerify: async () => [
+          {
+            projectId: 'prj_checkout',
+            environment: 'production',
+            eventId: oldExpired.id,
+            firstAdmissionMs: cutover + 1_000, // deadline === now (expired)
+            epoch: 1,
+            digestKeyVersion: 1,
+            state: 'confirmed',
+            tombstone: true,
+            tombstoneMs: now,
+            hasActiveLink: true,
+          },
+          {
+            projectId: 'prj_checkout',
+            environment: 'production',
+            eventId: newUnexpired.id,
+            firstAdmissionMs: cutover + 1_001, // deadline === now + 1 (unexpired)
+            epoch: 2,
+            digestKeyVersion: 1,
+            state: 'confirmed',
+            tombstone: false,
+            tombstoneMs: null,
+            hasActiveLink: true,
+          },
+        ],
+      };
+
+      const processor = new EventProcessor(
+        {
+          append: async (events) => {
+            written.push([...events]);
+          },
+        },
+        () => now,
+        { symbolicate } as unknown as SymbolicationService,
+        {
+          observeAll: async (events) => {
+            observed.push([...events]);
+          },
+        },
+        eventAdmission,
+        { getRetentionState: async () => activeRetention },
+      );
+
+      await expect(
+        processor.process(envelopeOf(oldExpired, newUnexpired), {
+          admittedAt: now,
+          submissionId: 'b'.repeat(64),
+        }),
+      ).resolves.toEqual({ processed: 1, expiredSkipped: 1 });
+      expect(symbolicate).toHaveBeenCalledTimes(1);
+      expect(symbolicate).toHaveBeenCalledWith(newUnexpired);
+      expect(written[0]?.map((item) => item.event.id)).toEqual([newUnexpired.id]);
+      expect(written[0]?.[0]?.processing.admittedAt).toBe(cutover + 1_001);
+      expect(observed[0]?.map((item) => item.event.id)).toEqual([newUnexpired.id]);
+    });
+
+    it('uses legacy cutover for non-fenced admittedAt=0 without mutating zero and skips writer when all expired', async () => {
+      const legacyEvent = errorEvent('Legacy event');
+      const written: ProcessedEvent[][] = [];
+      const observed: ProcessedEvent[][] = [];
+      let now = cutover + interval - 1;
+      const processor = new EventProcessor(
+        {
+          append: async (events) => {
+            written.push([...events]);
+          },
+        },
+        () => now,
+        undefined,
+        {
+          observeAll: async (events) => {
+            observed.push([...events]);
+          },
+        },
+        undefined,
+        { getRetentionState: async () => activeRetention },
+      );
+
+      await expect(processor.process(envelopeOf(legacyEvent), { admittedAt: 0 })).resolves.toEqual({
+        processed: 1,
+      });
+      expect(written[0]?.[0]?.processing.admittedAt).toBe(0);
+
+      now = cutover + interval;
+      await expect(processor.process(envelopeOf(legacyEvent), { admittedAt: 0 })).resolves.toEqual({
+        processed: 0,
+        expiredSkipped: 1,
+      });
+      expect(written).toHaveLength(1);
+      expect(observed).toHaveLength(1);
+    });
+
+    it('fails closed on missing admission metadata for fenced or non-fenced deliveries and retention outages', async () => {
+      const symbolicate = vi.fn<SymbolicationService['symbolicate']>();
+      const append = vi.fn<ProcessedEventWriter['append']>();
+      const observeAll = vi.fn<ProcessedEventObserver['observeAll']>();
+      const evt = errorEvent('Missing admission');
+
+      // Fenced delivery returning firstAdmissionMs = 0 must fail closed.
+      const fencedZeroProcessor = new EventProcessor(
+        { append },
+        () => cutover + 100,
+        { symbolicate } as unknown as SymbolicationService,
+        { observeAll },
+        {
+          resolveAndVerify: async () => [
+            {
+              projectId: 'prj_checkout',
+              environment: 'production',
+              eventId: evt.id,
+              firstAdmissionMs: 0,
+              epoch: 1,
+              digestKeyVersion: 1,
+              state: 'confirmed',
+              tombstone: false,
+              tombstoneMs: null,
+              hasActiveLink: true,
+            },
+          ],
+        },
+        { getRetentionState: async () => activeRetention },
+      );
+      await expect(
+        fencedZeroProcessor.process(envelopeOf(evt), {
+          admittedAt: cutover + 100,
+          submissionId: 'c'.repeat(64),
+        }),
+      ).rejects.toMatchObject({
+        name: 'RetentionPolicyError',
+        code: 'missing_admission_metadata',
+      });
+
+      // Non-fenced delivery missing admittedAt must fail closed.
+      const nonFencedMissingProcessor = new EventProcessor(
+        { append },
+        () => cutover + 100,
+        { symbolicate } as unknown as SymbolicationService,
+        { observeAll },
+        undefined,
+        { getRetentionState: async () => activeRetention },
+      );
+      await expect(nonFencedMissingProcessor.process(envelopeOf(evt))).rejects.toMatchObject({
+        name: 'RetentionPolicyError',
+        code: 'missing_admission_metadata',
+      });
+
+      // Retention outage fails closed before event verification, symbolication, write, or observe.
+      const resolveAndVerify = vi.fn<EventAdmissionPort['resolveAndVerify']>();
+      const failingPort: RetentionPolicyPort = {
+        getRetentionState: async () => {
+          throw new RetentionPolicyError('retention_unavailable', 'down');
+        },
+      };
+      const outageProcessor = new EventProcessor(
+        { append },
+        () => cutover + 100,
+        { symbolicate } as unknown as SymbolicationService,
+        { observeAll },
+        { resolveAndVerify },
+        failingPort,
+      );
+      await expect(
+        outageProcessor.process(envelopeOf(evt), {
+          admittedAt: cutover + 100,
+          submissionId: 'd'.repeat(64),
+        }),
+      ).rejects.toMatchObject({ code: 'retention_unavailable' });
+
+      expect(resolveAndVerify).not.toHaveBeenCalled();
+      expect(symbolicate).not.toHaveBeenCalled();
+      expect(append).not.toHaveBeenCalled();
+      expect(observeAll).not.toHaveBeenCalled();
+    });
   });
 });

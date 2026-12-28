@@ -9,6 +9,7 @@ import {
   type NetworkQueryStore,
 } from './network.js';
 import {
+  appendClickHouseLogicalExpiryClause,
   appendDimensionFilterClauses,
   baseClickHouseParams,
   CLICKHOUSE_EVENTS_TABLE,
@@ -19,6 +20,7 @@ import {
   resolveClickHouseExecutionGuards,
   type ClickHouseExecutionGuards,
   type ClickHouseJsonEachRowClient,
+  type ClickHouseRetentionOptions,
 } from './clickhouse-shared.js';
 
 const rowSchema = z.object({
@@ -74,13 +76,16 @@ function toGroup(row: z.infer<typeof rowSchema>): NetworkGroup {
 export class ClickHouseNetworkQueryStore implements NetworkQueryStore {
   readonly #client: ClickHouseNetworkQueryClient;
   readonly #guards: ClickHouseExecutionGuards;
+  readonly #retention: ClickHouseRetentionOptions | undefined;
 
   constructor(
     client: ClickHouseNetworkQueryClient,
     guards: Partial<ClickHouseExecutionGuards> = {},
+    retention?: ClickHouseRetentionOptions,
   ) {
     this.#client = client;
     this.#guards = resolveClickHouseExecutionGuards(guards);
+    this.#retention = retention;
   }
 
   async list(query: NetworkListQuery): Promise<NetworkListPage> {
@@ -113,6 +118,7 @@ export class ClickHouseNetworkQueryStore implements NetworkQueryStore {
       parameters.releaseVersion = query.release;
     }
     appendDimensionFilterClauses(conditions, parameters, query);
+    await appendClickHouseLogicalExpiryClause(conditions, parameters, this.#retention);
     const cursorClause = query.cursor
       ? `HAVING tuple(last_seen_ms, initiator, method, request_url, page_path)
           < tuple({cursorLastSeen:UInt64}, {cursorInitiator:String}, {cursorMethod:String}, {cursorUrl:String}, {cursorPagePath:String})`

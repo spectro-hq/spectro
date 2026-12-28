@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import {
+  appendClickHouseLogicalExpiryClause,
   appendDimensionFilterClauses,
   appendSubstringSearchClause,
   CLICKHOUSE_EVENTS_TABLE,
@@ -9,6 +10,7 @@ import {
   resolveClickHouseExecutionGuards,
   type ClickHouseExecutionGuards,
   type ClickHouseJsonEachRowClient,
+  type ClickHouseRetentionOptions,
 } from './clickhouse-shared.js';
 import {
   MAX_TIMESERIES_SERIES,
@@ -111,13 +113,16 @@ function baseTimeseriesConditions(
 export class ClickHouseTimeseriesQueryStore implements TimeseriesQueryStore {
   readonly #client: ClickHouseJsonEachRowClient;
   readonly #guards: ClickHouseExecutionGuards;
+  readonly #retention: ClickHouseRetentionOptions | undefined;
 
   constructor(
     client: ClickHouseJsonEachRowClient,
     guards: Partial<ClickHouseExecutionGuards> = {},
+    retention?: ClickHouseRetentionOptions,
   ) {
     this.#client = client;
     this.#guards = resolveClickHouseExecutionGuards(guards);
+    this.#retention = retention;
   }
 
   async events(query: EventsTimeseriesQuery): Promise<EventsTimeseriesResponse> {
@@ -155,6 +160,7 @@ export class ClickHouseTimeseriesQueryStore implements TimeseriesQueryStore {
       }
       appendSubstringSearchClause(conditions, parameters, query.type, query.query);
     }
+    await appendClickHouseLogicalExpiryClause(conditions, parameters, this.#retention);
 
     const whereSql = conditions.join('\n          AND ');
     const settings = clickHouseExecutionSettingsClause(this.#guards);
@@ -317,6 +323,7 @@ export class ClickHouseTimeseriesQueryStore implements TimeseriesQueryStore {
     if (query.query !== undefined) {
       appendSubstringSearchClause(conditions, parameters, 'error', query.query);
     }
+    await appendClickHouseLogicalExpiryClause(conditions, parameters, this.#retention);
 
     const result = await this.#client.query({
       query: `
@@ -381,6 +388,7 @@ export class ClickHouseTimeseriesQueryStore implements TimeseriesQueryStore {
       parameters.releaseVersion = query.release;
     }
     appendDimensionFilterClauses(conditions, parameters, query);
+    await appendClickHouseLogicalExpiryClause(conditions, parameters, this.#retention);
 
     const unit = query.metric === undefined ? null : performanceMetricUnit(query.metric);
     const percentileSelect =
@@ -481,6 +489,7 @@ export class ClickHouseTimeseriesQueryStore implements TimeseriesQueryStore {
       parameters.releaseVersion = query.release;
     }
     appendDimensionFilterClauses(conditions, parameters, query);
+    await appendClickHouseLogicalExpiryClause(conditions, parameters, this.#retention);
 
     const result = await this.#client.query({
       query: `

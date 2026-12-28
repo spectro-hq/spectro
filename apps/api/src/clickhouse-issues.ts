@@ -8,6 +8,7 @@ import {
   type IssueQueryStore,
 } from './issues.js';
 import {
+  appendClickHouseLogicalExpiryClause,
   appendDimensionFilterClauses,
   appendSubstringSearchClause,
   baseClickHouseParams,
@@ -18,6 +19,7 @@ import {
   resolveClickHouseExecutionGuards,
   type ClickHouseExecutionGuards,
   type ClickHouseJsonEachRowClient,
+  type ClickHouseRetentionOptions,
 } from './clickhouse-shared.js';
 
 const issueRowSchema = z
@@ -57,10 +59,16 @@ function toIssue(row: z.infer<typeof issueRowSchema>): ErrorIssueSummary {
 export class ClickHouseIssueQueryStore implements IssueQueryStore {
   readonly #client: ClickHouseIssueQueryClient;
   readonly #guards: ClickHouseExecutionGuards;
+  readonly #retention: ClickHouseRetentionOptions | undefined;
 
-  constructor(client: ClickHouseIssueQueryClient, guards: Partial<ClickHouseExecutionGuards> = {}) {
+  constructor(
+    client: ClickHouseIssueQueryClient,
+    guards: Partial<ClickHouseExecutionGuards> = {},
+    retention?: ClickHouseRetentionOptions,
+  ) {
     this.#client = client;
     this.#guards = resolveClickHouseExecutionGuards(guards);
+    this.#retention = retention;
   }
 
   async list(query: IssueListQuery): Promise<IssueListPage> {
@@ -86,6 +94,7 @@ export class ClickHouseIssueQueryStore implements IssueQueryStore {
     if (query.query !== undefined) {
       appendSubstringSearchClause(conditions, parameters, 'error', query.query);
     }
+    await appendClickHouseLogicalExpiryClause(conditions, parameters, this.#retention);
 
     const cursorClause =
       query.cursor === undefined

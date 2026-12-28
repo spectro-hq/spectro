@@ -1,8 +1,30 @@
+import { resolveClickHouseLogicalExpiryClause, type RetentionPolicyPort } from '@spectro/pipeline';
 import { z } from 'zod';
 
 import type { EnrichedDimensionFilters } from './query-filters.js';
 
 export const CLICKHOUSE_EVENTS_TABLE = 'spectro.events_v1';
+
+export interface ClickHouseRetentionOptions {
+  readonly retentionPolicy?: RetentionPolicyPort;
+  readonly clock?: () => number;
+}
+
+export async function appendClickHouseLogicalExpiryClause(
+  conditions: string[],
+  parameters: Record<string, unknown>,
+  options?: ClickHouseRetentionOptions,
+): Promise<void> {
+  const clause = await resolveClickHouseLogicalExpiryClause(
+    options?.retentionPolicy,
+    (options?.clock ?? Date.now)(),
+  );
+  if (clause === undefined) {
+    return;
+  }
+  conditions.push(clause.sql);
+  Object.assign(parameters, clause.parameters);
+}
 
 export interface ClickHouseExecutionGuards {
   readonly maxExecutionTimeSeconds: number;

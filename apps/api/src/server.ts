@@ -25,6 +25,11 @@ import { ClickHouseReleaseQueryStore } from './clickhouse-releases.js';
 import { ClickHouseTimeseriesQueryStore } from './clickhouse-timeseries.js';
 import { createPostgresIssueLifecycleStore } from './postgres-issue-lifecycle.js';
 import { PostgresAlertingStore } from './postgres-alerting.js';
+import {
+  PostgresRetentionPolicyRepository,
+  resolveApiRetentionConfig,
+  verifyApiRetentionPrivileges,
+} from './retention.js';
 
 const clickhouse = createClient({
   url: process.env.SPECTRO_CLICKHOUSE_URL ?? 'http://localhost:8123',
@@ -50,8 +55,21 @@ function required(name: string): string {
   return value;
 }
 
+const retentionConfig = resolveApiRetentionConfig(process.env);
 const controlPlaneSql =
   authMode === 'hosted' ? postgres(required('SPECTRO_POSTGRES_URL'), { max: 10 }) : undefined;
+const localRetentionSql =
+  retentionConfig.enabled && controlPlaneSql === undefined
+    ? postgres(retentionConfig.postgresUrl, { max: 4 })
+    : undefined;
+const retentionSql = retentionConfig.enabled ? (controlPlaneSql ?? localRetentionSql) : undefined;
+if (retentionSql !== undefined) {
+  await verifyApiRetentionPrivileges(retentionSql);
+}
+const retentionOptions =
+  retentionSql === undefined
+    ? undefined
+    : { retentionPolicy: new PostgresRetentionPolicyRepository(retentionSql) };
 const localProjectUsageStore =
   controlPlaneSql === undefined ? createPostgresProjectUsageStore(process.env) : undefined;
 const projectUsageStore =
@@ -144,13 +162,13 @@ const app = createApiApp({
   ...(hostedAuth === undefined
     ? { authorizer: createLocalProjectAuthorizer(authMode === 'local' ? process.env : {}) }
     : { hostedAuth }),
-  eventStore: new ClickHouseEventQueryStore(clickhouse),
-  liveStore: new ClickHouseLiveEventStore(clickhouse),
-  issueStore: new ClickHouseIssueQueryStore(clickhouse),
-  networkStore: new ClickHouseNetworkQueryStore(clickhouse),
-  performanceStore: new ClickHousePerformanceQueryStore(clickhouse),
-  releaseStore: new ClickHouseReleaseQueryStore(clickhouse),
-  timeseriesStore: new ClickHouseTimeseriesQueryStore(clickhouse),
+  eventStore: new ClickHouseEventQueryStore(clickhouse, {}, retentionOptions),
+  liveStore: new ClickHouseLiveEventStore(clickhouse, retentionOptions),
+  issueStore: new ClickHouseIssueQueryStore(clickhouse, {}, retentionOptions),
+  networkStore: new ClickHouseNetworkQueryStore(clickhouse, {}, retentionOptions),
+  performanceStore: new ClickHousePerformanceQueryStore(clickhouse, {}, retentionOptions),
+  releaseStore: new ClickHouseReleaseQueryStore(clickhouse, retentionOptions),
+  timeseriesStore: new ClickHouseTimeseriesQueryStore(clickhouse, {}, retentionOptions),
   issueLifecycleStore,
 });
 app.addHook('onClose', async () => {
@@ -158,6 +176,7 @@ app.addHook('onClose', async () => {
     clickhouse.close(),
     issueLifecycleStore.close(),
     localProjectUsageStore?.close(),
+    localRetentionSql?.end(),
     controlPlane?.close(),
     emailDelivery?.close(),
   ]);

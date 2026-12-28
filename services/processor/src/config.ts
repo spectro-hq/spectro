@@ -182,3 +182,23 @@ export function resolveProcessorEventAdmissionConfig(
   const custodyConfig = resolveManagedQuotaCustodyConfigFromEnv(env);
   return { enabled: true, postgresUrl, custodyConfig };
 }
+
+export type ProcessorRetentionConfig = { readonly enabled: false } | { readonly enabled: true };
+
+/**
+ * Resolves logical retention enforcement configuration for the processor and
+ * alert threshold evaluator. Defaults strictly to `off` until Gates C1, C3,
+ * and C4 are cleared and an operator explicitly enables logical expiry.
+ */
+export function resolveProcessorRetentionConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): ProcessorRetentionConfig {
+  const mode = env.SPECTRO_RETENTION_MODE;
+  if (mode === undefined || mode === 'off') {
+    return { enabled: false };
+  }
+  if (mode !== 'enabled') {
+    throw new Error('SPECTRO_RETENTION_MODE must be off or enabled.');
+  }
+  return { enabled: true };
+}

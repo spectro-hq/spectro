@@ -1,0 +1,1327 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { createClient } from '@clickhouse/client';
+import { connect, type NatsConnection } from '@nats-io/transport-node';
+import {
+  ClickHouseEventQueryStore,
+  ClickHouseIssueQueryStore,
+  ClickHouseLiveEventStore,
+  ClickHouseNetworkQueryStore,
+  ClickHousePerformanceQueryStore,
+  ClickHouseReleaseQueryStore,
+  ClickHouseTimeseriesQueryStore,
+  PostgresAlertingStore,
+  PostgresApiTokenStore,
+  PostgresIssueLifecycleStore,
+  PostgresRetentionPolicyRepository,
+  createApiApp,
+  verifyApiRetentionPrivileges,
+  type HostedAuthOptions,
+} from '@spectro/api';
+import { LocalArtifactBlobStore } from '@spectro/artifacts';
+import { PostgresQuotaAdmissionRepository } from '@spectro/ingest';
+import { executeTool } from '@spectro/mcp';
+import {
+  JetStreamAdmissionSink,
+  JetStreamAdmissionSource,
+  LocalTestQuotaCustody,
+  NotificationDeliveryGateway,
+  NotificationSecretBox,
+  RETENTION_POLICY_CUSTODY_SCOPE,
+  createQuotaSubmissionIdentity,
+  deleteJetStreamStream,
+  ensureJetStreamPipeline,
+  readJetStreamStreamSummary,
+} from '@spectro/pipeline';
+import {
+  AlertDeliveryWorker,
+  ClickHouseProcessedEventWriter,
+  EventProcessor,
+  PostgresEventAdmissionRepository,
+  PostgresIssueOccurrenceObserver,
+  PostgresProcessorRetentionPolicyRepository,
+  PostgresSymbolicationStore,
+  ProcessorWorker,
+  SymbolicationService,
+  createErrorFingerprint,
+  verifyEventAdmissionProcessorPrivileges,
+  type ProcessedEvent,
+} from '@spectro/processor';
+import {
+  ENVELOPE_VERSION,
+  EVENT_VERSION,
+  type Envelope,
+  type SpectroEvent,
+} from '@spectro/protocol';
+import postgres, { type Sql } from 'postgres';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const enabled = process.env.SPECTRO_INTEGRATION === '1';
+const suite = enabled ? describe : describe.skip;
+
+const POSTGRES_URL =
+  process.env.SPECTRO_POSTGRES_URL ?? 'postgres://spectro:spectro_local@127.0.0.1:5432/spectro';
+const NATS_URL = process.env.SPECTRO_NATS_URL ?? 'nats://localhost:4222';
+const CLICKHOUSE_URL = process.env.SPECTRO_CLICKHOUSE_URL ?? 'http://localhost:8123';
+const CLICKHOUSE_USER = process.env.SPECTRO_CLICKHOUSE_USER ?? 'spectro';
+const CLICKHOUSE_PASSWORD = process.env.SPECTRO_CLICKHOUSE_PASSWORD ?? 'spectro_local';
+const CLICKHOUSE_DATABASE = process.env.SPECTRO_CLICKHOUSE_DATABASE ?? 'spectro';
+
+const sql = postgres(POSTGRES_URL, { max: 12 });
+const clickhouse = createClient({
+  url: CLICKHOUSE_URL,
+  username: CLICKHOUSE_USER,
+  password: CLICKHOUSE_PASSWORD,
+  database: CLICKHOUSE_DATABASE,
+});
+const writer = new ClickHouseProcessedEventWriter(clickhouse);
+const secretBox = new NotificationSecretBox('d'.repeat(64));
+
+const suffix = randomUUID().replaceAll('-', '').slice(0, 16);
+const userId = `usr_qpr7_${suffix}`;
+const orgId = `org_qpr7_${suffix}`;
+const projectId = `prj_qpr7_${suffix}`;
+const writeKeyId = `key_qpr7_${suffix}`;
+const rawWriteKey = `spk_qpr7_${suffix.padEnd(36, 'x').slice(0, 36)}`;
+const environment = 'production';
+const readerRole = `qpr7_rdr_${suffix}`;
+const processorRole = `qpr7_prc_${suffix}`;
+const reserverRole = `qpr7_res_${suffix}`;
+const rolePassword = randomBytes(16).toString('hex');
+
+const DIGEST_KEY_V1 = Buffer.from('quota-pr7-integration-test-key-v1-0123456789');
+const custody = LocalTestQuotaCustody.create({
+  currentVersion: 1,
+  keys: new Map([[1, DIGEST_KEY_V1]]),
+});
+
+const INTERVAL_MS = 30 * 24 * 60 * 60 * 1_000;
+const CUTOVER_MS = 1_790_000_000_000;
+const BASE_EVENT_TS = Math.floor((CUTOVER_MS + 120_000) / 60_000) * 60_000;
+const CREATED_STREAMS: string[] = [];
+
+let nats: NatsConnection;
+let readerSql: Sql;
+let processorSql: Sql;
+let reserverSql: Sql;
+let blobDir = '';
+let apiUrl = '';
+let readToken = '';
+let apiApp: ReturnType<typeof createApiApp> | undefined;
+let virtualClock = BASE_EVENT_TS + 120_000;
+let nextEventSeq = 1;
+
+function nextEventId(): string {
+  const id = `019e0000-0000-7000-8000-${nextEventSeq.toString(16).padStart(12, '0')}`;
+  nextEventSeq += 1;
+  return id;
+}
+
+function buildRoleUrl(username: string): string {
+  const url = new URL(POSTGRES_URL);
+  url.username = username;
+  url.password = rolePassword;
+  return url.toString();
+}
+
+function encodeRaw(value: unknown): string {
+  return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
+}
+
+function baseContext(
+  overrides: {
+    readonly sessionId?: string;
+    readonly release?: string;
+    readonly pagePath?: string;
+  } = {},
+) {
+  return {
+    sdk: { name: '@spectro/integration-test', version: '0.1.0' },
+    project: { id: projectId },
+    environment,
+    ...(overrides.sessionId === undefined ? {} : { session: { id: overrides.sessionId } }),
+    ...(overrides.release === undefined ? {} : { release: { version: overrides.release } }),
+    ...(overrides.pagePath === undefined
+      ? {}
+      : {
+          page: {
+            id: `pg_${suffix}`,
+            url: `https://app.example.test${overrides.pagePath}`,
+            path: overrides.pagePath,
+          },
+        }),
+  };
+}
+
+function makeErrorEvent(input: {
+  readonly id?: string;
+  readonly timestamp: number;
+  readonly message: string;
+  readonly sessionId?: string;
+  readonly release?: string;
+  readonly pagePath?: string;
+}): SpectroEvent<'error'> {
+  return {
+    id: input.id ?? nextEventId(),
+    type: 'error',
+    name: 'runtime_error',
+    version: EVENT_VERSION,
+    timestamp: input.timestamp,
+    context: baseContext({
+      ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+      ...(input.release === undefined ? {} : { release: input.release }),
+      ...(input.pagePath === undefined ? {} : { pagePath: input.pagePath }),
+    }),
+    payload: {
+      mechanism: 'runtime',
+      name: 'TypeError',
+      message: input.message,
+      handled: false,
+      stack: [
+        {
+          filename: 'https://app.example.test/assets/app.js',
+          function: 'run',
+          line: 10,
+          column: 2,
+          inApp: true,
+        },
+      ],
+    },
+  };
+}
+
+function makePerformanceEvent(input: {
+  readonly timestamp: number;
+  readonly rating: 'good' | 'poor';
+  readonly value: number;
+  readonly sessionId?: string;
+  readonly release?: string;
+  readonly pagePath?: string;
+}): SpectroEvent<'performance'> {
+  return {
+    id: nextEventId(),
+    type: 'performance',
+    name: 'web_vital_lcp',
+    version: EVENT_VERSION,
+    timestamp: input.timestamp,
+    context: baseContext({
+      ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+      ...(input.release === undefined ? {} : { release: input.release }),
+      ...(input.pagePath === undefined ? {} : { pagePath: input.pagePath }),
+    }),
+    payload: {
+      metric: 'lcp',
+      unit: 'ms',
+      value: input.value,
+      rating: input.rating,
+    },
+  };
+}
+
+function makeNetworkEvent(input: {
+  readonly timestamp: number;
+  readonly status: number;
+  readonly success: boolean;
+  readonly url: string;
+  readonly sessionId?: string;
+  readonly release?: string;
+  readonly pagePath?: string;
+}): SpectroEvent<'network'> {
+  return {
+    id: nextEventId(),
+    type: 'network',
+    name: 'fetch_request',
+    version: EVENT_VERSION,
+    timestamp: input.timestamp,
+    context: baseContext({
+      ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+      ...(input.release === undefined ? {} : { release: input.release }),
+      ...(input.pagePath === undefined ? {} : { pagePath: input.pagePath }),
+    }),
+    payload: {
+      initiator: 'fetch',
+      request: { method: 'POST', url: input.url },
+      response: { status: input.status },
+      timing: { start: 0, duration: 120 },
+      success: input.success,
+    },
+  };
+}
+
+function makeCustomEvent(input: {
+  readonly id?: string;
+  readonly timestamp: number;
+  readonly label: string;
+  readonly sessionId?: string;
+  readonly release?: string;
+  readonly pagePath?: string;
+}): SpectroEvent<'custom'> {
+  return {
+    id: input.id ?? nextEventId(),
+    type: 'custom',
+    name: 'quota_pr7_event',
+    version: EVENT_VERSION,
+    timestamp: input.timestamp,
+    context: baseContext({
+      ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+      ...(input.release === undefined ? {} : { release: input.release }),
+      ...(input.pagePath === undefined ? {} : { pagePath: input.pagePath }),
+    }),
+    payload: { properties: { label: input.label } },
+  };
+}
+
+function makeProcessed(
+  event: SpectroEvent,
+  admittedAt: number,
+  processedAt: number = BASE_EVENT_TS,
+): ProcessedEvent {
+  return {
+    event,
+    processing: {
+      version: 2,
+      envelopeSentAt: event.timestamp,
+      admittedAt,
+      processedAt,
+      ...(event.type === 'error'
+        ? {
+            errorFingerprint: createErrorFingerprint(event.payload),
+            fingerprintVersion: 1 as const,
+            symbolication: { status: 'missing_artifact' as const },
+          }
+        : {}),
+    },
+  };
+}
+
+function makeEnvelope(events: readonly SpectroEvent[], sentAt: number): Envelope {
+  return {
+    version: ENVELOPE_VERSION,
+    sentAt,
+    items: events.map((payload) => ({ type: 'event' as const, payload })),
+  };
+}
+
+async function setRetentionState(input: {
+  readonly switchMode: 'off' | 'logical' | 'physical';
+  readonly stateMode: 'off' | 'logical' | 'physical';
+  readonly policyRevision: number;
+  readonly intervalMs: number | null;
+  readonly cutoverMs: number | null;
+  readonly recoveryFloorMs: number;
+}): Promise<void> {
+  await sql.begin(async (tx) => {
+    await tx`
+      UPDATE quota.service_switches
+      SET retention_mode = ${input.switchMode}, updated_at = now()
+      WHERE singleton
+    `;
+    await tx`
+      UPDATE quota.retention_state
+      SET policy_revision = ${input.policyRevision},
+          mode = ${input.stateMode},
+          retention_interval_ms = ${input.intervalMs},
+          legacy_cutover_ms = ${input.cutoverMs},
+          recovery_floor_ms = ${input.recoveryFloorMs},
+          updated_at = now()
+      WHERE singleton
+    `;
+  });
+}
+
+async function resetRetentionDefaults(): Promise<void> {
+  await sql.begin(async (tx) => {
+    await tx`UPDATE quota.service_switches SET retention_mode = 'off', updated_at = now() WHERE singleton`;
+    await tx`DELETE FROM quota.retention_state`;
+    await tx`INSERT INTO quota.retention_state (singleton) VALUES (true)`;
+  });
+}
+
+async function queryClickHouseRawRows(eventIds: readonly string[]): Promise<
+  readonly {
+    readonly event_id: string;
+    readonly admitted_at_ms: string;
+    readonly processed_at_ms: string;
+  }[]
+> {
+  if (eventIds.length === 0) return [];
+  const res = await clickhouse.query({
+    query: `
+      SELECT event_id, toString(admitted_at_ms) AS admitted_at_ms, toString(processed_at_ms) AS processed_at_ms
+      FROM spectro.events_v1 FINAL
+      WHERE project_id = {projectId:String}
+        AND environment = {environment:String}
+        AND event_id IN ({eventIds:Array(UUID)})
+      ORDER BY event_id
+    `,
+    query_params: { projectId, environment, eventIds: [...eventIds] },
+    format: 'JSONEachRow',
+  });
+  return res.json();
+}
+
+async function apiGet(
+  pathAndQuery: string,
+): Promise<{ readonly status: number; readonly body: unknown }> {
+  const response = await fetch(`${apiUrl}${pathAndQuery}`, {
+    headers: { authorization: `Bearer ${readToken}` },
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+suite('ADR-067 PR 7 logical expiry and legacy cutover (default-off)', () => {
+  beforeAll(async () => {
+    blobDir = mkdtempSync(join(tmpdir(), 'spectro-qpr7-'));
+    nats = await connect({ servers: NATS_URL, name: `qpr7-${suffix}` });
+
+    await resetRetentionDefaults();
+    await sql`UPDATE quota.service_switches SET quota_mode = 'enforce' WHERE singleton`;
+
+    for (const [loginRole, capabilityRole] of [
+      [readerRole, 'spectro_quota_reader'],
+      [processorRole, 'spectro_quota_processor'],
+      [reserverRole, 'spectro_quota_reserver'],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- create isolated login roles sequentially.
+      await sql.unsafe(
+        `CREATE ROLE ${loginRole} LOGIN PASSWORD '${rolePassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
+      );
+      // oxlint-disable-next-line no-await-in-loop -- grant capability role sequentially.
+      await sql.unsafe(`GRANT ${capabilityRole} TO ${loginRole} WITH INHERIT TRUE, SET FALSE`);
+    }
+    readerSql = postgres(buildRoleUrl(readerRole), { max: 4 });
+    processorSql = postgres(buildRoleUrl(processorRole), { max: 4 });
+    reserverSql = postgres(buildRoleUrl(reserverRole), { max: 4 });
+
+    await sql`INSERT INTO console_users (id, email) VALUES (${userId}, ${`qpr7_${suffix}@example.test`})`;
+    await sql`INSERT INTO organizations (id, name) VALUES (${orgId}, 'PR7 Org')`;
+    await sql`INSERT INTO organization_memberships (organization_id, user_id, role) VALUES (${orgId}, ${userId}, 'owner')`;
+    await sql`INSERT INTO projects (id, organization_id, name) VALUES (${projectId}, ${orgId}, 'PR7 Project')`;
+    await sql`INSERT INTO project_environments (project_id, name) VALUES (${projectId}, ${environment})`;
+    const verifier = createHash('sha256').update(rawWriteKey, 'utf8').digest();
+    await sql`
+      INSERT INTO project_write_keys (
+        id, project_id, environment, label, verifier, key_hint, allowed_origins, created_by
+      ) VALUES (
+        ${writeKeyId}, ${projectId}, ${environment}, 'PR7 key', ${verifier},
+        'qpr7_hnt', ${sql.json([])}, ${userId}
+      )
+    `;
+    await sql`
+      INSERT INTO quota.project_admission_policies (
+        project_id, mode, monthly_events, monthly_bytes,
+        key_event_capacity, key_event_refill,
+        project_event_capacity, project_event_refill,
+        key_byte_capacity, key_byte_refill,
+        project_byte_capacity, project_byte_refill,
+        current_digest_version, operator_audit_ref
+      ) VALUES (
+        ${projectId}, 'enforce', 100000, 262144000,
+        100, 100, 500, 500,
+        1048576, 1048576, 4194304, 4194304,
+        1, 'quota-pr7-fixture'
+      )
+    `;
+
+    const tokenStore = new PostgresApiTokenStore(sql);
+    const created = await tokenStore.create({
+      userId,
+      organizationId: orgId,
+      label: 'PR7 read token',
+      scopes: ['telemetry:read'],
+      projectIds: [projectId],
+      environments: [environment],
+      expiresInDays: 7,
+    });
+    readToken = created.token;
+
+    const retentionPolicy = new PostgresRetentionPolicyRepository(readerSql);
+    const retentionOptions = { retentionPolicy, clock: () => virtualClock };
+    const hostedAuth: HostedAuthOptions = {
+      publicOrigin: 'https://console.pr7.test',
+      csrfSecret: 'a-pr7-csrf-secret-with-at-least-32-bytes',
+      oidc: {
+        authorizationUrl: async () => new URL('https://issuer.pr7.test/authorize'),
+        exchange: async () => ({ issuer: 'https://issuer.pr7.test', subject: 'sub' }),
+      },
+      controlPlane: {
+        createLoginAttempt: async () => {},
+        consumeLoginAttempt: async () => undefined,
+        findOrCreateUser: async () => userId,
+        createSession: async () => 'sess',
+        resolveSession: async () => undefined,
+        authorizeProject: async () => undefined,
+        revokeSession: async () => {},
+      },
+    };
+    apiApp = createApiApp({
+      hostedAuth,
+      clock: () => virtualClock,
+      apiTokenStore: tokenStore,
+      machineTokenAuthorizer: tokenStore,
+      eventStore: new ClickHouseEventQueryStore(clickhouse, {}, retentionOptions),
+      liveStore: new ClickHouseLiveEventStore(clickhouse, retentionOptions),
+      issueStore: new ClickHouseIssueQueryStore(clickhouse, {}, retentionOptions),
+      performanceStore: new ClickHousePerformanceQueryStore(clickhouse, {}, retentionOptions),
+      networkStore: new ClickHouseNetworkQueryStore(clickhouse, {}, retentionOptions),
+      releaseStore: new ClickHouseReleaseQueryStore(clickhouse, retentionOptions),
+      timeseriesStore: new ClickHouseTimeseriesQueryStore(clickhouse, {}, retentionOptions),
+      issueLifecycleStore: new PostgresIssueLifecycleStore(sql),
+    });
+    apiUrl = await apiApp.listen({ host: '127.0.0.1', port: 0 });
+  }, 60_000);
+
+  afterAll(async () => {
+    await resetRetentionDefaults();
+    await sql`UPDATE quota.service_switches SET quota_mode = 'off' WHERE singleton`;
+    await apiApp?.close();
+    for (const stream of CREATED_STREAMS) {
+      // oxlint-disable-next-line no-await-in-loop -- clean up disposable streams sequentially.
+      await deleteJetStreamStream(nats, stream).catch(() => undefined);
+    }
+    await nats?.close();
+    await Promise.allSettled([
+      sql`DELETE FROM alert_deliveries WHERE project_id = ${projectId}`,
+      sql`DELETE FROM alert_rule_channels WHERE project_id = ${projectId}`,
+      sql`DELETE FROM alert_rules WHERE project_id = ${projectId}`,
+      sql`DELETE FROM notification_channels WHERE project_id = ${projectId}`,
+      sql`DELETE FROM issue_occurrence_observations WHERE project_id = ${projectId}`,
+      sql`DELETE FROM issue_lifecycle_history WHERE project_id = ${projectId}`,
+      sql`DELETE FROM issue_lifecycle WHERE project_id = ${projectId}`,
+      sql`DELETE FROM error_symbolication_decisions WHERE project_id = ${projectId}`,
+    ]);
+    await sql`DELETE FROM quota.event_admission_links WHERE project_id = ${projectId}`;
+    await sql`DELETE FROM quota.event_admission_index WHERE project_id = ${projectId}`;
+    await sql`DELETE FROM quota.admission_attempts WHERE cycle_id IN (SELECT cycle_id FROM quota.admission_reservations WHERE project_id = ${projectId})`;
+    await sql`UPDATE quota.admission_submissions SET latest_cycle_id = NULL WHERE project_id = ${projectId}`;
+    await sql`DELETE FROM quota.admission_reservations WHERE project_id = ${projectId}`;
+    await sql`DELETE FROM quota.admission_submissions WHERE project_id = ${projectId}`;
+    await sql`DELETE FROM quota.project_usage_periods WHERE project_id = ${projectId}`;
+    await sql`DELETE FROM quota.admission_rate_buckets WHERE scope_id IN ${sql([projectId, writeKeyId])}`;
+    await sql`DELETE FROM quota.project_admission_policies WHERE project_id = ${projectId}`;
+    await sql`DELETE FROM project_write_keys WHERE project_id = ${projectId}`;
+    await sql`DELETE FROM workspace_audit_log WHERE organization_id = ${orgId}`;
+    await sql`DELETE FROM api_token_environments WHERE token_id IN (SELECT id FROM api_tokens WHERE organization_id = ${orgId})`;
+    await sql`DELETE FROM api_token_projects WHERE token_id IN (SELECT id FROM api_tokens WHERE organization_id = ${orgId})`;
+    await sql`DELETE FROM api_tokens WHERE organization_id = ${orgId}`;
+    await sql`DELETE FROM project_environments WHERE project_id = ${projectId}`;
+    await sql`DELETE FROM projects WHERE id = ${projectId}`;
+    await sql`DELETE FROM organization_memberships WHERE organization_id = ${orgId}`;
+    await sql`DELETE FROM organizations WHERE id = ${orgId}`;
+    await sql`DELETE FROM console_users WHERE id = ${userId}`;
+
+    await Promise.allSettled([readerSql?.end(), processorSql?.end(), reserverSql?.end()]);
+    for (const loginRole of [readerRole, processorRole, reserverRole]) {
+      // oxlint-disable-next-line no-await-in-loop -- drop isolated login roles after closing pools.
+      await sql.unsafe(`DROP ROLE IF EXISTS ${loginRole}`).catch(() => undefined);
+    }
+    if (blobDir) rmSync(blobDir, { recursive: true, force: true });
+    await Promise.allSettled([clickhouse.close(), sql.end()]);
+  }, 60_000);
+
+  it('keeps default-off baseline, enforces least privilege, and makes recovery_floor_ms / policy_revision monotonic', async () => {
+    await expect(verifyApiRetentionPrivileges(readerSql)).resolves.toBeUndefined();
+    await expect(verifyEventAdmissionProcessorPrivileges(processorSql)).resolves.toBeUndefined();
+    await expect(verifyApiRetentionPrivileges(reserverSql)).rejects.toThrow(
+      /quota\.get_retention_state/u,
+    );
+
+    const [defaultState] = await readerSql<{ readonly state: unknown }[]>`
+      SELECT quota.get_retention_state() AS state
+    `;
+    expect(defaultState?.state).toMatchObject({
+      status: 'ok',
+      policy_revision: 1,
+      switch_mode: 'off',
+      state_mode: 'off',
+      mode: 'off',
+      recovery_floor_ms: 0,
+    });
+
+    await setRetentionState({
+      switchMode: 'logical',
+      stateMode: 'logical',
+      policyRevision: 2,
+      intervalMs: INTERVAL_MS,
+      cutoverMs: CUTOVER_MS,
+      recoveryFloorMs: CUTOVER_MS + 10_000,
+    });
+    await expect(
+      sql`UPDATE quota.retention_state SET recovery_floor_ms = ${CUTOVER_MS + 9_999} WHERE singleton`,
+    ).rejects.toThrow(/recovery_floor_cannot_decrease/u);
+    await expect(
+      sql`UPDATE quota.retention_state SET policy_revision = 1 WHERE singleton`,
+    ).rejects.toThrow(/retention_policy_revision_cannot_decrease/u);
+
+    // Reset back to default off for clean next suite.
+    await resetRetentionDefaults();
+  });
+
+  it('enforces exact deadline, legacy zero cutover (preserving stored 0), adversarial timestamps, offline retry, and replay non-renewal', async () => {
+    const legacyEvent = makeCustomEvent({ timestamp: BASE_EVENT_TS + 1_000, label: 'legacy_zero' });
+    const exactBoundaryEvent = makeCustomEvent({
+      timestamp: BASE_EVENT_TS + 2_000,
+      label: 'exact_boundary',
+    });
+    const offlineRetryEvent = makeCustomEvent({
+      // Very old client timestamp far outside retention interval
+      timestamp: BASE_EVENT_TS - INTERVAL_MS * 2,
+      label: 'offline_retry',
+    });
+    const futureAdversarialEvent = makeCustomEvent({
+      // Adversarial future client timestamp far in the future
+      timestamp: BASE_EVENT_TS + INTERVAL_MS * 2,
+      label: 'future_adversarial',
+    });
+    const replayEvent = makeCustomEvent({
+      timestamp: BASE_EVENT_TS + 3_000,
+      label: 'replayed_old',
+    });
+
+    const exactAdmitted = CUTOVER_MS + 5_000;
+    const offlineAdmitted = CUTOVER_MS + 500_000;
+    const futureAdmitted = CUTOVER_MS + 1_000;
+    const replayAdmitted = CUTOVER_MS + 2_000;
+
+    await writer.append([
+      makeProcessed(legacyEvent, 0, BASE_EVENT_TS),
+      makeProcessed(exactBoundaryEvent, exactAdmitted, BASE_EVENT_TS),
+      makeProcessed(offlineRetryEvent, offlineAdmitted, BASE_EVENT_TS),
+      makeProcessed(futureAdversarialEvent, futureAdmitted, BASE_EVENT_TS),
+      makeProcessed(replayEvent, replayAdmitted, BASE_EVENT_TS),
+    ]);
+    // Replaying with a much newer processed_at_ms while preserving original firstAdmissionMs must NOT extend deadline.
+    await writer.append([makeProcessed(replayEvent, replayAdmitted, BASE_EVENT_TS + INTERVAL_MS)]);
+
+    const listIds = async (from: number, to: number): Promise<string[]> => {
+      const qs = new URLSearchParams({
+        environment,
+        from: String(from),
+        to: String(to),
+        limit: '100',
+      });
+      const res = await apiGet(`/v1/projects/${projectId}/events?${qs.toString()}`);
+      expect(res.status).toBe(200);
+      const data = (res.body as { data: { event: { id: string } }[] }).data;
+      return data.map((item) => item.event.id);
+    };
+
+    const baseFrom = BASE_EVENT_TS - 60_000;
+    const baseTo = BASE_EVENT_TS + 60_000;
+    const pastFrom = offlineRetryEvent.timestamp - 60_000;
+    const pastTo = offlineRetryEvent.timestamp + 60_000;
+    const futureFrom = futureAdversarialEvent.timestamp - 60_000;
+    const futureTo = futureAdversarialEvent.timestamp + 60_000;
+
+    // Default off: all rows visible within their respective bounded windows.
+    await resetRetentionDefaults();
+    expect(await listIds(baseFrom, baseTo)).toEqual(
+      expect.arrayContaining([legacyEvent.id, exactBoundaryEvent.id, replayEvent.id]),
+    );
+    expect(await listIds(pastFrom, pastTo)).toContain(offlineRetryEvent.id);
+    expect(await listIds(futureFrom, futureTo)).toContain(futureAdversarialEvent.id);
+
+    // Activate logical expiry.
+    await setRetentionState({
+      switchMode: 'logical',
+      stateMode: 'logical',
+      policyRevision: 2,
+      intervalMs: INTERVAL_MS,
+      cutoverMs: CUTOVER_MS,
+      recoveryFloorMs: 0,
+    });
+
+    // At legacy deadline - 1: legacy zero is still visible.
+    virtualClock = CUTOVER_MS + INTERVAL_MS - 1;
+    expect(await listIds(baseFrom, baseTo)).toContain(legacyEvent.id);
+
+    // At legacy deadline: legacy zero expires, stored admitted_at_ms stays 0!
+    virtualClock = CUTOVER_MS + INTERVAL_MS;
+    expect(await listIds(baseFrom, baseTo)).not.toContain(legacyEvent.id);
+    const legacyStored = await queryClickHouseRawRows([legacyEvent.id]);
+    expect(legacyStored[0]?.admitted_at_ms).toBe('0');
+
+    // Exact deadline checks for positive admitted_at_ms (deadline - 1 vs deadline).
+    virtualClock = exactAdmitted + INTERVAL_MS - 1;
+    const beforeExactBase = await listIds(baseFrom, baseTo);
+    expect(beforeExactBase).toContain(exactBoundaryEvent.id);
+    expect(beforeExactBase).not.toContain(replayEvent.id);
+    expect(await listIds(pastFrom, pastTo)).toContain(offlineRetryEvent.id);
+    expect(await listIds(futureFrom, futureTo)).not.toContain(futureAdversarialEvent.id);
+
+    virtualClock = exactAdmitted + INTERVAL_MS;
+    expect(await listIds(baseFrom, baseTo)).not.toContain(exactBoundaryEvent.id);
+    // Stored offline retry stays visible even with client timestamp far in the past.
+    expect(await listIds(pastFrom, pastTo)).toEqual([offlineRetryEvent.id]);
+  });
+
+  it('guards mixed [oldExpired, newUnexpired] fenced envelopes before symbolication, ClickHouse append, and ADR-062 regression', async () => {
+    const streamName = `SPECTRO_PR7_${suffix.toUpperCase()}`;
+    const subject = `spectro.pr7.${suffix}`;
+    const consumerName = `pr7-proc-${suffix}`;
+    CREATED_STREAMS.push(streamName);
+    await ensureJetStreamPipeline(nats, { streamName, subject, consumerName });
+    const sink = new JetStreamAdmissionSink(nats, Date.now, { streamName, subject });
+    const source = await JetStreamAdmissionSource.create(nats, { streamName, consumerName });
+
+    const oldExpiredError = makeErrorEvent({
+      timestamp: BASE_EVENT_TS + 10_000,
+      message: `PR7 old expired regression ${suffix}`,
+      release: '1.0.0-pr7',
+    });
+    const newUnexpiredError = makeErrorEvent({
+      timestamp: BASE_EVENT_TS + 11_000,
+      message: `PR7 new unexpired error ${suffix}`,
+      release: '2.0.0-pr7',
+    });
+    const oldFingerprint = createErrorFingerprint(oldExpiredError.payload);
+    const oldOriginalProcessedAt = BASE_EVENT_TS;
+
+    // Seed original expired row and resolve its issue lifecycle.
+    await writer.append([makeProcessed(oldExpiredError, CUTOVER_MS + 100, oldOriginalProcessedAt)]);
+    const lifecycle = new PostgresIssueLifecycleStore(sql);
+    await lifecycle.set({
+      projectId,
+      environment,
+      fingerprint: oldFingerprint,
+      status: 'resolved',
+      actorId: userId,
+    });
+
+    // Reserve and confirm mixed envelope via real quota.admit + reserver role.
+    const mixedEnvelope = makeEnvelope(
+      [oldExpiredError, newUnexpiredError],
+      BASE_EVENT_TS + 12_000,
+    );
+    const identity = await createQuotaSubmissionIdentity(custody, {
+      projectId,
+      environment,
+      envelope: mixedEnvelope,
+    });
+    const reserverRepo = new PostgresQuotaAdmissionRepository(reserverSql);
+    const reserved = await reserverRepo.reserve({
+      writeKeyId,
+      projectId,
+      environment,
+      submissionId: identity.submissionId,
+      canonicalBytes: identity.canonicalBytes,
+      eventIds: identity.eventIds,
+      batchDigests: identity.batchDigests,
+      eventDigests: identity.eventDigests,
+      leaseMs: 60_000,
+    });
+    if (reserved.status !== 'reserved') {
+      throw new Error(`Expected reserved, got ${reserved.status}`);
+    }
+    await reserverRepo.finishAttempt({
+      cycleId: reserved.cycleId,
+      fence: reserved.fence,
+      attemptToken: reserved.attemptToken,
+      outcome: 'ack',
+      brokerAck: { stream: streamName, sequence: 1, duplicate: false },
+    });
+
+    // Backdate ONLY oldExpiredError's immutable first_admission_ms to expired, keeping newUnexpiredError fresh.
+    const unexpiredAdmissionMs = CUTOVER_MS + INTERVAL_MS + 50_000;
+    const nowDuringProcess = CUTOVER_MS + INTERVAL_MS + 60_000;
+    await sql`
+      UPDATE quota.event_admission_index
+      SET first_admission_ms = ${CUTOVER_MS + 100}
+      WHERE project_id = ${projectId} AND environment = ${environment} AND event_id = ${oldExpiredError.id}
+    `;
+    await sql`
+      UPDATE quota.event_admission_index
+      SET first_admission_ms = ${unexpiredAdmissionMs}
+      WHERE project_id = ${projectId} AND environment = ${environment} AND event_id = ${newUnexpiredError.id}
+    `;
+
+    await setRetentionState({
+      switchMode: 'logical',
+      stateMode: 'logical',
+      policyRevision: 3,
+      intervalMs: INTERVAL_MS,
+      cutoverMs: CUTOVER_MS,
+      recoveryFloorMs: 0,
+    });
+
+    await sink.append(mixedEnvelope, {
+      msgId: identity.submissionId,
+      submissionId: identity.submissionId,
+      admittedAt: nowDuringProcess,
+    });
+
+    const eventAdmission = new PostgresEventAdmissionRepository(processorSql, custody);
+    const retentionPolicy = new PostgresProcessorRetentionPolicyRepository(processorSql);
+    const symbolication = new SymbolicationService({
+      store: new PostgresSymbolicationStore(sql),
+      blobStore: new LocalArtifactBlobStore({ rootDir: blobDir }),
+    });
+    const observer = new PostgresIssueOccurrenceObserver(sql, 300_000);
+    const processor = new EventProcessor(
+      writer,
+      () => nowDuringProcess,
+      symbolication,
+      observer,
+      eventAdmission,
+      retentionPolicy,
+    );
+    const worker = new ProcessorWorker(source, processor, 1_000);
+    const work = await worker.runOnce(5_000);
+    expect(work).toMatchObject({ status: 'processed', processed: 1, expiredSkipped: 1 });
+
+    // Stream message must be ACKed after durable unexpired processing.
+    const streamSummary = await readJetStreamStreamSummary(nats, streamName);
+    expect(streamSummary.messages).toBe(0);
+
+    // oldExpiredError skipped BEFORE symbolication, ClickHouse append, and ADR-062 observation.
+    const [oldDecision] = await sql<{ readonly count: number }[]>`
+      SELECT count(*)::int AS count FROM error_symbolication_decisions WHERE event_id = ${oldExpiredError.id}
+    `;
+    const [newDecision] = await sql<{ readonly count: number }[]>`
+      SELECT count(*)::int AS count FROM error_symbolication_decisions WHERE event_id = ${newUnexpiredError.id}
+    `;
+    expect(oldDecision?.count).toBe(0);
+    expect(newDecision?.count).toBe(1);
+
+    const rows = await queryClickHouseRawRows([oldExpiredError.id, newUnexpiredError.id]);
+    const oldRow = rows.find((r) => r.event_id === oldExpiredError.id);
+    const newRow = rows.find((r) => r.event_id === newUnexpiredError.id);
+    expect(oldRow?.processed_at_ms).toBe(String(oldOriginalProcessedAt));
+    expect(newRow?.admitted_at_ms).toBe(String(unexpiredAdmissionMs));
+
+    const lifecycleAfter = await lifecycle.getMany({
+      projectId,
+      environment,
+      fingerprints: [oldFingerprint],
+    });
+    expect(lifecycleAfter.get(oldFingerprint)?.status).toBe('resolved');
+    const [regressionAlerts] = await sql<{ readonly count: number }[]>`
+      SELECT count(*)::int AS count FROM alert_deliveries
+      WHERE project_id = ${projectId} AND rule_type = 'issue_regression' AND source_event_id = ${oldExpiredError.id}
+    `;
+    expect(regressionAlerts?.count).toBe(0);
+
+    // Missing positive firstAdmissionMs on fenced delivery fails closed without writing or ACKing.
+    const zeroEvent = makeCustomEvent({ timestamp: BASE_EVENT_TS + 20_000, label: 'zero_fenced' });
+    const zeroEnvelope = makeEnvelope([zeroEvent], BASE_EVENT_TS + 20_000);
+    await sink.append(zeroEnvelope, {
+      msgId: `${suffix.padEnd(64, '0').slice(0, 64)}`,
+      submissionId: `${'a'.repeat(64)}`,
+      admittedAt: nowDuringProcess,
+    });
+    const zeroProcessor = new EventProcessor(
+      writer,
+      () => nowDuringProcess,
+      undefined,
+      undefined,
+      {
+        resolveAndVerify: async () => [
+          {
+            projectId,
+            environment,
+            eventId: zeroEvent.id,
+            firstAdmissionMs: 0,
+            epoch: 1,
+            digestKeyVersion: 1,
+            state: 'confirmed',
+            tombstone: false,
+            tombstoneMs: null,
+            hasActiveLink: true,
+          },
+        ],
+      },
+      retentionPolicy,
+    );
+    await expect(
+      new ProcessorWorker(source, zeroProcessor, 1_000).runOnce(5_000),
+    ).rejects.toMatchObject({
+      code: 'missing_admission_metadata',
+    });
+    expect(await queryClickHouseRawRows([zeroEvent.id])).toHaveLength(0);
+    expect((await readJetStreamStreamSummary(nats, streamName)).messages).toBe(1);
+  });
+
+  it('filters expired rows across all 10 Product API, alert, and MCP read surfaces with fresh-clock pagination and cursor anti-forgery', async () => {
+    const surfaceTs = Math.floor((CUTOVER_MS + 20 * 60_000) / 60_000) * 60_000 + 30_000;
+    const windowFrom = surfaceTs - 60_000;
+    const windowTo = surfaceTs + 60_000;
+    const liveFrom = surfaceTs - 120_000;
+    const liveTo = surfaceTs + 120_000;
+    const sessionId = `ses_qpr7_${suffix}`;
+    const expiredRelease = `expired-rel-${suffix}`;
+    const liveRelease = `live-rel-${suffix}`;
+
+    const expiredAdmitted = CUTOVER_MS + 10_000;
+    const midExpireAdmitted = CUTOVER_MS + 60_000;
+    const liveAdmitted = CUTOVER_MS + 120_000;
+
+    const expiredError = makeErrorEvent({
+      timestamp: surfaceTs,
+      message: `Expired surface error ${suffix}`,
+      sessionId,
+      release: expiredRelease,
+      pagePath: '/expired',
+    });
+    const liveError = makeErrorEvent({
+      timestamp: surfaceTs + 1_000,
+      message: `Live surface error ${suffix}`,
+      sessionId,
+      release: liveRelease,
+      pagePath: '/live',
+    });
+    const midPageEvent = makeCustomEvent({
+      timestamp: surfaceTs + 500,
+      label: 'mid_page_expire',
+      sessionId,
+      release: liveRelease,
+      pagePath: '/mid',
+    });
+    const expiredPerf = makePerformanceEvent({
+      timestamp: surfaceTs,
+      rating: 'poor',
+      value: 4500,
+      sessionId,
+      release: expiredRelease,
+      pagePath: '/expired',
+    });
+    const livePerf = makePerformanceEvent({
+      timestamp: surfaceTs + 1_000,
+      rating: 'good',
+      value: 1100,
+      sessionId,
+      release: liveRelease,
+      pagePath: '/live',
+    });
+    const expiredNet = makeNetworkEvent({
+      timestamp: surfaceTs,
+      status: 503,
+      success: false,
+      url: 'https://api.example.test/expired',
+      sessionId,
+      release: expiredRelease,
+      pagePath: '/expired',
+    });
+    const liveNet = makeNetworkEvent({
+      timestamp: surfaceTs + 1_000,
+      status: 200,
+      success: true,
+      url: 'https://api.example.test/live',
+      sessionId,
+      release: liveRelease,
+      pagePath: '/live',
+    });
+
+    const expiredFingerprint = createErrorFingerprint(expiredError.payload);
+    const liveFingerprint = createErrorFingerprint(liveError.payload);
+
+    await writer.append([
+      makeProcessed(expiredError, expiredAdmitted, surfaceTs),
+      makeProcessed(expiredPerf, expiredAdmitted, surfaceTs),
+      makeProcessed(expiredNet, expiredAdmitted, surfaceTs),
+      makeProcessed(midPageEvent, midExpireAdmitted, surfaceTs),
+      makeProcessed(liveError, liveAdmitted, surfaceTs),
+      makeProcessed(livePerf, liveAdmitted, surfaceTs),
+      makeProcessed(liveNet, liveAdmitted, surfaceTs),
+    ]);
+
+    await setRetentionState({
+      switchMode: 'logical',
+      stateMode: 'logical',
+      policyRevision: 4,
+      intervalMs: INTERVAL_MS,
+      cutoverMs: CUTOVER_MS,
+      recoveryFloorMs: 0,
+    });
+    virtualClock = expiredAdmitted + INTERVAL_MS + 1;
+
+    const baseQs = new URLSearchParams({
+      environment,
+      from: String(windowFrom),
+      to: String(windowTo),
+    });
+
+    // 1. Event explorer & 2. Session drill-down & 3. Issues / occurrences
+    const eventsRes = await apiGet(`/v1/projects/${projectId}/events?${baseQs.toString()}`);
+    expect(eventsRes.status).toBe(200);
+    const eventIds = (eventsRes.body as { data: { event: { id: string } }[] }).data.map(
+      (i) => i.event.id,
+    );
+    expect(eventIds).toEqual(
+      expect.arrayContaining([liveError.id, livePerf.id, liveNet.id, midPageEvent.id]),
+    );
+    expect(eventIds).not.toContain(expiredError.id);
+
+    const sessionRes = await apiGet(
+      `/v1/projects/${projectId}/events?${baseQs.toString()}&sessionId=${sessionId}`,
+    );
+    expect(sessionRes.status).toBe(200);
+    expect(
+      (sessionRes.body as { data: { event: { id: string } }[] }).data.map((i) => i.event.id),
+    ).not.toContain(expiredError.id);
+
+    const issuesRes = await apiGet(`/v1/projects/${projectId}/issues?${baseQs.toString()}`);
+    expect(issuesRes.status).toBe(200);
+    const fingerprints = (issuesRes.body as { data: { fingerprint: string }[] }).data.map(
+      (i) => i.fingerprint,
+    );
+    expect(fingerprints).toContain(liveFingerprint);
+    expect(fingerprints).not.toContain(expiredFingerprint);
+
+    const expiredOccRes = await apiGet(
+      `/v1/projects/${projectId}/events?${baseQs.toString()}&fingerprint=${expiredFingerprint}`,
+    );
+    expect(expiredOccRes.status).toBe(200);
+    expect((expiredOccRes.body as { data: unknown[] }).data).toHaveLength(0);
+
+    // 4. Performance & 5. Network & 6. Releases & 7. Live
+    const perfRes = await apiGet(`/v1/projects/${projectId}/performance?${baseQs.toString()}`);
+    expect(perfRes.status).toBe(200);
+    expect((perfRes.body as { data: { pagePath?: string }[] }).data.map((g) => g.pagePath)).toEqual(
+      ['/live'],
+    );
+
+    const netRes = await apiGet(`/v1/projects/${projectId}/network?${baseQs.toString()}`);
+    expect(netRes.status).toBe(200);
+    expect((netRes.body as { data: { url: string }[] }).data.map((g) => g.url)).toEqual([
+      'https://api.example.test/live',
+    ]);
+
+    const relRes = await apiGet(`/v1/projects/${projectId}/releases?${baseQs.toString()}`);
+    expect(relRes.status).toBe(200);
+    expect((relRes.body as { data: { release: string }[] }).data.map((r) => r.release)).toEqual([
+      liveRelease,
+    ]);
+
+    const liveRes = await apiGet(
+      `/v1/projects/${projectId}/live?environment=${environment}&from=${String(liveFrom)}&to=${String(liveTo)}`,
+    );
+    expect(liveRes.status).toBe(200);
+    const liveIds = (liveRes.body as { data: { event: { id: string } }[] }).data.map(
+      (i) => i.event.id,
+    );
+    expect(liveIds).toContain(liveError.id);
+    expect(liveIds).not.toContain(expiredError.id);
+
+    // 8. All 4 time-series endpoints (including groupBy=type and groupBy=release)
+    type TsBody = {
+      buckets: Record<string, number>[];
+      series?: { key: string; totalCount: number }[];
+    };
+    const evTypeTs = await apiGet(
+      `/v1/projects/${projectId}/events/timeseries?${baseQs.toString()}&groupBy=type`,
+    );
+    expect(evTypeTs.status).toBe(200);
+    expect((evTypeTs.body as TsBody).buckets.length).toBeGreaterThan(0);
+
+    const evRelTs = await apiGet(
+      `/v1/projects/${projectId}/events/timeseries?${baseQs.toString()}&groupBy=release`,
+    );
+    expect(evRelTs.status).toBe(200);
+    expect((evRelTs.body as TsBody).series?.map((s) => s.key)).toEqual([liveRelease]);
+
+    const issuesTs = await apiGet(
+      `/v1/projects/${projectId}/issues/timeseries?${baseQs.toString()}`,
+    );
+    expect(issuesTs.status).toBe(200);
+    expect(
+      (issuesTs.body as TsBody).buckets.reduce((acc, b) => acc + (b.occurrenceCount ?? 0), 0),
+    ).toBe(1);
+
+    const perfTs = await apiGet(
+      `/v1/projects/${projectId}/performance/timeseries?${baseQs.toString()}`,
+    );
+    expect(perfTs.status).toBe(200);
+    expect((perfTs.body as TsBody).buckets.reduce((acc, b) => acc + (b.poorCount ?? 0), 0)).toBe(0);
+    expect((perfTs.body as TsBody).buckets.reduce((acc, b) => acc + (b.goodCount ?? 0), 0)).toBe(1);
+
+    const netTs = await apiGet(`/v1/projects/${projectId}/network/timeseries?${baseQs.toString()}`);
+    expect(netTs.status).toBe(200);
+    expect((netTs.body as TsBody).buckets.reduce((acc, b) => acc + (b.failureCount ?? 0), 0)).toBe(
+      0,
+    );
+    expect((netTs.body as TsBody).buckets.reduce((acc, b) => acc + (b.requestCount ?? 0), 0)).toBe(
+      1,
+    );
+
+    // 9. Alert threshold queries (all 3 metrics): expired events do NOT breach; unexpired do.
+    const alerting = new PostgresAlertingStore(sql, secretBox);
+    const channel = await alerting.createChannel({
+      userId,
+      projectId,
+      environment,
+      type: 'email',
+      label: 'PR7 alerts',
+      secret: { type: 'email', to: 'pr7@example.test' },
+    });
+    const errorRule = await alerting.createRule({
+      userId,
+      projectId,
+      environment,
+      type: 'threshold',
+      label: 'PR7 error count',
+      channelIds: [channel.id],
+      config: {
+        metric: 'error_count',
+        comparison: 'gt',
+        threshold: 0,
+        minimumSamples: 1,
+        windowSeconds: 60,
+        cadenceSeconds: 60,
+        cooldownSeconds: 300,
+      },
+    });
+    const netRule = await alerting.createRule({
+      userId,
+      projectId,
+      environment,
+      type: 'threshold',
+      label: 'PR7 5xx',
+      channelIds: [channel.id],
+      config: {
+        metric: 'http_5xx_failure_rate',
+        comparison: 'gt',
+        threshold: 0.4,
+        minimumSamples: 1,
+        windowSeconds: 60,
+        cadenceSeconds: 60,
+        cooldownSeconds: 300,
+      },
+    });
+    const perfRule = await alerting.createRule({
+      userId,
+      projectId,
+      environment,
+      type: 'threshold',
+      label: 'PR7 poor lcp',
+      channelIds: [channel.id],
+      config: {
+        metric: 'web_vital_poor_ratio',
+        webVital: 'lcp',
+        comparison: 'gt',
+        threshold: 0.4,
+        minimumSamples: 1,
+        windowSeconds: 60,
+        cadenceSeconds: 60,
+        cooldownSeconds: 300,
+      },
+    });
+    const alertWindowEnd = Math.floor(surfaceTs / 60_000) * 60_000 + 60_000;
+    const alertWorker = new AlertDeliveryWorker({
+      sql,
+      clickhouse,
+      gateway: new NotificationDeliveryGateway({
+        publicOrigin: 'https://console.pr7.test',
+        email: { send: async () => {} },
+      }),
+      secrets: secretBox,
+      clock: () => alertWindowEnd,
+      retentionPolicy: new PostgresProcessorRetentionPolicyRepository(processorSql),
+    });
+    // Server clock is alertWindowEnd (< expired deadline), so push recovery floor past expiredAdmitted.
+    await sql`
+      UPDATE quota.retention_state
+      SET policy_revision = 5, recovery_floor_ms = ${expiredAdmitted + INTERVAL_MS + 1}
+      WHERE singleton
+    `;
+    expect(await alertWorker.evaluateThresholds()).toEqual({ evaluated: 3, evaluationErrors: 0 });
+    const queuedAlerts = await sql<{ readonly rule_id: string }[]>`
+      SELECT rule_id FROM alert_deliveries
+      WHERE project_id = ${projectId} AND rule_id IN ${sql([errorRule.id, netRule.id, perfRule.id])}
+    `;
+    // Only liveError breaches error_count; expired 5xx and expired poor LCP must NOT fire!
+    expect(queuedAlerts.map((r) => r.rule_id)).toEqual([errorRule.id]);
+
+    // 10. Real MCP calls backed by live Product API.
+    const mcpEnv = {
+      SPECTRO_API_ORIGIN: apiUrl,
+      SPECTRO_API_TOKEN: readToken,
+      SPECTRO_CONSOLE_ORIGIN: 'https://console.pr7.test',
+    };
+    const mcpScope = { projectId, environment, from: windowFrom, to: windowTo };
+    const mcpIssues = await executeTool('list_issues', mcpScope, { env: mcpEnv });
+    expect((mcpIssues.issues as { fingerprint: string }[]).map((i) => i.fingerprint)).toEqual([
+      liveFingerprint,
+    ]);
+    const mcpEvidence = await executeTool(
+      'get_issue_evidence',
+      { ...mcpScope, fingerprint: expiredFingerprint },
+      { env: mcpEnv },
+    );
+    expect(mcpEvidence.evidenceFound).toBe(false);
+    const mcpTimeline = await executeTool(
+      'get_session_timeline',
+      { ...mcpScope, sessionId, limit: 20 },
+      { env: mcpEnv },
+    );
+    expect((mcpTimeline.events as { eventId: string }[]).map((e) => e.eventId)).not.toContain(
+      expiredError.id,
+    );
+    const mcpReleases = await executeTool(
+      'get_release_health',
+      { ...mcpScope, releases: [expiredRelease, liveRelease] },
+      { env: mcpEnv },
+    );
+    expect(mcpReleases.releases).toMatchObject([
+      { requestedRelease: expiredRelease, status: 'not_found_in_window' },
+      { requestedRelease: liveRelease, status: 'found' },
+    ]);
+    const mcpPerf = await executeTool('list_performance_groups', mcpScope, { env: mcpEnv });
+    expect((mcpPerf.groups as { pagePath?: string }[]).map((g) => g.pagePath)).toEqual(['/live']);
+    const mcpNet = await executeTool('list_network_groups', mcpScope, { env: mcpEnv });
+    expect((mcpNet.groups as { url: string }[]).map((g) => g.url)).toEqual([
+      'https://api.example.test/live',
+    ]);
+
+    // Mid-pagination expiry: page 1 sees liveError (ts+1000); advance clock so midPageEvent (ts+500) expires before page 2!
+    const page1Res = await apiGet(`/v1/projects/${projectId}/events?${baseQs.toString()}&limit=1`);
+    expect(page1Res.status).toBe(200);
+    const page1 = page1Res.body as { data: { event: { id: string } }[]; nextCursor?: string };
+    expect(page1.data).toHaveLength(1);
+    expect(page1.nextCursor).toBeDefined();
+    virtualClock = midExpireAdmitted + INTERVAL_MS;
+    const page2Res = await apiGet(
+      `/v1/projects/${projectId}/events?${baseQs.toString()}&limit=10&cursor=${encodeURIComponent(page1.nextCursor!)}`,
+    );
+    expect(page2Res.status).toBe(200);
+    const page2Ids = (page2Res.body as { data: { event: { id: string } }[] }).data.map(
+      (i) => i.event.id,
+    );
+    expect(page2Ids).not.toContain(midPageEvent.id);
+    expect(page2Ids).not.toContain(page1.data[0]?.event.id);
+
+    // Forged past/future cursor metadata rejected with 400.
+    const forgedCursor = encodeRaw({
+      timestamp: surfaceTs + 1_000,
+      eventId: liveError.id,
+      asOf: 0,
+      trustedNowMs: 0,
+      recoveryFloorMs: 0,
+    });
+    const forgedRes = await apiGet(
+      `/v1/projects/${projectId}/events?${baseQs.toString()}&cursor=${encodeURIComponent(forgedCursor)}`,
+    );
+    expect(forgedRes.status).toBe(400);
+    expect(forgedRes.body).toMatchObject({ error: { code: 'invalid_query' } });
+
+    // Misconfigured state while active fails closed (503) without querying or exposing expired rows.
+    await sql`UPDATE quota.retention_state SET mode = 'off' WHERE singleton`;
+    const misconfigRes = await apiGet(`/v1/projects/${projectId}/events?${baseQs.toString()}`);
+    expect(misconfigRes.status).toBe(503);
+    expect(misconfigRes.body).toMatchObject({ error: { code: 'query_unavailable' } });
+
+    // Alert worker also fails closed without advancing watermark.
+    const [beforeWatermark] = await sql<{ readonly last_evaluated_window_end: Date | null }[]>`
+      SELECT last_evaluated_window_end FROM alert_rules WHERE id = ${errorRule.id}
+    `;
+    const failAlertWorker = new AlertDeliveryWorker({
+      sql,
+      clickhouse,
+      gateway: new NotificationDeliveryGateway({
+        publicOrigin: 'https://console.pr7.test',
+        email: { send: async () => {} },
+      }),
+      secrets: secretBox,
+      clock: () => alertWindowEnd + 120_000,
+      retentionPolicy: new PostgresProcessorRetentionPolicyRepository(processorSql),
+    });
+    expect(await failAlertWorker.evaluateThresholds()).toMatchObject({
+      evaluated: 0,
+      evaluationErrors: 3,
+    });
+    const [afterWatermark] = await sql<{ readonly last_evaluated_window_end: Date | null }[]>`
+      SELECT last_evaluated_window_end FROM alert_rules WHERE id = ${errorRule.id}
+    `;
+    expect(afterWatermark?.last_evaluated_window_end?.getTime()).toBe(
+      beforeWatermark?.last_evaluated_window_end?.getTime(),
+    );
+  });
+
+  it('keeps restored expired cohort invisible via recovery_floor_ms and fails closed on missing index coverage or stale policy floor', async () => {
+    const restoreTs = CUTOVER_MS + 30 * 60_000;
+    const expiredCohortEvent = makeCustomEvent({
+      timestamp: restoreTs,
+      label: 'restored_expired_cohort',
+    });
+    const controlLiveEvent = makeCustomEvent({
+      timestamp: restoreTs + 1_000,
+      label: 'restored_control_live',
+    });
+    const expiredCohortAdmitted = CUTOVER_MS + 20_000;
+    const controlLiveAdmitted = CUTOVER_MS + 500_000;
+
+    // Physically insert both rows (simulating snapshot restore before PR 8 physical TTL exists).
+    await writer.append([
+      makeProcessed(expiredCohortEvent, expiredCohortAdmitted, restoreTs),
+      makeProcessed(controlLiveEvent, controlLiveAdmitted, restoreTs),
+    ]);
+
+    const backupCutoffFloor = expiredCohortAdmitted + INTERVAL_MS + 1;
+    await setRetentionState({
+      switchMode: 'logical',
+      stateMode: 'logical',
+      policyRevision: 6,
+      intervalMs: INTERVAL_MS,
+      cutoverMs: CUTOVER_MS,
+      recoveryFloorMs: backupCutoffFloor,
+    });
+
+    // Simulate API server clock lagging behind recovery_floor_ms.
+    virtualClock = restoreTs;
+    const qs = new URLSearchParams({
+      environment,
+      from: String(restoreTs - 10_000),
+      to: String(restoreTs + 10_000),
+    });
+    const res = await apiGet(`/v1/projects/${projectId}/events?${qs.toString()}`);
+    expect(res.status).toBe(200);
+    const ids = (res.body as { data: { event: { id: string } }[] }).data.map((i) => i.event.id);
+    expect(ids).toContain(controlLiveEvent.id);
+    expect(ids).not.toContain(expiredCohortEvent.id);
+
+    // Incomplete event-index coverage (missing quota.event_admission_index row) fails closed.
+    const unindexedEvent = makeCustomEvent({ timestamp: restoreTs, label: 'unindexed_replay' });
+    const unindexedProcessor = new EventProcessor(
+      writer,
+      () => backupCutoffFloor,
+      undefined,
+      undefined,
+      new PostgresEventAdmissionRepository(processorSql, custody),
+      new PostgresProcessorRetentionPolicyRepository(processorSql),
+    );
+    await expect(
+      unindexedProcessor.process(makeEnvelope([unindexedEvent], restoreTs), {
+        admittedAt: backupCutoffFloor,
+        submissionId: 'e'.repeat(64),
+      }),
+    ).rejects.toMatchObject({ code: 'missing_record' });
+    expect(await queryClickHouseRawRows([unindexedEvent.id])).toHaveLength(0);
+
+    // Stale restored retention policy below external custody floor fails closed across API and processor.
+    custody.recordMinimumTrustedPolicyRevision(RETENTION_POLICY_CUSTODY_SCOPE, 10);
+    const guardedApiRepo = new PostgresRetentionPolicyRepository(readerSql, {
+      policyProtection: custody.policyProtection,
+    });
+    await expect(guardedApiRepo.getRetentionState()).rejects.toMatchObject({
+      code: 'stale_retention_policy_floor',
+    });
+    const guardedProcessorRepo = new PostgresProcessorRetentionPolicyRepository(processorSql, {
+      policyProtection: custody.policyProtection,
+    });
+    const guardedProcessor = new EventProcessor(
+      writer,
+      () => backupCutoffFloor,
+      undefined,
+      undefined,
+      undefined,
+      guardedProcessorRepo,
+    );
+    await expect(
+      guardedProcessor.process(makeEnvelope([controlLiveEvent], restoreTs), {
+        admittedAt: controlLiveAdmitted,
+      }),
+    ).rejects.toMatchObject({ code: 'stale_retention_policy_floor' });
+  });
+});

@@ -134,6 +134,7 @@ export interface ApiAppOptions {
   readonly releaseArtifactStore?: ReleaseArtifactStore;
   readonly artifactBlobStore?: ArtifactBlobStore;
   readonly artifactLimits?: Partial<ArtifactLimits>;
+  readonly clock?: () => number;
 }
 
 function validationIssues(issues: readonly { path: readonly PropertyKey[]; message: string }[]): {
@@ -348,6 +349,7 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
     throw new Error('Hosted and local authorization cannot be enabled together');
   }
   const app = Fastify({ logger: false });
+  const clock = options.clock ?? Date.now;
   const authorizer = options.authorizer ?? denyAllProjects;
   const eventStore = options.eventStore ?? unavailableListStore<EventListQuery, never>('Event');
   const issueStore = options.issueStore ?? unavailableListStore<IssueListQuery, never>('Issue');
@@ -450,7 +452,7 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
       ))
     )
       return;
-    const observedAt = Date.now();
+    const observedAt = clock();
     let query;
     try {
       query = resolveLiveQuery(path.data.projectId, request.query, observedAt);

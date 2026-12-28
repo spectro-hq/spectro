@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   resolveProcessorAlertingConfig,
   resolveProcessorEventAdmissionConfig,
+  resolveProcessorRetentionConfig,
   resolveProcessorSymbolicationConfig,
 } from './config.js';
 
@@ -159,5 +160,23 @@ describe('resolveProcessorEventAdmissionConfig', () => {
       'postgres://spectro_processor_admission:proc_pw@127.0.0.1:5432/spectro',
     );
     expect(resolved.custodyConfig.s3.bucket).toBe('spectro-quota-custody-prod');
+  });
+});
+
+describe('resolveProcessorRetentionConfig', () => {
+  it('defaults strictly to off and rejects unsupported values', () => {
+    expect(resolveProcessorRetentionConfig({})).toEqual({ enabled: false });
+    expect(resolveProcessorRetentionConfig({ SPECTRO_RETENTION_MODE: 'off' })).toEqual({
+      enabled: false,
+    });
+    expect(resolveProcessorRetentionConfig({ SPECTRO_RETENTION_MODE: 'enabled' })).toEqual({
+      enabled: true,
+    });
+    expect(() => resolveProcessorRetentionConfig({ SPECTRO_RETENTION_MODE: 'logical' })).toThrow(
+      /off or enabled/u,
+    );
+    expect(() => resolveProcessorRetentionConfig({ SPECTRO_RETENTION_MODE: 'physical' })).toThrow(
+      /off or enabled/u,
+    );
   });
 });

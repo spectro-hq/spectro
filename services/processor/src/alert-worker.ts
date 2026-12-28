@@ -7,8 +7,10 @@ import {
   NotificationDeliveryGateway,
   NotificationSecretBox,
   parseStoredNotificationChannelSecret,
+  resolveClickHouseLogicalExpiryClause,
   thresholdAlertRuleConfigSchema,
   type AlertNotification,
+  type RetentionPolicyPort,
   type ThresholdAlertRuleConfig,
 } from '@spectro/pipeline';
 import type { Sql, TransactionSql } from 'postgres';
@@ -72,11 +74,12 @@ function thresholdEvidencePath(rule: ThresholdRuleRow): string {
   return `/app/?${query.toString()}`;
 }
 
-function metricQuery(config: ThresholdAlertRuleConfig): string {
+function metricQuery(config: ThresholdAlertRuleConfig, expirySql?: string): string {
+  const expiryClause = expirySql === undefined ? '' : ` AND ${expirySql}`;
   const scope = `
     FROM spectro.events_v1 FINAL
     WHERE project_id = {projectId:String} AND environment = {environment:String}
-      AND timestamp_ms >= {startMs:UInt64} AND timestamp_ms < {endMs:UInt64}
+      AND timestamp_ms >= {startMs:UInt64} AND timestamp_ms < {endMs:UInt64}${expiryClause}
   `;
   if (config.metric === 'error_count') {
     return `
@@ -119,6 +122,7 @@ export class AlertDeliveryWorker {
   readonly #leaseMs: number;
   readonly #maxDeliveries: number;
   readonly #maxRules: number;
+  readonly #retentionPolicy: RetentionPolicyPort | undefined;
 
   constructor(input: {
     readonly sql: Sql;
@@ -129,6 +133,7 @@ export class AlertDeliveryWorker {
     readonly leaseMs?: number;
     readonly maxDeliveries?: number;
     readonly maxRules?: number;
+    readonly retentionPolicy?: RetentionPolicyPort;
   }) {
     this.#sql = input.sql;
     this.#clickhouse = input.clickhouse;
@@ -138,6 +143,7 @@ export class AlertDeliveryWorker {
     this.#leaseMs = input.leaseMs ?? 60_000;
     this.#maxDeliveries = input.maxDeliveries ?? 20;
     this.#maxRules = input.maxRules ?? 50;
+    this.#retentionPolicy = input.retentionPolicy;
     this.#owner = `alert_${randomBytes(12).toString('base64url')}`;
     if (
       !Number.isInteger(this.#leaseMs) ||
@@ -368,17 +374,19 @@ export class AlertDeliveryWorker {
     ) {
       return false;
     }
+    const expiryClause = await resolveClickHouseLogicalExpiryClause(this.#retentionPolicy, now);
     const parameters: Record<string, string | number> = {
       projectId: rule.project_id,
       environment: rule.environment,
       startMs: String(windowStartMs),
       endMs: String(windowEndMs),
+      ...(expiryClause === undefined ? {} : expiryClause.parameters),
     };
     if (config.metric === 'web_vital_poor_ratio') {
       parameters.eventName = `web_vital_${config.webVital ?? ''}`;
     }
     const result = await this.#clickhouse.query({
-      query: metricQuery(config),
+      query: metricQuery(config, expiryClause?.sql),
       query_params: parameters,
       format: 'JSONEachRow',
     });
