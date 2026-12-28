@@ -2,10 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   CLICKHOUSE_LOGICAL_EXPIRY_PREDICATE,
+  CLICKHOUSE_MAX_DATETIME_SECONDS,
   DEFAULT_RETENTION_MAX_CLOCK_SKEW_MS,
+  RETENTION_CHECKPOINT_MANIFEST_SCHEMA_VERSION,
   RETENTION_POLICY_CUSTODY_SCOPE,
   RetentionPolicyError,
   buildClickHouseLogicalExpiryClause,
+  buildClickHouseModifyTtlSql,
+  buildClickHousePhysicalTtlExpression,
+  buildClickHouseRemoveTtlSql,
+  buildRetentionCheckpointManifest,
   createRetentionPolicyPort,
   effectiveTrustedNowMs,
   isLogicallyExpired,
@@ -14,8 +20,12 @@ import {
   resolveTrustedProcessorNowMs,
   retentionAnchorMs,
   retentionDeadlineMs,
+  validateRetentionCheckpointManifest,
+  type ActiveRetentionPolicy,
   type ActiveRetentionState,
   type InactiveRetentionState,
+  type RetentionCheckpointManifest,
+  type RetentionCheckpointManifestInput,
 } from './retention.js';
 
 const CUTOVER = 1_790_000_000_000;
@@ -425,5 +435,480 @@ describe('retention pure expiry contract', () => {
         maxClockSkewMs: 0,
       }),
     ).toBe(dbNowMs);
+  });
+});
+
+/**
+ * JavaScript mirror of the ClickHouse TTL expression: ceiling whole seconds
+ * of `anchor + R` via overflow-free BigInt arithmetic, clamped to the maximum
+ * representable DateTime second.
+ */
+function physicalTtlCeilSeconds(admittedAtMs: number, policy: ActiveRetentionPolicy): number {
+  const anchor = BigInt(admittedAtMs > 0 ? admittedAtMs : policy.legacyCutoverMs);
+  const numerator = anchor + BigInt(policy.retentionIntervalMs) + 999n;
+  const ceil = numerator / 1000n;
+  const clamped = ceil > 4294967295n ? 4294967295n : ceil;
+  return Number(clamped);
+}
+
+/** ClickHouse compares `now()` in whole DateTime seconds against the TTL. */
+function isPhysicallyEligible(
+  admittedAtMs: number,
+  policy: ActiveRetentionPolicy,
+  nowMs: number,
+): boolean {
+  return Math.floor(nowMs / 1000) >= physicalTtlCeilSeconds(admittedAtMs, policy);
+}
+
+function makeManifestInput(
+  overrides: Partial<RetentionCheckpointManifestInput> = {},
+): RetentionCheckpointManifestInput {
+  return {
+    createdAtMs: CUTOVER,
+    sourceRevision: 'feat/pr8-manifest-fixture',
+    imageVersions: { api: 'sha256:aaa', processor: 'sha256:bbb' },
+    migrationVersions: { postgres: 16, clickHouse: 7 },
+    quota: {
+      policyRevision: 3,
+      reservationsByStateAndPeriod: [
+        { periodStart: CUTOVER, state: 'confirmed', count: 2 },
+        { periodStart: CUTOVER, state: 'uncertain', count: 1 },
+      ],
+    },
+    retention: {
+      mode: 'logical',
+      policyRevision: 4,
+      retentionIntervalMs: INTERVAL,
+      legacyCutoverMs: CUTOVER,
+      coverageVerified: true,
+    },
+    backupCutoffMs: CUTOVER + INTERVAL,
+    recoveryFloorMs: CUTOVER + INTERVAL + 1,
+    minimumTrustedPolicyRevision: 3,
+    jetstream: {
+      stream: 'SPECTRO_ADMITTED',
+      consumer: 'spectro-processor',
+      streamStoredMessages: 7,
+      streamBytes: 12_345,
+      consumerPending: 1,
+      consumerAckPending: 1,
+      consumerDeliveredSequence: 7,
+      consumerAcknowledgedSequence: 6,
+      lostBytes: 0,
+    },
+    clickhouse: { logicalFinalCount: 5, physicalRawCount: 6, activePartCount: 2 },
+    eventIndex: {
+      totalIdentities: 5,
+      totalLinks: 5,
+      highWatermarkAdmittedAtMs: CUTOVER + 500,
+      replaySourcesCovered: ['jetstream:SPECTRO_ADMITTED', 'clickhouse:spectro.events_v1'],
+      coverageAttested: true,
+    },
+    custody: {
+      digestKeyVersions: [1, 2],
+      knownAnswerRefs: [
+        's3://spectro-custody/kats/kat-v1.json',
+        's3://spectro-custody/kats/kat-v2.json',
+      ],
+      externalFloorRef: 's3://spectro-custody/retention/policy-floor-v4.json',
+    },
+    protectedRefs: {
+      artifactLedgerRef: 'pg://spectro/error_symbolication_decisions',
+      alertLedgerRef: 'pg://spectro/alert_deliveries',
+    },
+    ...overrides,
+  };
+}
+
+describe('ClickHouse physical TTL expression and DDL builders', () => {
+  it('emits the exact overflow-free ceiling expression over the logical-expiry anchor', () => {
+    expect(
+      buildClickHousePhysicalTtlExpression({
+        retentionIntervalMs: 1_000,
+        legacyCutoverMs: CUTOVER,
+      }),
+    ).toBe(
+      `toDateTime(toUInt32(least(intDiv(toUInt128(if(admitted_at_ms > 0, admitted_at_ms, ${CUTOVER})) + toUInt128(1000) + toUInt128(999), toUInt128(1000)), toUInt128(4294967295))), 'UTC')`,
+    );
+  });
+
+  it('never deletes before logical expiry at anchor + R = 1000ms (ceil 1s)', () => {
+    const policy = { retentionIntervalMs: 500, legacyCutoverMs: CUTOVER };
+    // anchor = 500 (positive admitted_at_ms), deadline = 1000, ceil = 1s.
+    expect(physicalTtlCeilSeconds(500, policy)).toBe(1);
+    expect(isPhysicallyEligible(500, policy, 999)).toBe(false);
+    expect(isLogicallyExpired(500, policy, 999)).toBe(false);
+    expect(isPhysicallyEligible(500, policy, 1_000)).toBe(true);
+    expect(isLogicallyExpired(500, policy, 1_000)).toBe(true);
+
+    // Legacy zero: anchor = legacyCutoverMs = 500, identical boundaries.
+    const legacyPolicy = { retentionIntervalMs: 500, legacyCutoverMs: 500 };
+    expect(physicalTtlCeilSeconds(0, legacyPolicy)).toBe(1);
+    expect(isPhysicallyEligible(0, legacyPolicy, 999)).toBe(false);
+    expect(isLogicallyExpired(0, legacyPolicy, 999)).toBe(false);
+    expect(isPhysicallyEligible(0, legacyPolicy, 1_000)).toBe(true);
+    expect(isLogicallyExpired(0, legacyPolicy, 1_000)).toBe(true);
+  });
+
+  it('lags logical expiry at anchor + R = 1001ms (ceil 2s) and catches up at 2000ms', () => {
+    const policy = { retentionIntervalMs: 501, legacyCutoverMs: CUTOVER };
+    // anchor = 500, deadline = 1001, ceil = 2s.
+    expect(physicalTtlCeilSeconds(500, policy)).toBe(2);
+    expect(isPhysicallyEligible(500, policy, 1_001)).toBe(false);
+    expect(isLogicallyExpired(500, policy, 1_001)).toBe(true);
+    expect(isPhysicallyEligible(500, policy, 2_000)).toBe(true);
+    expect(isLogicallyExpired(500, policy, 2_000)).toBe(true);
+  });
+
+  it('maintains physicalEligible => isLogicallyExpired across boundary grids', () => {
+    const policies: readonly ActiveRetentionPolicy[] = [
+      { retentionIntervalMs: 1, legacyCutoverMs: CUTOVER },
+      { retentionIntervalMs: 500, legacyCutoverMs: CUTOVER },
+      { retentionIntervalMs: 1_000, legacyCutoverMs: CUTOVER },
+      { retentionIntervalMs: INTERVAL, legacyCutoverMs: CUTOVER },
+      { retentionIntervalMs: 501, legacyCutoverMs: 500 },
+    ];
+    const admittedValues = [0, 1, 500, 1_001, CUTOVER - 1, CUTOVER, CUTOVER + 500];
+    for (const policy of policies) {
+      for (const admitted of admittedValues) {
+        const deadline = retentionDeadlineMs(admitted, policy);
+        for (const delta of [-2, -1, 0, 1, 2, 999, 1_000, 1_001]) {
+          const nowMs = deadline + delta;
+          if (nowMs < 0) continue;
+          // Physical eligibility implies logical expiry (never delete early).
+          const physicallyEligible = isPhysicallyEligible(admitted, policy, nowMs);
+          const logicallyExpired = isLogicallyExpired(admitted, policy, nowMs);
+          expect(!physicallyEligible || logicallyExpired).toBe(true);
+        }
+        // At the exact second boundary `ceil * 1000` the two predicates agree.
+        const ceilMs = physicalTtlCeilSeconds(admitted, policy) * 1_000;
+        const atCeilAgreement =
+          ceilMs >= CLICKHOUSE_MAX_DATETIME_SECONDS * 1_000 ||
+          isPhysicallyEligible(admitted, policy, ceilMs) ===
+            isLogicallyExpired(admitted, policy, ceilMs);
+        expect(atCeilAgreement).toBe(true);
+      }
+    }
+  });
+
+  it('clamps past the DateTime ceiling to 4294967295 without wrapping toward 1970', () => {
+    expect(CLICKHOUSE_MAX_DATETIME_SECONDS).toBe(4_294_967_295);
+    const policy = { retentionIntervalMs: 1, legacyCutoverMs: CUTOVER };
+
+    // Number.MAX_SAFE_INTEGER ms is ~9e12 seconds: beyond the DateTime ceiling.
+    expect(physicalTtlCeilSeconds(Number.MAX_SAFE_INTEGER, policy)).toBe(
+      CLICKHOUSE_MAX_DATETIME_SECONDS,
+    );
+    // One millisecond beyond the last representable DateTime second.
+    expect(physicalTtlCeilSeconds(CLICKHOUSE_MAX_DATETIME_SECONDS * 1_000, policy)).toBe(
+      CLICKHOUSE_MAX_DATETIME_SECONDS,
+    );
+    // The clamp never deletes early: at any modern timestamp the extreme row
+    // is not physically eligible, and the expression carries the clamp guard.
+    expect(isPhysicallyEligible(Number.MAX_SAFE_INTEGER, policy, 1)).toBe(false);
+    expect(isPhysicallyEligible(CLICKHOUSE_MAX_DATETIME_SECONDS * 1_000, policy, 1)).toBe(false);
+    const sql = buildClickHousePhysicalTtlExpression({
+      retentionIntervalMs: 1,
+      legacyCutoverMs: Number.MAX_SAFE_INTEGER,
+    });
+    expect(sql).toContain('least(');
+    expect(sql).toContain('toUInt128(4294967295)');
+    expect(sql).toContain(String(Number.MAX_SAFE_INTEGER));
+  });
+
+  it('fails closed on invalid policy values for the physical TTL expression', () => {
+    expect(() =>
+      buildClickHousePhysicalTtlExpression({ retentionIntervalMs: 0, legacyCutoverMs: CUTOVER }),
+    ).toThrow(RetentionPolicyError);
+    expect(() =>
+      buildClickHousePhysicalTtlExpression({ retentionIntervalMs: -1, legacyCutoverMs: CUTOVER }),
+    ).toThrow(RetentionPolicyError);
+    expect(() =>
+      buildClickHousePhysicalTtlExpression({ retentionIntervalMs: 1.5, legacyCutoverMs: CUTOVER }),
+    ).toThrow(RetentionPolicyError);
+    expect(() =>
+      buildClickHousePhysicalTtlExpression({ retentionIntervalMs: 1_000, legacyCutoverMs: 0 }),
+    ).toThrow(RetentionPolicyError);
+    expect(() =>
+      buildClickHousePhysicalTtlExpression({ retentionIntervalMs: 1_000, legacyCutoverMs: -5 }),
+    ).toThrow(RetentionPolicyError);
+  });
+
+  it('builds exact MODIFY TTL and REMOVE TTL statements without forced merges', () => {
+    const policy = { retentionIntervalMs: 1_000, legacyCutoverMs: CUTOVER };
+    expect(buildClickHouseModifyTtlSql({ policy })).toBe(
+      `ALTER TABLE spectro.events_v1 MODIFY TTL ${buildClickHousePhysicalTtlExpression(policy)} DELETE`,
+    );
+    expect(
+      buildClickHouseModifyTtlSql({
+        database: 'analytics',
+        table: 'events_pr8',
+        policy: { retentionIntervalMs: INTERVAL, legacyCutoverMs: CUTOVER },
+      }),
+    ).toBe(
+      `ALTER TABLE analytics.events_pr8 MODIFY TTL ${buildClickHousePhysicalTtlExpression({ retentionIntervalMs: INTERVAL, legacyCutoverMs: CUTOVER })} DELETE`,
+    );
+    expect(buildClickHouseRemoveTtlSql()).toBe('ALTER TABLE spectro.events_v1 REMOVE TTL');
+    expect(buildClickHouseRemoveTtlSql({ database: 'analytics', table: 'events_pr8' })).toBe(
+      'ALTER TABLE analytics.events_pr8 REMOVE TTL',
+    );
+    for (const sql of [
+      buildClickHouseModifyTtlSql({ policy }),
+      buildClickHouseModifyTtlSql({ table: 'events_pr8', policy }),
+      buildClickHouseRemoveTtlSql(),
+    ]) {
+      expect(sql).not.toMatch(/MATERIALIZE/u);
+      expect(sql).not.toMatch(/OPTIMIZE/u);
+    }
+  });
+
+  it('rejects injected or malformed ClickHouse identifiers', () => {
+    const policy = { retentionIntervalMs: 1_000, legacyCutoverMs: CUTOVER };
+    for (const database of [
+      'spectro; DROP TABLE events_v1',
+      'spectro`',
+      'spect-ro',
+      'spectro db',
+      '9spectro',
+      '',
+      's'.repeat(65),
+    ]) {
+      expect(() => buildClickHouseModifyTtlSql({ database, policy })).toThrow(RetentionPolicyError);
+      expect(() => buildClickHouseRemoveTtlSql({ database })).toThrow(RetentionPolicyError);
+    }
+    for (const table of [
+      'events_v1; DROP TABLE other',
+      'events_v1"',
+      'events-v1',
+      '1events',
+      '',
+      'e'.repeat(65),
+    ]) {
+      expect(() => buildClickHouseModifyTtlSql({ table, policy })).toThrow(RetentionPolicyError);
+      expect(() => buildClickHouseRemoveTtlSql({ table })).toThrow(RetentionPolicyError);
+    }
+  });
+});
+
+describe('retention checkpoint manifest (Section 11.2)', () => {
+  it('builds a version-1 manifest and round-trips strict validation', () => {
+    const built = buildRetentionCheckpointManifest(makeManifestInput());
+    expect(built.schemaVersion).toBe(RETENTION_CHECKPOINT_MANIFEST_SCHEMA_VERSION);
+    expect(built.createdAtMs).toBe(CUTOVER);
+    expect(built.quota.policyRevision).toBe(3);
+    expect(built.retention.mode).toBe('logical');
+    expect(built.jetstream.streamStoredMessages).toBe(7);
+    expect(validateRetentionCheckpointManifest(built)).toEqual(built);
+  });
+
+  it('applies defaults for optional checkpoint metadata', () => {
+    const input = makeManifestInput();
+    const built = buildRetentionCheckpointManifest({
+      quota: input.quota,
+      retention: input.retention,
+      backupCutoffMs: input.backupCutoffMs,
+      recoveryFloorMs: input.recoveryFloorMs,
+      minimumTrustedPolicyRevision: input.minimumTrustedPolicyRevision,
+      jetstream: input.jetstream,
+      clickhouse: input.clickhouse,
+      eventIndex: input.eventIndex,
+      custody: input.custody,
+    });
+    expect(built.sourceRevision).toBe('');
+    expect(built.imageVersions).toEqual({});
+    expect(built.migrationVersions).toEqual({ postgres: 0, clickHouse: 0 });
+    expect(built.protectedRefs).toEqual({ artifactLedgerRef: '', alertLedgerRef: '' });
+    expect(Number.isSafeInteger(built.createdAtMs) && built.createdAtMs > 0).toBe(true);
+  });
+
+  it('rejects unknown keys and prototype-pollution keys at any nesting depth', () => {
+    const valid = buildRetentionCheckpointManifest(makeManifestInput());
+    expect(() => validateRetentionCheckpointManifest({ ...valid, extraTopLevel: 1 })).toThrow(
+      /unknown key/u,
+    );
+    expect(() =>
+      validateRetentionCheckpointManifest({
+        ...valid,
+        quota: { ...valid.quota, extra: 1 },
+      }),
+    ).toThrow(/unknown key/u);
+    expect(() =>
+      validateRetentionCheckpointManifest({
+        ...valid,
+        jetstream: { ...valid.jetstream, extra: 1 },
+      }),
+    ).toThrow(/unknown key/u);
+    for (const polluted of [
+      JSON.parse(`{"__proto__": {"polluted": true}}`),
+      JSON.parse(`{"constructor": {"prototype": true}}`),
+      JSON.parse(`{"prototype": true}`),
+    ]) {
+      expect(() =>
+        validateRetentionCheckpointManifest({ ...valid, ...(polluted as object) }),
+      ).toThrow(/forbidden key/u);
+    }
+    expect(() =>
+      validateRetentionCheckpointManifest({
+        ...valid,
+        custody: {
+          ...valid.custody,
+          ...(JSON.parse(`{"__proto__": {"polluted": true}}`) as object),
+        },
+      }),
+    ).toThrow(/forbidden key/u);
+  });
+
+  it('rejects secret-like key names and raw secret material in values', () => {
+    const valid = buildRetentionCheckpointManifest(makeManifestInput());
+    expect(() => validateRetentionCheckpointManifest({ ...valid, password: 'hunter2' })).toThrow(
+      /secret-like key/u,
+    );
+    expect(() =>
+      validateRetentionCheckpointManifest({
+        ...valid,
+        custody: { ...valid.custody, awsSecretAccessKey: 'x' },
+      }),
+    ).toThrow(/secret-like key/u);
+    expect(() =>
+      validateRetentionCheckpointManifest({
+        ...valid,
+        custody: { ...valid.custody, externalFloorRef: 'spk_pr8rawkey0000000000000000000' },
+      }),
+    ).toThrow(/forbidden secret material/u);
+    expect(() =>
+      validateRetentionCheckpointManifest({
+        ...valid,
+        custody: {
+          ...valid.custody,
+          knownAnswerRefs: [
+            '-----BEGIN RSA PRIVATE KEY-----',
+            'MIIEpAIBAAKCAQEA',
+            '-----END RSA PRIVATE KEY-----',
+          ],
+        },
+      }),
+    ).toThrow(/forbidden secret material/u);
+    expect(() =>
+      validateRetentionCheckpointManifest({
+        ...valid,
+        protectedRefs: {
+          ...valid.protectedRefs,
+          artifactLedgerRef: 'bucket/AKIAIOSFODNN7EXAMPLE',
+        },
+      }),
+    ).toThrow(/forbidden secret material/u);
+  });
+
+  it('rejects inconsistent recovery floor below backup cutoff and invalid retention shapes', () => {
+    const valid = buildRetentionCheckpointManifest(makeManifestInput());
+    expect(() =>
+      validateRetentionCheckpointManifest({
+        ...valid,
+        recoveryFloorMs: valid.backupCutoffMs - 1,
+      }),
+    ).toThrow(/recoveryFloorMs/u);
+    expect(() =>
+      buildRetentionCheckpointManifest(
+        makeManifestInput({
+          recoveryFloorMs: CUTOVER + INTERVAL,
+          backupCutoffMs: CUTOVER + INTERVAL + 1,
+        }),
+      ),
+    ).toThrow(RetentionPolicyError);
+    expect(() =>
+      buildRetentionCheckpointManifest(
+        makeManifestInput({
+          retention: { ...makeManifestInput().retention, retentionIntervalMs: null },
+        }),
+      ),
+    ).toThrow(/retentionIntervalMs/u);
+    expect(() =>
+      buildRetentionCheckpointManifest(
+        makeManifestInput({
+          retention: {
+            ...makeManifestInput().retention,
+            mode: 'off',
+            retentionIntervalMs: INTERVAL,
+          },
+        }),
+      ),
+    ).toThrow(/while mode is off/u);
+    expect(
+      buildRetentionCheckpointManifest(
+        makeManifestInput({
+          retention: {
+            mode: 'off',
+            policyRevision: 1,
+            retentionIntervalMs: null,
+            legacyCutoverMs: null,
+            coverageVerified: false,
+          },
+        }),
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        retention: expect.objectContaining({
+          mode: 'off',
+          retentionIntervalMs: null,
+          legacyCutoverMs: null,
+        }),
+      }),
+    );
+  });
+
+  it('rejects malformed counters, unbounded arrays, and invalid custody versions', () => {
+    const input = makeManifestInput();
+    const valid = buildRetentionCheckpointManifest(input);
+    expect(() =>
+      validateRetentionCheckpointManifest({
+        ...valid,
+        quota: {
+          ...valid.quota,
+          reservationsByStateAndPeriod: [{ periodStart: -1, state: 'confirmed', count: 1 }],
+        },
+      }),
+    ).toThrow(/periodStart/u);
+    expect(() =>
+      validateRetentionCheckpointManifest({
+        ...valid,
+        jetstream: { ...valid.jetstream, lostBytes: -1 },
+      }),
+    ).toThrow(/lostBytes/u);
+    expect(() =>
+      validateRetentionCheckpointManifest({
+        ...valid,
+        custody: { ...valid.custody, digestKeyVersions: [] },
+      }),
+    ).toThrow(/digestKeyVersions/u);
+    expect(() =>
+      validateRetentionCheckpointManifest({
+        ...valid,
+        custody: { ...valid.custody, digestKeyVersions: [1, 0] },
+      }),
+    ).toThrow(/positive/u);
+    expect(() =>
+      buildRetentionCheckpointManifest(
+        makeManifestInput({
+          quota: {
+            policyRevision: 3,
+            reservationsByStateAndPeriod: Array.from({ length: 10_001 }, (_, index) => ({
+              periodStart: index,
+              state: 'confirmed',
+              count: 1,
+            })),
+          },
+        }),
+      ),
+    ).toThrow(/at most/u);
+  });
+
+  it('validates a fully populated manifest type through build + validate', () => {
+    const manifest: RetentionCheckpointManifest =
+      buildRetentionCheckpointManifest(makeManifestInput());
+    const typed: RetentionCheckpointManifest = validateRetentionCheckpointManifest(manifest);
+    expect(typed).toEqual(manifest);
+    expect(typed.custody.digestKeyVersions).toEqual([1, 2]);
+    expect(typed.eventIndex.replaySourcesCovered).toHaveLength(2);
+    expect(typed.imageVersions).toEqual({ api: 'sha256:aaa', processor: 'sha256:bbb' });
   });
 });

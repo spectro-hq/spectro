@@ -61,6 +61,7 @@ export type RetentionState = InactiveRetentionState | ActiveRetentionState;
 export type RetentionPolicyErrorCode =
   | 'invalid_policy'
   | 'invalid_timestamp'
+  | 'invalid_manifest'
   | 'retention_unavailable'
   | 'stale_retention_policy_floor'
   | 'missing_admission_metadata'
@@ -449,5 +450,710 @@ export function createRetentionPolicyPort(
       }
       return { ...state, observedHostNowMs };
     },
+  };
+}
+
+const CLICKHOUSE_IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/u;
+
+/**
+ * Maximum representable ClickHouse `DateTime` second (2106-02-07 06:28:15 UTC).
+ * The physical TTL ceiling clamps to this value so extreme `UInt64` millisecond
+ * deadlines can never wrap `toUInt32` back toward 1970 and delete early.
+ */
+export const CLICKHOUSE_MAX_DATETIME_SECONDS = 4_294_967_295;
+
+function assertClickHouseIdentifier(value: string, label: string): void {
+  if (!CLICKHOUSE_IDENTIFIER_PATTERN.test(value)) {
+    throw new RetentionPolicyError(
+      'invalid_policy',
+      `${label} must match ^[a-zA-Z_][a-zA-Z0-9_]{0,63}$.`,
+    );
+  }
+}
+
+/**
+ * Builds the ClickHouse row-TTL expression for physical deletion.
+ *
+ * ClickHouse `TTL ... DELETE` requires a second-precision `DateTime`
+ * expression, so the immutable millisecond deadline
+ * (`admitted_at_ms > 0 ? admitted_at_ms : legacyCutoverMs` + interval) is
+ * rounded up to the next whole second with overflow-free `UInt128` arithmetic
+ * and clamped to `CLICKHOUSE_MAX_DATETIME_SECONDS`. Rounding up plus clamping
+ * guarantees the physical deletion instant can never precede the
+ * `CLICKHOUSE_LOGICAL_EXPIRY_PREDICATE` deadline: at any second where the row
+ * is eligible for physical deletion, `isLogicallyExpired` is already true.
+ * UInt64 millisecond values cannot overflow UInt128 addition.
+ */
+export function buildClickHousePhysicalTtlExpression(policy: ActiveRetentionPolicy): string {
+  assertPositiveSafeInteger(policy.retentionIntervalMs, 'retentionIntervalMs');
+  assertPositiveSafeInteger(policy.legacyCutoverMs, 'legacyCutoverMs');
+  return [
+    'toDateTime(toUInt32(least(',
+    'intDiv(',
+    'toUInt128(if(admitted_at_ms > 0, admitted_at_ms, ',
+    String(policy.legacyCutoverMs),
+    ')) + toUInt128(',
+    String(policy.retentionIntervalMs),
+    ') + toUInt128(999), toUInt128(1000)',
+    '), toUInt128(4294967295))), ',
+    "'UTC')",
+  ].join('');
+}
+
+export interface ClickHouseTtlTableTarget {
+  readonly database?: string;
+  readonly table?: string;
+}
+
+/**
+ * Builds the exact `ALTER TABLE <db>.<table> MODIFY TTL <expr> DELETE`
+ * statement for a reviewed active retention policy. Identifiers are strictly
+ * validated, and the emitted statement never includes forced materialization
+ * or final-merge optimization: physical deletion happens only during normal
+ * ClickHouse merges.
+ */
+export function buildClickHouseModifyTtlSql(input: {
+  readonly database?: string;
+  readonly table?: string;
+  readonly policy: ActiveRetentionPolicy;
+}): string {
+  const database = input.database ?? 'spectro';
+  const table = input.table ?? 'events_v1';
+  assertClickHouseIdentifier(database, 'database');
+  assertClickHouseIdentifier(table, 'table');
+  return `ALTER TABLE ${database}.${table} MODIFY TTL ${buildClickHousePhysicalTtlExpression(input.policy)} DELETE`;
+}
+
+/**
+ * Builds the exact `ALTER TABLE <db>.<table> REMOVE TTL` statement that stops
+ * future physical TTL deletion. Rows already reclaimed by TTL merges cannot be
+ * restored by removing the TTL clause.
+ */
+export function buildClickHouseRemoveTtlSql(input?: ClickHouseTtlTableTarget): string {
+  const database = input?.database ?? 'spectro';
+  const table = input?.table ?? 'events_v1';
+  assertClickHouseIdentifier(database, 'database');
+  assertClickHouseIdentifier(table, 'table');
+  return `ALTER TABLE ${database}.${table} REMOVE TTL`;
+}
+
+export const RETENTION_CHECKPOINT_MANIFEST_SCHEMA_VERSION = 1 as const;
+
+export interface RetentionCheckpointReservationCount {
+  readonly periodStart: number;
+  readonly state: string;
+  readonly count: number;
+}
+
+export interface RetentionCheckpointManifest {
+  readonly schemaVersion: typeof RETENTION_CHECKPOINT_MANIFEST_SCHEMA_VERSION;
+  readonly createdAtMs: number;
+  readonly sourceRevision: string;
+  readonly imageVersions: Readonly<Record<string, string>>;
+  readonly migrationVersions: {
+    readonly postgres: number;
+    readonly clickHouse: number;
+  };
+  readonly quota: {
+    readonly policyRevision: number;
+    readonly reservationsByStateAndPeriod: readonly RetentionCheckpointReservationCount[];
+  };
+  readonly retention: {
+    readonly mode: RetentionMode;
+    readonly policyRevision: number;
+    readonly retentionIntervalMs: number | null;
+    readonly legacyCutoverMs: number | null;
+    readonly coverageVerified: boolean;
+  };
+  readonly backupCutoffMs: number;
+  readonly recoveryFloorMs: number;
+  readonly minimumTrustedPolicyRevision: number;
+  readonly jetstream: {
+    readonly stream: string;
+    readonly consumer: string;
+    readonly streamStoredMessages: number;
+    readonly streamBytes: number;
+    readonly consumerPending: number;
+    readonly consumerAckPending: number;
+    readonly consumerDeliveredSequence: number;
+    readonly consumerAcknowledgedSequence: number;
+    readonly lostBytes: number;
+  };
+  readonly clickhouse: {
+    readonly logicalFinalCount: number;
+    readonly physicalRawCount: number;
+    readonly activePartCount: number;
+  };
+  readonly eventIndex: {
+    readonly totalIdentities: number;
+    readonly totalLinks: number;
+    readonly highWatermarkAdmittedAtMs: number;
+    readonly replaySourcesCovered: readonly string[];
+    readonly coverageAttested: boolean;
+  };
+  readonly custody: {
+    readonly digestKeyVersions: readonly number[];
+    readonly knownAnswerRefs: readonly string[];
+    readonly externalFloorRef: string;
+  };
+  readonly protectedRefs: {
+    readonly artifactLedgerRef: string;
+    readonly alertLedgerRef: string;
+  };
+}
+
+export interface RetentionCheckpointManifestInput {
+  readonly createdAtMs?: number;
+  readonly sourceRevision?: string;
+  readonly imageVersions?: Readonly<Record<string, string>>;
+  readonly migrationVersions?: {
+    readonly postgres?: number;
+    readonly clickHouse?: number;
+  };
+  readonly quota: {
+    readonly policyRevision: number;
+    readonly reservationsByStateAndPeriod: readonly RetentionCheckpointReservationCount[];
+  };
+  readonly retention: {
+    readonly mode: RetentionMode;
+    readonly policyRevision: number;
+    readonly retentionIntervalMs: number | null;
+    readonly legacyCutoverMs: number | null;
+    readonly coverageVerified: boolean;
+  };
+  readonly backupCutoffMs: number;
+  readonly recoveryFloorMs: number;
+  readonly minimumTrustedPolicyRevision: number;
+  readonly jetstream: {
+    readonly stream: string;
+    readonly consumer: string;
+    readonly streamStoredMessages: number;
+    readonly streamBytes: number;
+    readonly consumerPending: number;
+    readonly consumerAckPending: number;
+    readonly consumerDeliveredSequence: number;
+    readonly consumerAcknowledgedSequence: number;
+    readonly lostBytes: number;
+  };
+  readonly clickhouse: {
+    readonly logicalFinalCount: number;
+    readonly physicalRawCount: number;
+    readonly activePartCount: number;
+  };
+  readonly eventIndex: {
+    readonly totalIdentities: number;
+    readonly totalLinks: number;
+    readonly highWatermarkAdmittedAtMs: number;
+    readonly replaySourcesCovered: readonly string[];
+    readonly coverageAttested: boolean;
+  };
+  readonly custody: {
+    readonly digestKeyVersions: readonly number[];
+    readonly knownAnswerRefs: readonly string[];
+    readonly externalFloorRef: string;
+  };
+  readonly protectedRefs?: {
+    readonly artifactLedgerRef?: string;
+    readonly alertLedgerRef?: string;
+  };
+}
+
+const MAX_MANIFEST_RESERVATION_ROWS = 10_000;
+const MAX_MANIFEST_REFERENCE_LENGTH = 1_024;
+const MAX_MANIFEST_IDENTIFIER_LENGTH = 256;
+const MAX_MANIFEST_IMAGE_VERSIONS = 100;
+const MAX_MANIFEST_REPLAY_SOURCES = 1_000;
+const MAX_MANIFEST_DIGEST_KEY_VERSIONS = 64;
+const MAX_MANIFEST_KNOWN_ANSWER_REFS = 64;
+
+// Key names that would carry secret material. The manifest records
+// references and versions only; these names are rejected at any nesting
+// depth so a raw credential can never ride along in a checkpoint.
+const FORBIDDEN_MANIFEST_KEY_PATTERN =
+  /(password|passwd|secret|credential|token|private[_ -]?key|api[_ -]?key|access[_ -]?key|authorization|cookie)/iu;
+
+// Value patterns that would leak raw SDK keys, PEM private keys, or AWS
+// access key IDs even under a benign field name.
+const FORBIDDEN_MANIFEST_VALUE_PATTERN =
+  /^spk_[A-Za-z0-9_-]{8,}$|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b/u;
+
+function manifestError(message: string): RetentionPolicyError {
+  return new RetentionPolicyError('invalid_manifest', message);
+}
+
+function assertManifestObjectKeys(
+  record: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  path: string,
+): void {
+  for (const key of Object.keys(record)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      throw manifestError(`${path} contains the forbidden key "${key}".`);
+    }
+    if (FORBIDDEN_MANIFEST_KEY_PATTERN.test(key)) {
+      throw manifestError(`${path} contains a secret-like key name.`);
+    }
+    if (!allowed.has(key)) {
+      throw manifestError(`${path} contains the unknown key "${key}".`);
+    }
+  }
+}
+
+function assertManifestReference(
+  value: unknown,
+  path: string,
+  maxLength: number,
+  allowEmpty = false,
+): string {
+  if (
+    typeof value !== 'string' ||
+    value.length > maxLength ||
+    (value.length === 0 && !allowEmpty)
+  ) {
+    throw manifestError(
+      `${path} must be a ${allowEmpty ? '' : 'non-empty '}string of at most ${maxLength} characters.`,
+    );
+  }
+  if (FORBIDDEN_MANIFEST_VALUE_PATTERN.test(value)) {
+    throw manifestError(`${path} contains forbidden secret material.`);
+  }
+  return value;
+}
+
+function manifestNonNegativeInt(value: unknown, path: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw manifestError(`${path} must be a non-negative safe integer.`);
+  }
+  return value;
+}
+
+function manifestPositiveInt(value: unknown, path: string): number {
+  const parsed = manifestNonNegativeInt(value, path);
+  if (parsed === 0) {
+    throw manifestError(`${path} must be a positive safe integer.`);
+  }
+  return parsed;
+}
+
+function manifestOptionalPositiveInt(value: unknown, path: string): number | null {
+  if (value === null) return null;
+  return manifestPositiveInt(value, path);
+}
+
+function manifestBoolean(value: unknown, path: string): boolean {
+  if (typeof value !== 'boolean') {
+    throw manifestError(`${path} must be a boolean.`);
+  }
+  return value;
+}
+
+function parseManifestReservationRows(
+  raw: unknown,
+  path: string,
+): RetentionCheckpointReservationCount[] {
+  if (!Array.isArray(raw) || raw.length > MAX_MANIFEST_RESERVATION_ROWS) {
+    throw manifestError(
+      `${path} must be an array with at most ${MAX_MANIFEST_RESERVATION_ROWS} entries.`,
+    );
+  }
+  return raw.map((entry, index) => {
+    const entryPath = `${path}[${index}]`;
+    if (!isRecord(entry)) {
+      throw manifestError(`${entryPath} must be an object.`);
+    }
+    assertManifestObjectKeys(entry, new Set(['periodStart', 'state', 'count']), entryPath);
+    const state = assertManifestReference(entry.state, `${entryPath}.state`, 64);
+    return {
+      periodStart: manifestNonNegativeInt(entry.periodStart, `${entryPath}.periodStart`),
+      state,
+      count: manifestNonNegativeInt(entry.count, `${entryPath}.count`),
+    };
+  });
+}
+
+function parseManifestStringArray(
+  raw: unknown,
+  path: string,
+  maxEntries: number,
+  maxLength: number,
+): string[] {
+  if (!Array.isArray(raw) || raw.length > maxEntries) {
+    throw manifestError(`${path} must be an array with at most ${maxEntries} entries.`);
+  }
+  return raw.map((entry, index) => assertManifestReference(entry, `${path}[${index}]`, maxLength));
+}
+
+function parseManifestImageVersions(raw: unknown, path: string): Record<string, string> {
+  if (!isRecord(raw) || Object.keys(raw).length > MAX_MANIFEST_IMAGE_VERSIONS) {
+    throw manifestError(
+      `${path} must be an object with at most ${MAX_MANIFEST_IMAGE_VERSIONS} entries.`,
+    );
+  }
+  const result: Record<string, string> = {};
+  for (const key of Object.keys(raw)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      throw manifestError(`${path} contains the forbidden key "${key}".`);
+    }
+    if (FORBIDDEN_MANIFEST_KEY_PATTERN.test(key) || key.length > 128) {
+      throw manifestError(`${path} contains an invalid key name.`);
+    }
+    result[key] = assertManifestReference(raw[key], `${path}.${key}`, 512);
+  }
+  return result;
+}
+
+function parseManifestSection<T>(
+  raw: unknown,
+  allowed: ReadonlySet<string>,
+  path: string,
+  parse: (record: Record<string, unknown>, sectionPath: string) => T,
+): T {
+  if (!isRecord(raw)) {
+    throw manifestError(`${path} must be an object.`);
+  }
+  assertManifestObjectKeys(raw, allowed, path);
+  return parse(raw, path);
+}
+
+function parseManifestRetentionSection(
+  raw: unknown,
+  path: string,
+): RetentionCheckpointManifest['retention'] {
+  return parseManifestSection(
+    raw,
+    new Set([
+      'mode',
+      'policyRevision',
+      'retentionIntervalMs',
+      'legacyCutoverMs',
+      'coverageVerified',
+    ]),
+    path,
+    (record, sectionPath) => {
+      const mode = record.mode;
+      if (typeof mode !== 'string' || !RETENTION_MODE_SET.has(mode)) {
+        throw manifestError(`${sectionPath}.mode must be one of off, logical, physical.`);
+      }
+      const parsedMode = mode as RetentionMode;
+      const retentionIntervalMs = manifestOptionalPositiveInt(
+        record.retentionIntervalMs,
+        `${sectionPath}.retentionIntervalMs`,
+      );
+      const legacyCutoverMs = manifestOptionalPositiveInt(
+        record.legacyCutoverMs,
+        `${sectionPath}.legacyCutoverMs`,
+      );
+      if (parsedMode === 'off') {
+        if (retentionIntervalMs !== null || legacyCutoverMs !== null) {
+          throw manifestError(
+            `${sectionPath} must not carry interval or cutover while mode is off.`,
+          );
+        }
+      } else if (retentionIntervalMs === null || legacyCutoverMs === null) {
+        throw manifestError(
+          `${sectionPath} requires retentionIntervalMs and legacyCutoverMs while active.`,
+        );
+      }
+      return {
+        mode: parsedMode,
+        policyRevision: manifestPositiveInt(record.policyRevision, `${sectionPath}.policyRevision`),
+        retentionIntervalMs,
+        legacyCutoverMs,
+        coverageVerified: manifestBoolean(
+          record.coverageVerified,
+          `${sectionPath}.coverageVerified`,
+        ),
+      };
+    },
+  );
+}
+
+/**
+ * Builds a version-1 retention checkpoint manifest (plan Section 11.2) from
+ * typed inputs, applying defaults for optional metadata, then strictly
+ * validates the assembled record. Records only versions, counts, and
+ * references — never raw keys, payloads, secrets, or expanded environment
+ * files.
+ */
+export function buildRetentionCheckpointManifest(
+  input: RetentionCheckpointManifestInput,
+): RetentionCheckpointManifest {
+  const raw: Record<string, unknown> = {
+    schemaVersion: RETENTION_CHECKPOINT_MANIFEST_SCHEMA_VERSION,
+    createdAtMs: input.createdAtMs ?? Date.now(),
+    sourceRevision: input.sourceRevision ?? '',
+    imageVersions: input.imageVersions ?? {},
+    migrationVersions: {
+      postgres: input.migrationVersions?.postgres ?? 0,
+      clickHouse: input.migrationVersions?.clickHouse ?? 0,
+    },
+    quota: input.quota,
+    retention: input.retention,
+    backupCutoffMs: input.backupCutoffMs,
+    recoveryFloorMs: input.recoveryFloorMs,
+    minimumTrustedPolicyRevision: input.minimumTrustedPolicyRevision,
+    jetstream: input.jetstream,
+    clickhouse: input.clickhouse,
+    eventIndex: input.eventIndex,
+    custody: input.custody,
+    protectedRefs: {
+      artifactLedgerRef: input.protectedRefs?.artifactLedgerRef ?? '',
+      alertLedgerRef: input.protectedRefs?.alertLedgerRef ?? '',
+    },
+  };
+  return validateRetentionCheckpointManifest(raw);
+}
+
+/**
+ * Strictly parses and validates a retention checkpoint manifest. Rejects
+ * unknown keys at every nesting level, prototype-pollution keys, secret-like
+ * key names, raw `spk_` tokens / PEM headers / AWS key IDs in strings,
+ * inconsistent retention metadata, and a recovery floor below the recorded
+ * backup cutoff.
+ */
+export function validateRetentionCheckpointManifest(raw: unknown): RetentionCheckpointManifest {
+  if (!isRecord(raw)) {
+    throw manifestError('Manifest must be an object.');
+  }
+  assertManifestObjectKeys(
+    raw,
+    new Set([
+      'schemaVersion',
+      'createdAtMs',
+      'sourceRevision',
+      'imageVersions',
+      'migrationVersions',
+      'quota',
+      'retention',
+      'backupCutoffMs',
+      'recoveryFloorMs',
+      'minimumTrustedPolicyRevision',
+      'jetstream',
+      'clickhouse',
+      'eventIndex',
+      'custody',
+      'protectedRefs',
+    ]),
+    'manifest',
+  );
+
+  if (raw.schemaVersion !== RETENTION_CHECKPOINT_MANIFEST_SCHEMA_VERSION) {
+    throw manifestError(
+      `manifest.schemaVersion must be ${RETENTION_CHECKPOINT_MANIFEST_SCHEMA_VERSION}.`,
+    );
+  }
+  const createdAtMs = manifestNonNegativeInt(raw.createdAtMs, 'manifest.createdAtMs');
+  const sourceRevision = assertManifestReference(
+    raw.sourceRevision,
+    'manifest.sourceRevision',
+    128,
+    true,
+  );
+  const imageVersions = parseManifestImageVersions(raw.imageVersions, 'manifest.imageVersions');
+
+  const migrationVersions = parseManifestSection(
+    raw.migrationVersions,
+    new Set(['postgres', 'clickHouse']),
+    'manifest.migrationVersions',
+    (record, sectionPath) => ({
+      postgres: manifestNonNegativeInt(record.postgres, `${sectionPath}.postgres`),
+      clickHouse: manifestNonNegativeInt(record.clickHouse, `${sectionPath}.clickHouse`),
+    }),
+  );
+
+  const quota = parseManifestSection(
+    raw.quota,
+    new Set(['policyRevision', 'reservationsByStateAndPeriod']),
+    'manifest.quota',
+    (record, sectionPath) => ({
+      policyRevision: manifestPositiveInt(record.policyRevision, `${sectionPath}.policyRevision`),
+      reservationsByStateAndPeriod: parseManifestReservationRows(
+        record.reservationsByStateAndPeriod,
+        `${sectionPath}.reservationsByStateAndPeriod`,
+      ),
+    }),
+  );
+
+  const retention = parseManifestRetentionSection(raw.retention, 'manifest.retention');
+
+  const backupCutoffMs = manifestNonNegativeInt(raw.backupCutoffMs, 'manifest.backupCutoffMs');
+  const recoveryFloorMs = manifestNonNegativeInt(raw.recoveryFloorMs, 'manifest.recoveryFloorMs');
+  if (recoveryFloorMs < backupCutoffMs) {
+    throw manifestError('manifest.recoveryFloorMs must not be below manifest.backupCutoffMs.');
+  }
+  const minimumTrustedPolicyRevision = manifestPositiveInt(
+    raw.minimumTrustedPolicyRevision,
+    'manifest.minimumTrustedPolicyRevision',
+  );
+
+  const jetstream = parseManifestSection(
+    raw.jetstream,
+    new Set([
+      'stream',
+      'consumer',
+      'streamStoredMessages',
+      'streamBytes',
+      'consumerPending',
+      'consumerAckPending',
+      'consumerDeliveredSequence',
+      'consumerAcknowledgedSequence',
+      'lostBytes',
+    ]),
+    'manifest.jetstream',
+    (record, sectionPath) => ({
+      stream: assertManifestReference(
+        record.stream,
+        `${sectionPath}.stream`,
+        MAX_MANIFEST_IDENTIFIER_LENGTH,
+      ),
+      consumer: assertManifestReference(
+        record.consumer,
+        `${sectionPath}.consumer`,
+        MAX_MANIFEST_IDENTIFIER_LENGTH,
+      ),
+      streamStoredMessages: manifestNonNegativeInt(
+        record.streamStoredMessages,
+        `${sectionPath}.streamStoredMessages`,
+      ),
+      streamBytes: manifestNonNegativeInt(record.streamBytes, `${sectionPath}.streamBytes`),
+      consumerPending: manifestNonNegativeInt(
+        record.consumerPending,
+        `${sectionPath}.consumerPending`,
+      ),
+      consumerAckPending: manifestNonNegativeInt(
+        record.consumerAckPending,
+        `${sectionPath}.consumerAckPending`,
+      ),
+      consumerDeliveredSequence: manifestNonNegativeInt(
+        record.consumerDeliveredSequence,
+        `${sectionPath}.consumerDeliveredSequence`,
+      ),
+      consumerAcknowledgedSequence: manifestNonNegativeInt(
+        record.consumerAcknowledgedSequence,
+        `${sectionPath}.consumerAcknowledgedSequence`,
+      ),
+      lostBytes: manifestNonNegativeInt(record.lostBytes, `${sectionPath}.lostBytes`),
+    }),
+  );
+
+  const clickhouse = parseManifestSection(
+    raw.clickhouse,
+    new Set(['logicalFinalCount', 'physicalRawCount', 'activePartCount']),
+    'manifest.clickhouse',
+    (record, sectionPath) => ({
+      logicalFinalCount: manifestNonNegativeInt(
+        record.logicalFinalCount,
+        `${sectionPath}.logicalFinalCount`,
+      ),
+      physicalRawCount: manifestNonNegativeInt(
+        record.physicalRawCount,
+        `${sectionPath}.physicalRawCount`,
+      ),
+      activePartCount: manifestNonNegativeInt(
+        record.activePartCount,
+        `${sectionPath}.activePartCount`,
+      ),
+    }),
+  );
+
+  const eventIndex = parseManifestSection(
+    raw.eventIndex,
+    new Set([
+      'totalIdentities',
+      'totalLinks',
+      'highWatermarkAdmittedAtMs',
+      'replaySourcesCovered',
+      'coverageAttested',
+    ]),
+    'manifest.eventIndex',
+    (record, sectionPath) => ({
+      totalIdentities: manifestNonNegativeInt(
+        record.totalIdentities,
+        `${sectionPath}.totalIdentities`,
+      ),
+      totalLinks: manifestNonNegativeInt(record.totalLinks, `${sectionPath}.totalLinks`),
+      highWatermarkAdmittedAtMs: manifestNonNegativeInt(
+        record.highWatermarkAdmittedAtMs,
+        `${sectionPath}.highWatermarkAdmittedAtMs`,
+      ),
+      replaySourcesCovered: parseManifestStringArray(
+        record.replaySourcesCovered,
+        `${sectionPath}.replaySourcesCovered`,
+        MAX_MANIFEST_REPLAY_SOURCES,
+        MAX_MANIFEST_IDENTIFIER_LENGTH,
+      ),
+      coverageAttested: manifestBoolean(record.coverageAttested, `${sectionPath}.coverageAttested`),
+    }),
+  );
+
+  const custody = parseManifestSection(
+    raw.custody,
+    new Set(['digestKeyVersions', 'knownAnswerRefs', 'externalFloorRef']),
+    'manifest.custody',
+    (record, sectionPath) => {
+      if (
+        !Array.isArray(record.digestKeyVersions) ||
+        record.digestKeyVersions.length < 1 ||
+        record.digestKeyVersions.length > MAX_MANIFEST_DIGEST_KEY_VERSIONS
+      ) {
+        throw manifestError(
+          `${sectionPath}.digestKeyVersions must contain between 1 and ${MAX_MANIFEST_DIGEST_KEY_VERSIONS} versions.`,
+        );
+      }
+      return {
+        digestKeyVersions: record.digestKeyVersions.map((version, index) =>
+          manifestPositiveInt(version, `${sectionPath}.digestKeyVersions[${index}]`),
+        ),
+        knownAnswerRefs: parseManifestStringArray(
+          record.knownAnswerRefs,
+          `${sectionPath}.knownAnswerRefs`,
+          MAX_MANIFEST_KNOWN_ANSWER_REFS,
+          MAX_MANIFEST_REFERENCE_LENGTH,
+        ),
+        externalFloorRef: assertManifestReference(
+          record.externalFloorRef,
+          `${sectionPath}.externalFloorRef`,
+          MAX_MANIFEST_REFERENCE_LENGTH,
+        ),
+      };
+    },
+  );
+
+  const protectedRefs = parseManifestSection(
+    raw.protectedRefs,
+    new Set(['artifactLedgerRef', 'alertLedgerRef']),
+    'manifest.protectedRefs',
+    (record, sectionPath) => ({
+      artifactLedgerRef: assertManifestReference(
+        record.artifactLedgerRef,
+        `${sectionPath}.artifactLedgerRef`,
+        MAX_MANIFEST_REFERENCE_LENGTH,
+        true,
+      ),
+      alertLedgerRef: assertManifestReference(
+        record.alertLedgerRef,
+        `${sectionPath}.alertLedgerRef`,
+        MAX_MANIFEST_REFERENCE_LENGTH,
+        true,
+      ),
+    }),
+  );
+
+  return {
+    schemaVersion: RETENTION_CHECKPOINT_MANIFEST_SCHEMA_VERSION,
+    createdAtMs,
+    sourceRevision,
+    imageVersions,
+    migrationVersions,
+    quota,
+    retention,
+    backupCutoffMs,
+    recoveryFloorMs,
+    minimumTrustedPolicyRevision,
+    jetstream,
+    clickhouse,
+    eventIndex,
+    custody,
+    protectedRefs,
   };
 }
