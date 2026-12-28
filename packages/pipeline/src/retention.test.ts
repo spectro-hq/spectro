@@ -991,6 +991,24 @@ describe('retention checkpoint manifest (Section 11.2)', () => {
     expect(() =>
       parseRetentionCheckpointManifest({
         ...valid,
+        protectedRefs: {
+          ...valid.protectedRefs,
+          artifactLedgerRef: 'bucket/prefix_AKIAIOSFODNN7EXAMPLE',
+        },
+      }),
+    ).toThrow(/forbidden secret material/u);
+    expect(() =>
+      parseRetentionCheckpointManifest({
+        ...valid,
+        imageVersions: {
+          ...valid.imageVersions,
+          prefix_AKIAIOSFODNN7EXAMPLE: 'sha256:x',
+        },
+      }),
+    ).toThrow(/invalid key name/u);
+    expect(() =>
+      parseRetentionCheckpointManifest({
+        ...valid,
         custody: {
           ...valid.custody,
           externalFloorRef: 'https://operator:secretpw@example.test/floor.json',

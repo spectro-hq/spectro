@@ -812,7 +812,7 @@ function isForbiddenManifestKeyName(key: string): boolean {
 // secret-carrying query parameters (case-insensitive) even under a benign
 // field name.
 const FORBIDDEN_MANIFEST_VALUE_PATTERN =
-  /spk_[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\/\/[^/\s:@]+:[^/\s@]+@|[?&](password|passwd|secret|token|access_token|sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credential|authorization|cookie)=[^&\s]+/iu;
+  /spk_[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?:AKIA|ASIA)[0-9A-Z]{16}|\/\/[^/\s:@]+:[^/\s@]+@|[?&](password|passwd|secret|token|access_token|sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credential|authorization|cookie)=[^&\s]+/iu;
 
 function manifestError(message: string): RetentionPolicyError {
   return new RetentionPolicyError('invalid_manifest', message);

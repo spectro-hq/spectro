@@ -46,7 +46,7 @@ const REMOVE_REASON_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{3,255}$/u;
 // Confirmation references must never carry secret-shaped material (SDK keys,
 // PEM blocks, AWS access key IDs) even though they are validated text.
 const FORBIDDEN_CONFIRMATION_PATTERN =
-  /spk_[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b/iu;
+  /spk_[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?:AKIA|ASIA)[0-9A-Z]{16}/iu;
 const DEFAULT_CLICKHOUSE_URL = 'http://localhost:8123';
 const DEFAULT_MAX_CLOCK_SKEW_MS = 5_000;
 

@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -715,14 +715,17 @@ async function backdateAdmission(eventId: string, firstAdmissionMs: number): Pro
 
 /** True only for explicit not-found conditions on already-removed resources. */
 function isNotFoundCleanupError(error: unknown): boolean {
-  if (error instanceof Error && 'code' in error) {
-    const code = (error as { readonly code?: string }).code;
+  if (typeof error === 'object' && error !== null) {
+    const code = (error as { readonly code?: unknown }).code;
     if (code === '42704' || code === '3D000') return true; // Postgres undefined object/database
-  }
-  if (error instanceof Error && 'api_error' in error) {
+    if (code === 10059 || code === 10014) return true; // @nats-io/jetstream JetStreamApiError.code
+    const apiErrorFn = (error as { readonly apiError?: unknown }).apiError;
+    if (typeof apiErrorFn === 'function') {
+      const apiError = (apiErrorFn as () => { readonly err_code?: number } | undefined).call(error);
+      if (apiError?.err_code === 10059 || apiError?.err_code === 10014) return true;
+    }
     const apiError = (error as { readonly api_error?: { readonly err_code?: number } }).api_error;
-    if (apiError?.err_code === 10059) return true; // JetStream stream not found
-    if (apiError?.err_code === 10014) return true; // JetStream consumer not found
+    if (apiError?.err_code === 10059 || apiError?.err_code === 10014) return true;
   }
   return false;
 }
@@ -870,11 +873,13 @@ suite(
         }
       };
 
-      await attempt('jetstream streams and connection', async () => {
-        for (const stream of CREATED_STREAMS) {
-          // oxlint-disable-next-line no-await-in-loop -- clean up disposable streams sequentially.
+      for (const stream of CREATED_STREAMS) {
+        // oxlint-disable-next-line no-await-in-loop -- clean up each disposable stream independently.
+        await attempt(`jetstream stream ${stream}`, async () => {
           await deleteJetStreamStream(nats, stream);
-        }
+        });
+      }
+      await attempt('jetstream connection', async () => {
         await nats?.close();
       });
 
@@ -887,36 +892,36 @@ suite(
         await clickhouse.command({ query: `DROP TABLE IF EXISTS ${RESTORE_TABLE} SYNC` });
       });
 
-      await attempt('disposable postgres pools', async () => {
-        const settled = await Promise.allSettled([
-          readerSql?.end(),
-          processorSql?.end(),
-          reserverSql?.end(),
-          sql?.end(),
-        ]);
-        for (const result of settled) {
-          if (result.status === 'rejected') {
-            cleanupErrors.push(
-              `pool close: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
-            );
-          }
-        }
-      });
+      for (const [label, pool] of [
+        ['reader', readerSql],
+        ['processor', processorSql],
+        ['reserver', reserverSql],
+        ['disposable owner', sql],
+      ] as const) {
+        // oxlint-disable-next-line no-await-in-loop -- close each disposable pool independently.
+        await attempt(`postgres pool ${label}`, async () => {
+          await pool?.end();
+        });
+      }
 
-      await attempt('disposable login roles', async () => {
-        for (const loginRole of [readerRole, processorRole, reserverRole]) {
-          // oxlint-disable-next-line no-await-in-loop -- drop isolated login roles after closing pools.
+      for (const loginRole of [readerRole, processorRole, reserverRole]) {
+        // oxlint-disable-next-line no-await-in-loop -- drop each isolated login role independently.
+        await attempt(`disposable login role ${loginRole}`, async () => {
           await adminSql.unsafe(`DROP ROLE IF EXISTS ${loginRole}`);
-        }
-      });
+        });
+      }
 
       await attempt('disposable postgres database', async () => {
         await adminSql.unsafe(`DROP DATABASE IF EXISTS ${DISPOSABLE_DB} WITH (FORCE)`);
       });
 
-      await attempt('admin pool, clickhouse, and temp files', async () => {
+      await attempt('admin postgres pool', async () => {
         await adminSql.end();
+      });
+      await attempt('clickhouse client', async () => {
         await clickhouse.close();
+      });
+      await attempt('temp blob directory', async () => {
         if (blobDir) rmSync(blobDir, { recursive: true, force: true });
       });
 
@@ -1624,9 +1629,22 @@ suite(
       const [migrationCounts] = await sql<{ readonly postgres: number }[]>`
       SELECT count(*)::int AS postgres FROM control_plane_migrations
     `;
-      const clickHouseMigrationCount = readdirSync(
-        join(REPO_ROOT, 'infra', 'docker', 'clickhouse', 'migrations'),
-      ).filter((name) => name.endsWith('.sql')).length;
+      // Derive applied ClickHouse schema milestone count strictly from live
+      // system.columns evidence on RESTORE_TABLE rather than local filenames.
+      const clickHouseColumnsRes = await clickhouse.query({
+        query: `SELECT name FROM system.columns WHERE database = 'spectro' AND table = '${RESTORE_TABLE.slice('spectro.'.length)}'`,
+        format: 'JSONEachRow',
+      });
+      const clickHouseColumns = new Set(
+        ((await clickHouseColumnsRes.json()) as { readonly name: string }[]).map((col) => col.name),
+      );
+      const clickHouseMigrationCount =
+        (clickHouseColumns.has('symbolicated_frames_json') ? 1 : 0) +
+        (clickHouseColumns.has('browser_name') &&
+        clickHouseColumns.has('os_name') &&
+        clickHouseColumns.has('device_type')
+          ? 1
+          : 0);
       const streamSummary = await readJetStreamStreamSummary(nats, restoreStream);
       const consumerSummary = await readJetStreamConsumerSummary(
         nats,

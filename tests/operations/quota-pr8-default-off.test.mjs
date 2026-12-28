@@ -104,6 +104,16 @@ test('quota PR 8 CLI refuses option-shaped confirmations, duplicate flags, and c
       argv: [physicalTtlCli, '--remove', '--confirm-remove', 'AKIAIOSFODNN7EXAMPLE'],
       expect: /secret-shaped material/u,
     },
+    {
+      label: 'underscore-prefixed embedded AWS key approval reference',
+      argv: [
+        physicalTtlCli,
+        '--apply',
+        '--confirm-owner-c4-approval',
+        'prefix_AKIAIOSFODNN7EXAMPLE',
+      ],
+      expect: /secret-shaped material/u,
+    },
   ];
   for (const c of cases) {
     const result = spawnSync(process.execPath, c.argv, { encoding: 'utf8' });
