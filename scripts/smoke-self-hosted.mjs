@@ -379,6 +379,10 @@ const server = createServer({ key: tlsKey, cert: tlsCert }, async (request, resp
 });
 
 server.listen(port, '0.0.0.0');
+process.on('SIGTERM', () => {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+});
 `;
 
 // The CSR extensions and the certificate-signing extensions are separate:
@@ -612,7 +616,7 @@ async function verifyMigrationsLedger() {
 function psqlAs(passwordVariable, role, sql) {
   return composeExec(
     'postgres',
-    `PGPASSWORD="$${passwordVariable}" psql -h 127.0.0.1 -U ${role} -d spectro -v ON_ERROR_STOP=1 -Atc "${sql}"`,
+    `PGPASSWORD="$${passwordVariable}" psql -h 127.0.0.1 -U ${role} -d spectro -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -Atc "${sql}"`,
   );
 }
 
@@ -737,8 +741,10 @@ async function verifyClickHouseLeastPrivilege() {
     0,
     `SHOW GRANTS FOR spectro_processor failed: ${processorGrants.stderr}`,
   );
-  assert.match(processorGrants.stdout, /GRANT INSERT, SELECT ON spectro\.events_v1/);
-  assert.match(processorGrants.stdout, /SELECT ON spectro\.events_v1/);
+  assert.match(
+    processorGrants.stdout,
+    /GRANT (?:SELECT, INSERT|INSERT, SELECT) ON spectro\.events_v1 TO spectro_processor/,
+  );
 
   // A zero-row INSERT still requires the INSERT grant: expect ACCESS_DENIED.
   const apiInsert = userQuery(
