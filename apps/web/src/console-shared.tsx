@@ -98,13 +98,33 @@ export function CommittedInput({
   );
 }
 
+let sessionCredentialRevision = 0;
+let lastObservedSessionToken: string | undefined;
+
+function syncSessionCredentialRevision(token: string): number {
+  if (lastObservedSessionToken !== undefined && lastObservedSessionToken !== token) {
+    sessionCredentialRevision += 1;
+  }
+  lastObservedSessionToken = token;
+  return sessionCredentialRevision;
+}
+
 export function readSessionToken(): string {
   if (hostedConsole) return 'hosted-session';
+  let token = '';
   try {
-    return sessionStorage.getItem('spectro.local-api-token') ?? '';
+    token = sessionStorage.getItem('spectro.local-api-token') ?? '';
   } catch {
-    return '';
+    token = '';
   }
+  syncSessionCredentialRevision(token);
+  return token;
+}
+
+export function readSessionCredentialRevision(): number {
+  if (hostedConsole) return 0;
+  readSessionToken();
+  return sessionCredentialRevision;
 }
 
 export function writeSessionToken(token: string): void {
@@ -115,6 +135,8 @@ export function writeSessionToken(token: string): void {
   } catch {
     // The token remains in React memory when session storage is unavailable.
   }
+  sessionCredentialRevision += 1;
+  lastObservedSessionToken = token;
 }
 
 export function relativeTime(timestamp: number, anchor: number): string {
@@ -135,7 +157,7 @@ export function useExplorerConnection(input: {
   const [connectionOpen, setConnectionOpen] = useState(
     input.source === 'live' && token.length === 0,
   );
-  const [credentialVersion, setCredentialVersion] = useState(0);
+  const [credentialVersion, setCredentialVersion] = useState(() => readSessionCredentialRevision());
   const [queryAnchor, setQueryAnchor] = useState(() => Date.now());
 
   const refresh = (): void => setQueryAnchor(Date.now());
@@ -146,7 +168,7 @@ export function useExplorerConnection(input: {
     if (nextToken.length === 0) return;
     setToken(nextToken);
     writeSessionToken(nextToken);
-    setCredentialVersion((value) => value + 1);
+    setCredentialVersion(readSessionCredentialRevision());
     setConnectionOpen(false);
     input.onConnect();
     setQueryAnchor(Date.now());
@@ -156,7 +178,7 @@ export function useExplorerConnection(input: {
     setToken('');
     setTokenDraft('');
     writeSessionToken('');
-    setCredentialVersion((value) => value + 1);
+    setCredentialVersion(readSessionCredentialRevision());
     input.onDisconnect?.();
   };
 

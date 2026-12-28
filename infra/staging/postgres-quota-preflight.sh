@@ -70,6 +70,7 @@ $preflight$;
 
 GRANT CONNECT, CREATE ON DATABASE spectro TO spectro_migrator;
 GRANT spectro_quota_owner TO spectro_migrator WITH INHERIT FALSE, SET TRUE;
+GRANT spectro_quota_reader TO spectro_api WITH INHERIT TRUE, SET FALSE;
 ALTER SCHEMA public OWNER TO spectro_migrator;
 REVOKE ALL ON SCHEMA public FROM PUBLIC, spectro_api, spectro_ingest;
 GRANT USAGE ON SCHEMA public TO spectro_api, spectro_ingest;
@@ -115,6 +116,16 @@ BEGIN
       AND member.rolname = 'spectro_ingest'
   ) THEN
     REVOKE spectro_quota_owner FROM spectro_ingest;
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_auth_members m
+    JOIN pg_roles granted ON granted.oid = m.roleid
+    JOIN pg_roles member ON member.oid = m.member
+    WHERE granted.rolname = 'spectro_quota_reader'
+      AND member.rolname = 'spectro_ingest'
+  ) THEN
+    REVOKE spectro_quota_reader FROM spectro_ingest;
   END IF;
   IF EXISTS (
     SELECT 1

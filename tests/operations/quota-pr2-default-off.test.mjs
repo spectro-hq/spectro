@@ -106,7 +106,8 @@ test('quota PR 2 runtime source never activates shadow, enforcement, expiry, del
   // oxlint-disable-next-line unicorn/no-array-sort -- configured TypeScript lib predates toSorted.
   migrationNames.sort();
   assert.ok(migrationNames.includes('012_quota_admission.sql'));
-  assert.equal(migrationNames.at(-1), '013_quota_fenced_publish.sql');
+  assert.ok(migrationNames.includes('013_quota_fenced_publish.sql'));
+  assert.equal(migrationNames.at(-1), '014_quota_usage_read.sql');
 });
 
 test('quota PR 2 custody encodes the managed target without cloud access or activation', () => {

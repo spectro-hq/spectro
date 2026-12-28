@@ -106,6 +106,11 @@ export interface MachineTokenAuthorizer {
     readonly environment: string;
     readonly scope: MachineTokenScope;
   }): Promise<MachineTokenAuthorization>;
+  authorizeProject?(input: {
+    readonly token: string;
+    readonly projectId: string;
+    readonly scope: MachineTokenScope;
+  }): Promise<MachineTokenAuthorization>;
   touchLastUsed(tokenId: string): Promise<void>;
 }
 

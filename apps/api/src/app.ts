@@ -72,6 +72,7 @@ import {
   type HostedAuthOptions,
 } from './hosted-auth.js';
 import { registerWorkspaceRoutes, type WorkspaceStore } from './workspaces.js';
+import { registerProjectUsageRoutes, type ProjectUsageStore } from './project-usage.js';
 import { registerProjectWriteKeyRoutes, type ProjectWriteKeyStore } from './project-write-keys.js';
 import { registerReleaseArtifactRoutes, type ReleaseArtifactStore } from './release-artifacts.js';
 import { resolveLiveQuery, type LiveEventStore } from './live-events.js';
@@ -115,6 +116,7 @@ export interface ApiAppOptions {
   readonly organizationMemberStore?: OrganizationMemberStore;
   readonly alertingStore?: AlertingStore;
   readonly emailDelivery?: EmailDeliveryPort;
+  readonly projectUsageStore?: ProjectUsageStore;
   readonly projectWriteKeyStore?: ProjectWriteKeyStore;
   readonly apiTokenStore?: ApiTokenStore;
   readonly machineTokenAuthorizer?: MachineTokenAuthorizer;
@@ -419,6 +421,15 @@ export function createApiApp(options: ApiAppOptions = {}): FastifyInstance {
   }
 
   app.get('/health', async () => ({ service: 'spectro-api', status: 'ok' }));
+
+  registerProjectUsageRoutes(app, {
+    store: options.projectUsageStore,
+    hostedAuth: options.hostedAuth,
+    authorizer,
+    machineTokenAuthorizer: options.machineTokenAuthorizer,
+    checkRateLimit: checkMachineRateLimit,
+    lastUsedTouchIntervalMs,
+  });
 
   app.get('/v1/projects/:projectId/live', async (request, reply) => {
     reply.header('cache-control', 'no-store');

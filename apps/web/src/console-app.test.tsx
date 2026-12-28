@@ -375,6 +375,16 @@ describe('buildWorkspaceSelectionHref', () => {
       resetRouteState: false,
     });
     expect(new URLSearchParams(href.split('?')[1]).get('section')).toBe('members');
+
+    const usageHref = buildWorkspaceSelectionHref({
+      pathname: '/settings',
+      searchStr: '?section=usage&range=6h',
+      project: projectFixture,
+      environment: 'staging',
+      range: '6h',
+      resetRouteState: false,
+    });
+    expect(new URLSearchParams(usageHref.split('?')[1]).get('section')).toBe('usage');
   });
 
   it('resets page state and leaves session pages when scope is invalid', () => {
