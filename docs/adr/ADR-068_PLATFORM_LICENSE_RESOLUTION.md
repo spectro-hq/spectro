@@ -1,6 +1,6 @@
 # ADR-068: Platform license resolution
 
-Status: Proposed — awaiting human maintainer written legal approval (do NOT add root LICENSE before sign-off)
+Status: Accepted (2026-12-29 — owner written legal sign-off recorded on #23: FSL-1.1-MIT, copyright roshanca.com, effective 2026-12-29 on main)
 
 Date: 2026-12-29
 
@@ -23,7 +23,7 @@ Pursue a source-available license for the platform code and keep the six publish
 3. Convert to MIT (or another permissive license) automatically after a bounded term, so old releases join the public commons on a schedule the maintainer controls.
 4. Be a single widely-known text, not a bespoke license, to keep legal review tractable.
 
-No license text is adopted by this ADR. This ADR selects the **candidate set**, ranks it for legal review, fixes the directory boundary, and defines the sign-off gate. The recommended candidate is **FSL-1.1-MIT** (Functional Source License 1.1, MIT as the Change License). The owner's written sign-off is the acceptance gate; nothing in this ADR adds, moves, or edits any `LICENSE` file.
+On 2026-12-29, the human maintainer recorded written legal sign-off adopting **FSL-1.1-MIT** (Functional Source License, Version 1.1, MIT Future License; copyright holder `roshanca.com`, effective `2026-12-29` on `main`, fixed two-year conversion to MIT per version) for the platform scope while keeping the six published packages under MIT. The repository root `LICENSE` carries the verbatim SPDX `FSL-1.1-MIT` text for the platform scope; each published package retains its own MIT `LICENSE`.
 
 ### Candidate comparison
 
@@ -56,32 +56,28 @@ Boundary rules:
 - Platform license files are added per top-level directory or at the repository root only after sign-off, matching the boundary above.
 - A root license file, if ever approved, covers platform scope only and must not imply any license to brand assets, third-party dependencies, or the MIT packages beyond their own files.
 
-### Root license moratorium (binding until sign-off)
+### Root license activation record (owner sign-off completed 2026-12-29)
 
-**NO root `LICENSE` exists today and NONE may be added** until the human maintainer provides written legal approval that explicitly signs off, at minimum:
+The prior root-license moratorium has been satisfied by the human maintainer's written legal sign-off on 2026-12-29:
 
-- the chosen license text and its exact identifier and version,
-- the copyright holder entity (or "Spectro contributors" formulation),
-- the effective date and the first release/tag the license covers,
-- the conversion term (Change Date) when the license has one.
-
-Until that sign-off exists, platform directories remain unlicensed (as they are today), the `PRODUCT.md` licensing sentence remains untouched, and no pull request may introduce a root license file.
+- **Chosen license text and SPDX identifier**: Functional Source License, Version 1.1, MIT Future License (`FSL-1.1-MIT`)
+- **Copyright holder entity**: `roshanca.com`
+- **Effective date and starting ref**: `2026-12-29` on `main`
+- **Conversion term (Future License)**: fixed two (2) years from the date each version is made available, converting automatically to MIT
 
 ### Owner Legal Sign-Off Checklist
 
-- [ ] License text chosen (FSL-1.1-MIT recommended; BSL 1.1, Elastic-2.0, AGPL-3.0-only, or Apache-2.0 as alternatives).
-- [ ] Exact SPDX identifier and version recorded (e.g. `FSL-1.1-MIT`).
-- [ ] Copyright holder entity decided (named owner, or "Spectro contributors" with an inbound-terms note).
-- [ ] Effective date and first covered release/tag decided.
-- [ ] Conversion term decided when applicable (e.g. Change Date 2 years; BSL conversion 2–4 years).
-- [ ] Directory boundary confirmed: MIT unchanged on the six published packages; platform license on `apps/`, `services/`, `packages/artifacts`, `packages/pipeline`, `infra/`, `scripts/`, `tests/`; brand assets and docs excluded from any trademark grant.
-- [ ] Hosted-service protection scope reviewed against the actual SaaS offering (competing-use definition for FSL; Additional Use Grant for BSL).
-- [ ] Self-hosting story for ADR-069 reviewed: the license must permit community self-hosting and private patches without disclosure duties.
-- [ ] Contributor terms decided (DCO only, or CLA; inbound-terms statement for contributions landing under the platform license).
-- [ ] Tooling verification recorded (GitHub license detection, SPDX identifier, package metadata for any future platform package).
-- [ ] Written legal sign-off from the human maintainer recorded in the tracking issue, including the four mandatory items above (text, copyright holder, effective date/tag, conversion term).
-
-Only after every box is checked and the maintainer's written approval is recorded may a root or directory-level platform `LICENSE` file be added, in a separate PR that cites this ADR.
+- [x] License text chosen (`FSL-1.1-MIT`).
+- [x] Exact SPDX identifier and version recorded (`FSL-1.1-MIT`).
+- [x] Copyright holder entity decided (`roshanca.com`).
+- [x] Effective date and first covered release/tag decided (`2026-12-29` / `main`).
+- [x] Conversion term decided (fixed two-year MIT Future License per `FSL-1.1-MIT`).
+- [x] Directory boundary confirmed: MIT unchanged on the six published packages; platform license on `apps/`, `services/`, `packages/artifacts`, `packages/pipeline`, `infra/`, `scripts/`, `tests/`; brand assets and docs excluded from any trademark grant.
+- [x] Hosted-service protection scope reviewed against the actual SaaS offering (`FSL-1.1-MIT` competing-use definition).
+- [x] Self-hosting story for ADR-069 reviewed: permits community self-hosting and private patches without disclosure duties.
+- [x] Contributor terms noted: contributions land under the repository's directory-scoped licenses (MIT for the six published packages, `FSL-1.1-MIT` for platform code).
+- [x] Tooling verification recorded: verbatim SPDX `FSL-1.1-MIT` text placed in root `LICENSE`; six MIT package `LICENSE` files verified intact by `pnpm sdk:verify`.
+- [x] Written legal sign-off from the human maintainer recorded on #23 (`FSL-1.1-MIT`, `roshanca.com`, `2026-12-29/main`).
 
 ## Consequences
 

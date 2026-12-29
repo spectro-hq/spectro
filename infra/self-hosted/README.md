@@ -2,7 +2,7 @@
 
 Official single-host Docker Compose distribution derived from ADR-054. One host runs the Console, API, ingestion, processor, PostgreSQL, ClickHouse, NATS JetStream, and Caddy; only Caddy publishes ports (80/443 by default).
 
-> **Pending license (ADR-068).** This profile is proposed and is not yet the licensed community distribution. The repository has no root `LICENSE` and none may be added until the human maintainer signs off. Do not redistribute this profile as a licensed product before ADR-068 is resolved.
+> **Platform license (ADR-068).** Platform code and this single-host community profile are licensed under `FSL-1.1-MIT` (Copyright 2026 roshanca.com, effective 2026-12-29 on `main`; see the repository root `LICENSE`). The six published SDK/protocol/React/MCP packages remain MIT-licensed.
 >
 > **Single-host boundary.** This is a single failure domain, not an HA production topology: no multi-node clustering, Kubernetes, or Helm in this milestone. Upgrades, rollback, backups, and restore follow the operator guide — never remove the data volumes.
 

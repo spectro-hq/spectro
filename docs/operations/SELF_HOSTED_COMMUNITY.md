@@ -1,6 +1,6 @@
 # Spectro single-host self-hosted community profile — operator guide
 
-> **Pending license (ADR-068).** This profile is proposed and awaiting the human maintainer's written legal approval. There is no repository-root `LICENSE` today and none may be added before sign-off. Treat platform code as unlicensed until ADR-068 resolves. The published SDK/protocol packages (`@spectro/protocol`, `@spectro/types`, `@spectro/core`, `@spectro/browser`, `@spectro/react`, `@spectro/mcp`) are MIT-licensed and unchanged.
+> **Platform license (ADR-068).** Platform code and this single-host self-hosted community profile are licensed under `FSL-1.1-MIT` (Copyright 2026 roshanca.com, effective 2026-12-29 on `main`; see the repository root `LICENSE`). Internal and self-hosted use is permitted free of charge; competing commercial SaaS offerings are restricted for two years per release, after which each release converts automatically to MIT. The six published SDK/protocol/React/MCP packages (`@spectro/protocol`, `@spectro/types`, `@spectro/core`, `@spectro/browser`, `@spectro/react`, `@spectro/mcp`) remain MIT-licensed.
 
 > **Single-host support boundary.** This profile runs the complete platform on one host: a single failure domain. There is no HA, no multi-node clustering, no Kubernetes/Helm distribution, and no automated migration from the operator's staging deployment in this milestone. Plan maintenance windows accordingly and keep verified backups before every change.
 

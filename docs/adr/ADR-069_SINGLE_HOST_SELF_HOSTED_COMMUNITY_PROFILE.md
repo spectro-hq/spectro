@@ -1,6 +1,6 @@
 # ADR-069: Single-host self-hosted community profile
 
-Status: Proposed — ready for owner activation alongside ADR-068
+Status: Accepted (2026-12-29 — activated alongside ADR-068 under FSL-1.1-MIT)
 
 Date: 2026-12-29
 
@@ -59,7 +59,7 @@ The community distribution ships with quota admission, event admission, retentio
 - **Single failure domain**: one host is the whole platform; no HA claims.
 - **No multi-node clustering, Kubernetes manifests, or Helm charts** in this milestone.
 - **No automated migration from staging**: the staging deployment and its data stay operator-owned and untouched; no script copies staging volumes or credentials into a community instance.
-- **No license resolution here**: activation of this profile waits on ADR-068's owner sign-off.
+- **License boundary owned by ADR-068**: this profile is distributed under `FSL-1.1-MIT` per accepted ADR-068, while the six published packages remain MIT-licensed.
 - **No automated data deletion**: the profile never enables retention features and never runs `down --volumes` in any workflow.
 
 ## Alternatives considered
@@ -68,7 +68,7 @@ Kubernetes/Helm rejected: operational weight without scaling evidence, per ADR-0
 
 ## Compatibility, migration, and rollback
 
-No protocol, identity-semantics, or schema changes. The profile adds `infra/self-hosted/`, `docs/operations/SELF_HOSTED_COMMUNITY.md`, and a smoke script; staging files are untouched. Rollback of this ADR removes the profile directory and its tests with no runtime impact. If the owner declines ADR-068, this profile remains Proposed and is not advertised as the licensed distribution.
+No protocol, identity-semantics, or schema changes. The profile adds `infra/self-hosted/`, `docs/operations/SELF_HOSTED_COMMUNITY.md`, and a smoke script; staging files are untouched. Rollback of this ADR removes the profile directory and its tests with no runtime impact.
 
 ## References
 
