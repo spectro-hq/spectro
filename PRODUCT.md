@@ -36,9 +36,9 @@ The first production release is an operator-hosted, multi-tenant SaaS. Self-host
 - JSON Schema is the cross-language protocol source of truth. SDK validation is best-effort; ingestion validation is strict.
 - Web, API, and ingestion are independently deployable. The console is a static SPA and does not become an application server.
 - Privacy defaults exclude passwords, authorization headers, cookies, input values, request/response bodies, and DOM snapshots.
-- The browser, core, types, protocol, and React adapter packages are MIT-licensed under ADR-055 and ADR-064. Platform licensing remains undecided; do not add a repository-wide license.
+- The six published SDK, protocol, React, and MCP packages (`packages/protocol`, `packages/types`, `packages/core`, `packages/browser`, `packages/react`, `packages/mcp`) are MIT-licensed under ADR-055, ADR-064, and ADR-068. Platform code is licensed under `FSL-1.1-MIT` (Copyright 2026 roshanca.com, effective 2026-12-29 on `main`) under ADR-068; see the repository root `LICENSE` and each package's `LICENSE`.
 - NATS JetStream is the V1 durable admission source, and processed events begin in one ClickHouse table with typed common dimensions plus bounded JSON payload/context columns.
-- Open decisions include production sampling defaults, event retention policy, and the platform source-available license.
+- Open decisions include production sampling defaults and production event retention activation.
 
 ## Brand Commitments
 
@@ -46,7 +46,7 @@ The product name is Spectro. The product world is “Digital Observatory / 数�
 
 ## Evidence on Hand
 
-The product and architecture decisions were confirmed in the shared planning conversation supplied by the owner. No customer testimonials, production benchmarks, pricing, legal license text, or production telemetry exist yet; future work must not fabricate them.
+The product and architecture decisions were confirmed in the shared planning conversation supplied by the owner. No customer testimonials, production benchmarks, pricing, or production telemetry exist yet; future work must not fabricate them.
 
 ## Product Principles
 

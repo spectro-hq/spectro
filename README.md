@@ -31,4 +31,7 @@ See `PRODUCT.md`, `AGENTS.md`, and `docs/` before changing protocol or architect
 
 ## Licensing
 
-Only `packages/browser`, `packages/core`, `packages/types`, `packages/protocol`, and `packages/react` are MIT-licensed; see each package's LICENSE. This does not grant a license for the platform or other repository directories. Third-party dependencies retain their own licenses. SDK alpha release instructions are in [docs/releases/SDK_ALPHA.md](docs/releases/SDK_ALPHA.md).
+- **Platform code** (`apps/`, `services/`, `packages/artifacts`, `packages/pipeline`, `infra/`, `scripts/`, `tests/`) is licensed under **FSL-1.1-MIT** (Functional Source License, Version 1.1, MIT Future License; Copyright 2026 roshanca.com, effective 2026-12-29 on `main`, converting automatically to MIT two years after each version is made available). See the repository root [LICENSE](LICENSE) and [ADR-068](docs/adr/ADR-068_PLATFORM_LICENSE_RESOLUTION.md).
+- **Published SDK and protocol packages** (`packages/protocol`, `packages/types`, `packages/core`, `packages/browser`, `packages/react`, `packages/mcp`) are **MIT-licensed**; see each package's `LICENSE`.
+- **Self-hosted community deployment** is documented in [docs/operations/SELF_HOSTED_COMMUNITY.md](docs/operations/SELF_HOSTED_COMMUNITY.md) ([ADR-069](docs/adr/ADR-069_SINGLE_HOST_SELF_HOSTED_COMMUNITY_PROFILE.md)).
+- Brand assets and trademarks remain reserved to the owner; third-party dependencies retain their own licenses. SDK alpha release instructions are in [docs/releases/SDK_ALPHA.md](docs/releases/SDK_ALPHA.md).

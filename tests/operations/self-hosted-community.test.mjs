@@ -60,27 +60,41 @@ function throwsWith(fn, fragment) {
   assert.throws(fn, (error) => String(error.stderr ?? error).includes(fragment));
 }
 
-test('no repository-root license file exists and PRODUCT.md keeps licensing undecided', () => {
-  assert.ok(!existsSync(join(root, 'LICENSE')), 'no root LICENSE may exist before owner sign-off');
-  assert.ok(
-    !existsSync(join(root, 'LICENSE.md')),
-    'no root LICENSE.md may exist before owner sign-off',
-  );
+test('repository-root LICENSE adopts FSL-1.1-MIT and preserves six MIT packages', () => {
+  const rootLicensePath = join(root, 'LICENSE');
+  assert.ok(existsSync(rootLicensePath), 'root LICENSE must exist after ADR-068 owner sign-off');
+  assert.ok(!existsSync(join(root, 'LICENSE.md')), 'do not duplicate root LICENSE as LICENSE.md');
+  const rootLicense = readFileSync(rootLicensePath, 'utf8');
+  assert.match(rootLicense, /^# Functional Source License, Version 1\.1, MIT Future License$/m);
+  assert.match(rootLicense, /^FSL-1\.1-MIT$/m);
+  assert.match(rootLicense, /^Copyright 2026 roshanca\.com$/m);
+  assert.match(rootLicense, /effective on the second anniversary/);
+  assert.match(rootLicense, /under\s+the MIT license/);
+
+  for (const pkg of ['protocol', 'types', 'core', 'browser', 'react', 'mcp']) {
+    const pkgLicense = readFileSync(join(root, 'packages', pkg, 'LICENSE'), 'utf8');
+    assert.match(pkgLicense, /MIT License/);
+    assert.doesNotMatch(pkgLicense, /FSL-1\.1-MIT/);
+  }
+
   const product = readFileSync(join(root, 'PRODUCT.md'), 'utf8');
-  assert.match(
-    product,
-    /Platform licensing remains undecided; do not add a repository-wide license\./,
-  );
+  assert.match(product, /FSL-1\.1-MIT/);
+  assert.match(product, /roshanca\.com/);
+  assert.doesNotMatch(product, /Platform licensing remains undecided/);
+
+  const readme = readFileSync(join(root, 'README.md'), 'utf8');
+  assert.match(readme, /FSL-1\.1-MIT/);
+  assert.match(readme, /roshanca\.com/);
 });
 
-test('ADR-068 and ADR-069 are Proposed and indexed in the ADR summary', () => {
+test('ADR-068 and ADR-069 are Accepted and indexed in the ADR summary', () => {
   const adr068 = readFileSync(
     join(root, 'docs/adr/ADR-068_PLATFORM_LICENSE_RESOLUTION.md'),
     'utf8',
   );
   assert.match(
     adr068,
-    /^Status: Proposed — awaiting human maintainer written legal approval \(do NOT add root LICENSE before sign-off\)$/m,
+    /^Status: Accepted \(2026-12-29 — owner written legal sign-off recorded on #23: FSL-1\.1-MIT, copyright roshanca\.com, effective 2026-12-29 on main\)$/m,
   );
   assert.match(adr068, /^Date: 2026-12-29$/m);
   assert.match(adr068, /FSL-1\.1-MIT/);
@@ -89,19 +103,22 @@ test('ADR-068 and ADR-069 are Proposed and indexed in the ADR summary', () => {
   assert.match(adr068, /AGPL-3\.0-only/);
   assert.match(adr068, /Apache-2\.0/);
   assert.match(adr068, /Owner Legal Sign-Off Checklist/);
-  assert.match(adr068, /NO root `LICENSE` exists today/);
   assert.match(adr068, /second anniversary/);
   assert.match(adr068, /fourth anniversary/);
   assert.match(adr068, /substantial set of the software's features or functionality/);
   assert.match(adr068, /GitLab CE is MIT-licensed/);
   assert.doesNotMatch(adr068, /GitLab CE is (?:an |the )AGPL/);
   assert.match(adr068, /registered SPDX identifier/);
+  assert.doesNotMatch(adr068, /^- \[ \]/m);
 
   const adr069 = readFileSync(
     join(root, 'docs/adr/ADR-069_SINGLE_HOST_SELF_HOSTED_COMMUNITY_PROFILE.md'),
     'utf8',
   );
-  assert.match(adr069, /^Status: Proposed — ready for owner activation alongside ADR-068$/m);
+  assert.match(
+    adr069,
+    /^Status: Accepted \(2026-12-29 — activated alongside ADR-068 under FSL-1\.1-MIT\)$/m,
+  );
   assert.match(adr069, /^Date: 2026-12-29$/m);
   assert.match(adr069, /Auth0/);
   assert.match(adr069, /Keycloak/);
@@ -114,16 +131,25 @@ test('ADR-068 and ADR-069 are Proposed and indexed in the ADR summary', () => {
   assert.match(adr069, /client_secret_post/);
 
   const index = readFileSync(join(root, 'docs/adr/SPECTRO_ADR_V1.md'), 'utf8');
-  assert.match(index, /\| ADR-068 \| Proposed — awaiting human maintainer written legal approval/);
-  assert.match(index, /\| ADR-069 \| Proposed — ready for owner activation alongside ADR-068/);
+  assert.match(index, /\| ADR-068 \| Accepted \(2026-12-29\): adopt `FSL-1\.1-MIT`/);
+  assert.match(index, /\| ADR-069 \| Accepted \(2026-12-29\): single-host self-hosted/);
   assert.match(
     index,
-    /\[ADR-068 \(proposed — awaiting human maintainer written legal approval\): Platform license resolution\]\(\.\/ADR-068_PLATFORM_LICENSE_RESOLUTION\.md\)/,
+    /\[ADR-068: Platform license resolution \(FSL-1\.1-MIT\)\]\(\.\/ADR-068_PLATFORM_LICENSE_RESOLUTION\.md\)/,
   );
   assert.match(
     index,
-    /\[ADR-069 \(proposed — ready for owner activation alongside ADR-068\): Single-host self-hosted community profile\]\(\.\/ADR-069_SINGLE_HOST_SELF_HOSTED_COMMUNITY_PROFILE\.md\)/,
+    /\[ADR-069: Single-host self-hosted community profile\]\(\.\/ADR-069_SINGLE_HOST_SELF_HOSTED_COMMUNITY_PROFILE\.md\)/,
   );
+
+  for (const docPath of [
+    'docs/operations/SELF_HOSTED_COMMUNITY.md',
+    'infra/self-hosted/README.md',
+  ]) {
+    const content = readFileSync(join(root, docPath), 'utf8');
+    assert.doesNotMatch(content, /Pending license \(ADR-068\)/);
+    assert.match(content, /FSL-1\.1-MIT/);
+  }
 });
 
 test('self-hosted preparation protects credentials, validates inputs, and refuses overwrite', () => {
